@@ -1,0 +1,633 @@
+/* ==========================================================================
+   Hương Việt — Cashier POS & Printable Thermal/A5 Invoice Styles (pos.css)
+   ========================================================================== */
+
+.pos-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 1960px;
+  margin-inline: auto;
+}
+
+.pos-alerts-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pos-alert-row {
+  padding: 10px 14px;
+}
+
+.pos-layout {
+  display: grid;
+  grid-template-columns: minmax(290px, 1.05fr) minmax(300px, 1.15fr) minmax(330px, 1.1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.pos-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  min-width: 0;
+}
+
+.pos-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pos-col-title {
+  font-size: 1.14rem;
+  font-weight: 600;
+  margin-top: 2px;
+  text-wrap: balance;
+}
+
+/* Takeaway Active Bills Strip */
+.pos-takeaway-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--hv-r-md);
+  background: rgba(240, 180, 67, 0.08);
+  border: 1px solid rgba(240, 180, 67, 0.3);
+}
+
+.pos-takeaway-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pos-zone-chips,
+.pos-status-chips,
+.pos-menu-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Floor Table Grid */
+.pos-floor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  gap: 10px;
+}
+
+.pos-table-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px;
+  border-radius: var(--hv-r-md);
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--hv-line);
+  text-align: left;
+  min-height: 104px;
+  transition: border-color 0.2s, background-color 0.2s, transform 0.16s;
+}
+
+.pos-table-card:hover {
+  border-color: var(--hv-line-strong);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.pos-table-card.is-selected {
+  outline: 2px solid var(--hv-gold);
+  outline-offset: 1px;
+}
+
+.pos-table-card.is-occupied {
+  background: rgba(69, 196, 134, 0.1);
+  border-color: rgba(69, 196, 134, 0.38);
+}
+
+.pos-table-card.is-payment_requested {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.pos-table-card.is-reserved {
+  background: rgba(93, 169, 246, 0.12);
+  border-color: rgba(93, 169, 246, 0.42);
+}
+
+.pos-t-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pos-t-code {
+  font-family: var(--hv-slab);
+  font-size: 1.05rem;
+  color: var(--hv-ink);
+}
+
+.pos-t-zone {
+  font-size: 0.73rem;
+  color: var(--hv-muted);
+}
+
+.pos-t-total {
+  margin-top: auto;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--hv-gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-t-sub {
+  font-size: 0.72rem;
+  color: var(--hv-muted);
+}
+
+/* POS Menu Catalog */
+.pos-instant-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--hv-muted);
+  cursor: pointer;
+  min-height: 36px;
+}
+
+.pos-menu-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  max-height: 68vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.pos-dish-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--hv-r-md);
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--hv-line);
+}
+
+.pos-dish-card.is-soldout {
+  opacity: 0.55;
+}
+
+.pos-dish-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pos-dish-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pos-dish-name {
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: break-word;
+}
+
+.pos-dish-price {
+  font-size: 0.83rem;
+  font-weight: 700;
+  color: var(--hv-gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-dish-foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pos-dish-portion {
+  font-size: 0.73rem;
+  color: var(--hv-muted);
+}
+
+/* Active Bill Panel */
+.pos-bill-active {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pos-bill-head {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hv-line);
+}
+
+.pos-bill-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pos-bill-heading h2 {
+  font-family: var(--hv-slab);
+  font-size: 1.3rem;
+  color: var(--hv-gold);
+}
+
+.pos-rsv-banner {
+  padding: 12px;
+  border-radius: var(--hv-r-md);
+  background: var(--hv-blue-soft);
+  border: 1px solid rgba(93, 169, 246, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.86rem;
+}
+
+.pos-order-ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pos-bill-lines {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 36vh;
+  overflow-y: auto;
+}
+
+.pos-line {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--hv-r-sm);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(246, 237, 224, 0.09);
+}
+
+.pos-line-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pos-line-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pos-line-title strong {
+  font-size: 0.94rem;
+  overflow-wrap: break-word;
+}
+
+.pos-line-sub {
+  font-size: 0.77rem;
+  color: var(--hv-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pos-line-total {
+  font-weight: 700;
+  color: var(--hv-gold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pos-line-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pos-lines-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 0.88rem;
+  border-radius: var(--hv-r-sm);
+  border: 1px dashed var(--hv-line);
+}
+
+/* Pricing Breakdown */
+.pos-pricing-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hv-line);
+}
+
+.pos-price-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.9rem;
+}
+
+.pos-discount-group,
+.pos-service-group,
+.pos-vat-group {
+  padding: 8px 10px;
+  border-radius: var(--hv-r-sm);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(246, 237, 224, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pos-discount-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pos-mini-select {
+  width: 84px;
+  flex: none;
+  min-height: 38px;
+  padding: 6px 10px;
+}
+
+.pos-mini-input {
+  flex: 1;
+  min-height: 38px;
+  padding: 6px 10px;
+}
+
+.pos-discount-amt {
+  color: var(--hv-green-text);
+}
+
+.pos-inline-rate {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pos-rate-select {
+  width: 84px;
+  min-height: 36px;
+  padding: 4px 10px;
+}
+
+.pos-grand-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--hv-r-md);
+  background: var(--hv-gold-soft);
+  border: 1px solid rgba(240, 180, 67, 0.35);
+}
+
+.pos-grand-row strong {
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--hv-gold);
+}
+
+.pos-pay-btn {
+  width: 100%;
+}
+
+/* Checkout & Split Modals */
+.pos-cash-box,
+.pos-transfer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--hv-r-md);
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--hv-line);
+}
+
+.pos-transfer-qr {
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  background: #ffffff;
+  border-radius: var(--hv-r-md);
+  width: fit-content;
+  margin-inline: auto;
+}
+
+.pos-unserved-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--hv-r-md);
+  background: var(--hv-amber-soft);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: var(--hv-ink);
+  font-size: 0.88rem;
+}
+
+.pos-unserved-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pos-unserved-actions .hv-btn {
+  flex: 1 1 180px;
+}
+
+.split-qty {
+  width: 82px;
+  min-height: 36px;
+  padding: 6px 10px;
+}
+
+/* Reservations List */
+.pos-rsv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pos-rsv-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--hv-r-md);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--hv-line);
+}
+
+/* Paper Receipt Styling (Screen & Print) */
+.pos-receipt-paper {
+  background: #ffffff;
+  color: #111111;
+  padding: 22px 20px;
+  border-radius: 12px;
+  font-family: var(--hv-sans);
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.rcp-header {
+  text-align: center;
+  border-bottom: 1px dashed #333333;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+}
+
+.rcp-brand {
+  font-family: var(--hv-slab);
+  font-size: 1.25rem;
+  color: #000000;
+}
+
+.rcp-title {
+  font-size: 1rem;
+  font-weight: 700;
+  margin-top: 6px;
+  letter-spacing: 0.06em;
+  color: #000000;
+}
+
+.rcp-meta {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 12px;
+  font-size: 0.82rem;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed #555555;
+}
+
+.rcp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+  margin-bottom: 12px;
+}
+
+.rcp-table th {
+  text-align: left;
+  border-bottom: 1px solid #222222;
+  padding: 6px 4px;
+  font-weight: 700;
+}
+
+.rcp-table td {
+  padding: 6px 4px;
+  border-bottom: 1px dotted #cccccc;
+  vertical-align: top;
+}
+
+.rcp-table .is-right {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.rcp-totals {
+  border-top: 1px solid #222222;
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rcp-row {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+
+.rcp-row.is-grand {
+  font-size: 1.08rem;
+  font-weight: 700;
+  border-top: 1px dashed #333333;
+  padding-top: 6px;
+  margin-top: 4px;
+}
+
+.rcp-footer {
+  text-align: center;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px dashed #555555;
+  font-size: 0.8rem;
+}
+
+.pos-print-only {
+  display: none;
+}
+
+@media (max-width: 1180px) {
+  .pos-layout {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .pos-bill-col {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 760px) {
+  .pos-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media print {
+  body.hv-app > *:not(#invoice-print-area) {
+    display: none !important;
+  }
+
+  #invoice-print-area.pos-print-only {
+    display: block !important;
+    width: 100% !important;
+    max-width: 80mm;
+    margin: 0 auto !important;
+    padding: 8mm 4mm !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  #invoice-print-area * {
+    color: #000000 !important;
+  }
+}

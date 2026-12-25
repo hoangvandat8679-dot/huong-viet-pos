@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Bếp KDS — Hương Việt</title>
+  <meta name="theme-color" content="#171110">
+  <link rel="icon" href="/favicon.ico">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/shared/ops.css">
+  <link rel="stylesheet" href="/kitchen.css">
+</head>
+<body class="hv-app kds-page">
+  <header class="hv-topbar">
+    <div class="hv-topbar-brand">
+      <a href="/" class="hv-brand">HƯƠNG VIỆT</a>
+      <span class="hv-role-tag">Bếp · KDS</span>
+    </div>
+
+    <nav class="hv-screen-nav" aria-label="Điều hướng hệ thống">
+      <a href="/">Trang khách</a>
+      <a href="/kitchen" aria-current="page">Màn hình Bếp</a>
+      <a href="/hall">Phục vụ Hall</a>
+      <a href="/pos">Thu ngân POS</a>
+      <a href="/admin">Quản trị</a>
+    </nav>
+
+    <div class="hv-topbar-end">
+      <button type="button" id="kds-sound-btn" class="hv-btn hv-btn-sm hv-btn-outline" aria-pressed="true">
+        🔔 Âm báo: Bật
+      </button>
+      <button type="button" id="kds-refresh-btn" class="hv-btn hv-btn-sm hv-btn-outline" aria-label="Làm mới hàng đợi bếp">
+        ↻ Làm mới
+      </button>
+      <span id="ws-status" class="hv-ws-badge is-connecting" data-hv-ws-status>Đang kết nối…</span>
+    </div>
+  </header>
+
+  <main class="hv-main kds-main">
+    <section class="kds-toolbar" aria-label="Bộ lọc và chế độ hiển thị bếp">
+      <div class="kds-stats" id="kds-stats">
+        <div class="kds-stat is-pending">
+          <span class="kds-stat-label">Chờ nấu</span>
+          <strong class="kds-stat-val hv-num" id="stat-pending">0</strong>
+        </div>
+        <div class="kds-stat is-cooking">
+          <span class="kds-stat-label">Đang nấu</span>
+          <strong class="kds-stat-val hv-num" id="stat-cooking">0</strong>
+        </div>
+        <div class="kds-stat is-ready">
+          <span class="kds-stat-label">Đã ra món</span>
+          <strong class="kds-stat-val hv-num" id="stat-ready">0</strong>
+        </div>
+      </div>
+
+      <div class="kds-controls">
+        <div class="hv-seg" role="group" aria-label="Chế độ xem phiếu bếp">
+          <button type="button" id="view-ticket" class="is-active" data-view="ticket" aria-pressed="true">Theo phiếu</button>
+          <button type="button" id="view-dish" data-view="dish" aria-pressed="false">Gộp theo món</button>
+        </div>
+
+        <label class="hv-search kds-search">
+          <span aria-hidden="true">⌕</span>
+          <input type="search" id="kds-search" name="kdsSearch" placeholder="Tìm bàn, tên món, ghi chú…" autocomplete="off" aria-label="Tìm phiếu bếp">
+        </label>
+      </div>
+
+      <div class="hv-chips kds-cats" id="kds-cats" role="group" aria-label="Lọc theo nhóm món">
+        <button type="button" class="hv-chip is-active" data-cat="Tất cả" aria-pressed="true">Tất cả</button>
+        <button type="button" class="hv-chip" data-cat="Phở & Bún" aria-pressed="false">Phở &amp; Bún</button>
+        <button type="button" class="hv-chip" data-cat="Cơm & Bánh" aria-pressed="false">Cơm &amp; Bánh</button>
+        <button type="button" class="hv-chip" data-cat="Khai vị & Món nhậu" aria-pressed="false">Khai vị &amp; Món nhậu</button>
+        <button type="button" class="hv-chip" data-cat="Đồ uống & Tráng miệng" aria-pressed="false">Đồ uống &amp; Tráng miệng</button>
+      </div>
+    </section>
+
+    <section class="kds-board-section" aria-label="Danh sách món cần chế biến">
+      <div id="kds-grid" class="kds-grid"></div>
+      <div id="kds-empty" class="hv-card hv-empty" hidden>
+        <strong class="kds-empty-title">Bếp hiện đã ra hết tất cả phiếu món</strong>
+        <p>Đơn mới từ mã QR tại bàn hoặc máy Thu ngân POS sẽ hiển thị tức thì kèm âm báo.</p>
+      </div>
+    </section>
+
+    <section class="kds-ready-section" id="kds-ready-wrap" aria-label="Món vừa chuyển qua Hall chờ bưng" hidden>
+      <div class="kds-ready-head">
+        <div>
+          <span class="hv-eyebrow">CHỜ PHỤC VỤ HALL ĐÁP MÓN</span>
+          <h2 class="kds-ready-title">Món vừa chuyển qua Hall (<span id="ready-count" class="hv-num">0</span>)</h2>
+        </div>
+        <p class="hv-muted kds-ready-hint">Có thể nhấn Hoàn tác nếu Hall chưa xác nhận đáp món cho khách.</p>
+      </div>
+      <div id="kds-ready-list" class="kds-ready-list"></div>
+    </section>
+  </main>
+
+  <script src="/shared/client.js"></script>
+  <script src="/kitchen.js"></script>
+</body>
+</html>

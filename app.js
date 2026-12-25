@@ -1,0 +1,1505 @@
+/* =========================================================
+   Hương Việt — scroll story, live menu stock, booking & QR table ordering
+   ========================================================= */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
+const vnd = (n) => Math.round(Number(n) || 0).toLocaleString("vi-VN") + "đ";
+const pad2 = (n) => String(n).padStart(2, "0");
+const fmtTime = (mins) => `${pad2(Math.floor(mins / 60))}:${pad2(mins % 60)}`;
+const isoDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const isMobile = () => matchMedia("(max-width: 820px)").matches;
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const isBackendMode = location.protocol === "http:" || location.protocol === "https:";
+
+const ESC_MAP = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ESC_MAP[c]);
+const fold = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "d").toLowerCase();
+
+/* ---------------- seed fallback data (also powers offline build.py) ---------------- */
+const CANONICAL_TABS = ["Phở & Bún", "Cơm & Bánh", "Khai vị & Món nhậu", "Đồ uống & Tráng miệng"];
+let MENU = [
+  { tab: "Phở & Bún", cols: [
+    { title: "Phở", items: [
+      ["pho-bo", "Phở bò tái", "1 tô", 65000],
+      ["pho-chin", "Phở bò chín", "1 tô", 65000],
+      ["pho-ga", "Phở gà ta", "1 tô", 60000],
+      ["pho-cuon", "Phở cuốn", "5 cuốn", 70000],
+      ["pho-xao", "Phở xào bò", "1 đĩa", 75000],
+    ]},
+    { title: "Bún", items: [
+      ["bun-cha", "Bún chả Hà Nội", "1 phần", 55000],
+      ["bun-bo-hue", "Bún bò Huế", "1 tô", 65000],
+      ["bun-rieu", "Bún riêu cua", "1 tô", 55000],
+      ["bun-thit-nuong", "Bún thịt nướng", "1 tô", 55000],
+      ["bun-dau", "Bún đậu mắm tôm", "1 mẹt", 60000],
+    ]},
+  ]},
+  { tab: "Cơm & Bánh", cols: [
+    { title: "Cơm", items: [
+      ["com-tam", "Cơm tấm sườn bì trứng", "1 đĩa", 60000],
+      ["com-ga", "Cơm gà Hội An", "1 đĩa", 65000],
+      ["com-chien", "Cơm chiên Dương Châu", "1 đĩa", 60000],
+      ["com-nieu", "Cơm niêu cá kho tộ", "2 người", 120000],
+    ]},
+    { title: "Bánh", items: [
+      ["banh-mi", "Bánh mì thịt nướng", "1 ổ", 30000],
+      ["banh-mi-chao", "Bánh mì chảo", "1 chảo", 55000],
+      ["banh-xeo", "Bánh xèo miền Tây", "2 cái", 70000],
+      ["banh-cuon", "Bánh cuốn Thanh Trì", "1 đĩa", 45000],
+    ]},
+  ]},
+  { tab: "Khai vị & Món nhậu", cols: [
+    { title: "Cuốn & Gỏi", items: [
+      ["goi-cuon", "Gỏi cuốn tôm thịt", "4 cuốn", 45000],
+      ["cha-gio", "Chả giò", "6 cuốn", 50000],
+      ["goi-ngo-sen", "Gỏi ngó sen tôm thịt", "1 đĩa", 75000],
+      ["nem-lui", "Nem lụi Huế", "6 xiên", 65000],
+    ]},
+    { title: "Món nhậu", items: [
+      ["cha-ca", "Chả cá Lã Vọng", "1 chảo", 145000],
+      ["oc-len", "Ốc len xào dừa", "1 đĩa", 85000],
+      ["muc-nuong", "Mực nướng sa tế", "1 con", 120000],
+      ["bo-la-lot", "Bò lá lốt", "8 cuốn", 70000],
+    ]},
+  ]},
+  { tab: "Đồ uống & Tráng miệng", cols: [
+    { title: "Đồ uống", items: [
+      ["cf-sua-da", "Cà phê sữa đá", "1 ly", 30000],
+      ["cf-trung", "Cà phê trứng", "1 ly", 45000],
+      ["tra-chanh", "Trà chanh", "1 ly", 20000],
+      ["nuoc-mia", "Nước mía tắc", "1 ly", 25000],
+    ]},
+    { title: "Tráng miệng", items: [
+      ["che-ba-mau", "Chè ba màu", "1 ly", 30000],
+      ["banh-flan", "Bánh flan caramel", "1 hũ", 25000],
+      ["che-khuc-bach", "Chè khúc bạch", "1 chén", 40000],
+      ["sua-chua-nep", "Sữa chua nếp cẩm", "1 hũ", 30000],
+    ]},
+  ]},
+];
+
+const ITEMS = {};
+const KNOWN_ITEMS = {};
+const DESC = {
+  "pho-bo": "Nước dùng xương bò ninh 12 tiếng, bò tái hồng, bánh phở mềm, hành lá và rau thơm.",
+  "pho-chin": "Bắp bò, nạm chín mềm thái mỏng, nước dùng trong và ngọt thanh.",
+  "pho-ga": "Gà ta luộc xé, nước dùng gà vàng trong, lá chanh thái chỉ.",
+  "pho-cuon": "Bánh phở cuộn bò xào và rau thơm, chấm nước mắm chua ngọt.",
+  "pho-xao": "Phở xào bò với cải ngọt, hành tây, thơm mùi chảo gang.",
+  "bun-cha": "Chả viên và ba chỉ nướng than hoa, nước mắm đu đủ, bún rối, rau sống.",
+  "bun-bo-hue": "Nước dùng sả ớt cay nồng, bắp bò, giò heo, chả Huế, sợi bún to.",
+  "bun-rieu": "Riêu cua đồng, cà chua, đậu phụ rán, bún tươi, thêm chút mắm tôm.",
+  "bun-thit-nuong": "Thịt nướng mật ong, chả giò, rau thơm, đậu phộng, mỡ hành.",
+  "bun-dau": "Bún lá, đậu rán giòn, thịt luộc, chả cốm, rau kinh giới, mắm tôm.",
+  "com-tam": "Sườn nướng mật ong, bì, trứng ốp la, mỡ hành và nước mắm kẹo.",
+  "com-ga": "Cơm nghệ vàng, gà xé, gỏi đu đủ hành tây và rau răm.",
+  "com-chien": "Cơm chiên tôm, lạp xưởng, trứng, đậu Hà Lan, cà rốt.",
+  "com-nieu": "Nồi cơm niêu cháy giòn, cá kho tộ tiêu, canh chua. Phần cho 2 người.",
+  "banh-mi": "Vỏ giòn, ruột xốp, pa-tê, thịt nướng, đồ chua, dưa leo và ngò.",
+  "banh-mi-chao": "Chảo gang trứng ốp la, pa-tê, xíu mại, xúc xích, kèm bánh mì nóng.",
+  "banh-xeo": "Vỏ giòn vàng nghệ, nhân tôm thịt giá, cuốn cải bẹ xanh và rau rừng.",
+  "banh-cuon": "Bánh mỏng nhân thịt mộc nhĩ, hành phi, chả lụa, nước chấm.",
+  "goi-cuon": "Tôm, thịt luộc, bún, rau thơm cuốn bánh tráng, chấm tương đậu phộng.",
+  "cha-gio": "Chả giò vỏ giòn rụm, nhân thịt tôm mộc nhĩ, kèm rau sống.",
+  "goi-ngo-sen": "Ngó sen giòn, tôm, thịt ba chỉ, rau thơm, đậu phộng, bánh phồng tôm.",
+  "nem-lui": "Thịt nướng xiên que sả, cuốn bánh tráng, chấm tương gan đậu phộng.",
+  "cha-ca": "Cá ướp nghệ đảo cùng thì là, hành lá trên chảo nóng, ăn với bún và mắm tôm.",
+  "oc-len": "Ốc len xào nước cốt dừa béo ngậy, rau răm và ớt.",
+  "muc-nuong": "Mực nguyên con nướng sa tế, chấm muối ớt xanh.",
+  "bo-la-lot": "Bò băm cuốn lá lốt nướng than, mỡ hành, đậu phộng, mắm nêm.",
+  "cf-sua-da": "Phin cà phê Robusta đậm, sữa đặc và đá.",
+  "cf-trung": "Cà phê nóng phủ kem trứng đánh bông béo mịn kiểu Hà Nội.",
+  "tra-chanh": "Trà xanh, chanh tươi, đá mát lạnh.",
+  "nuoc-mia": "Mía ép tươi, tắc và đá.",
+  "che-ba-mau": "Đậu đỏ, đậu xanh, thạch lá dứa, nước cốt dừa, đá bào.",
+  "banh-flan": "Flan trứng mềm mịn, caramel đắng nhẹ, thêm chút cà phê.",
+  "che-khuc-bach": "Khúc bạch ba màu, vải, hạnh nhân rang, nước đường phèn.",
+  "sua-chua-nep": "Sữa chua nhà làm, nếp cẩm dẻo thơm, nước cốt dừa.",
+};
+
+// the five signature dishes have cut-out plates; every other item has its own photo
+const CUTOUT = { "pho-bo": "pho_bo", "bun-cha": "bun_cha", "banh-mi": "banh_mi", "goi-cuon": "goi_cuon", "com-tam": "com_tam" };
+const imgSrc = (key) => {
+  if (!key) return (window.IMG && window.IMG.pho_bo) || "images/pho_bo.webp";
+  const s = String(key).trim();
+  if (window.IMG && window.IMG[s]) return window.IMG[s];
+  if (/^(https?:|data:|\/)/i.test(s)) return s;
+  if (s.startsWith("images/")) return s;
+  if (/\.(webp|png|jpe?g|svg|gif)$/i.test(s)) return `images/${s}`;
+  return `images/${s}.webp`;
+};
+
+MENU.forEach((t) => t.cols.forEach((c) => c.items.forEach(([id, name, portion, price]) => {
+  const entry = {
+    id, name, portion, price, tab: t.tab, cat: c.title, desc: DESC[id] || "",
+    key: CUTOUT[id] || `menu/${id}`, cut: !!CUTOUT[id], available: true, active: true,
+  };
+  ITEMS[id] = entry;
+  KNOWN_ITEMS[id] = entry;
+})));
+// static images in the page (hero tray layers, evening scene, seating) use the same image keys
+$$("img[data-img]").forEach((im) => { im.src = imgSrc(im.dataset.img); });
+
+const DISHES = [
+  { id: "pho-bo", name: "Phở Bò", region: "Hà Nội · Miền Bắc", portion: "1 tô lớn", img: "pho_bo",
+    desc: "Nước dùng ninh xương bò 12 tiếng với quế, hồi, thảo quả và gừng nướng. Bánh phở mềm, bò tái hồng, hành lá, rau thơm." },
+  { id: "bun-cha", name: "Bún Chả", region: "Hà Nội · Miền Bắc", portion: "1 phần", img: "bun_cha",
+    desc: "Chả viên và ba chỉ nướng than hoa, ngâm nước mắm chua ngọt với đu đủ xanh. Ăn kèm bún rối và rổ rau sống." },
+  { id: "banh-mi", name: "Bánh Mì", region: "Sài Gòn · Miền Nam", portion: "1 ổ", img: "banh_mi",
+    desc: "Vỏ giòn rụm, ruột xốp nhẹ, kẹp pa-tê, thịt nướng, đồ chua, dưa leo, ngò và ớt. Món đường phố vang danh thế giới." },
+  { id: "goi-cuon", name: "Gỏi Cuốn", region: "Nam Bộ · Miền Nam", portion: "4 cuốn", img: "goi_cuon",
+    desc: "Tôm tươi, thịt luộc, bún và rau thơm cuộn trong bánh tráng mỏng, chấm tương đậu phộng béo bùi. Thanh và mát." },
+  { id: "com-tam", name: "Cơm Tấm", region: "Sài Gòn · Miền Nam", portion: "1 đĩa", img: "com_tam",
+    desc: "Hạt tấm dẻo thơm, sườn nướng mật ong cháy cạnh, bì, trứng ốp la, mỡ hành và chén nước mắm kẹo đậm đà." },
+];
+
+const getItem = (id) => ITEMS[id] || KNOWN_ITEMS[id];
+const isAvail = (it) => Boolean(it && it.available !== false && it.available !== 0 && it.active !== false && it.active !== 0);
+
+/* ---------------- booking basket: dish id -> number of portions ---------------- */
+const picked = new Map();
+const basketTotal = (cart) => [...cart].reduce((s, [id, q]) => s + (getItem(id)?.price || 0) * q, 0);
+const basketCount = (cart) => [...cart.values()].reduce((s, q) => s + q, 0);
+function setQty(cart, id, q) {
+  if (q > 0) cart.set(id, q); else cart.delete(id);
+}
+function renderPicked() {
+  const n = basketCount(picked);
+  $("#header-count").textContent = n || "";
+  $("#mb-count").textContent = n || "";
+  $$(".item").forEach((b) => {
+    const id = b.dataset.id;
+    const it = getItem(id);
+    const avail = isAvail(it);
+    const q = picked.get(id) || 0;
+    b.classList.toggle("added", q > 0);
+    b.classList.toggle("sold-out", !avail);
+    if (!avail) b.setAttribute("aria-disabled", "true");
+    else b.removeAttribute("aria-disabled");
+    b.querySelector(".pl").textContent = q ? `×${q}` : avail ? "+" : "Hết";
+  });
+  updateDishAdd();
+  const ul = $("#picked-list");
+  ul.innerHTML = "";
+  picked.forEach((q, id) => {
+    const it = getItem(id);
+    if (!it) return;
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="pk-name">${esc(it.name)} <b>×${q}</b></span><button type="button" aria-label="Bỏ ${esc(it.name)}">✕</button>`;
+    li.querySelector(".pk-name").onclick = () => openSheet(id, "book");
+    li.querySelector("button").onclick = () => { setQty(picked, id, 0); toast(`Đã bỏ ${it.name}`); renderPicked(); };
+    ul.appendChild(li);
+  });
+  $("#picked-empty").hidden = n > 0;
+  $("#total").textContent = vnd(basketTotal(picked));
+}
+
+/* ---------------- toast ---------------- */
+let toastT;
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastT);
+  toastT = setTimeout(() => t.classList.remove("show"), 2400);
+}
+
+/* ---------------- dish slides ---------------- */
+const platesEl = $("#plates");
+const plateEls = DISHES.map((d, i) => {
+  const f = document.createElement("figure");
+  f.className = "plate";
+  f.innerHTML = `<img src="${imgSrc(d.img)}" alt="${esc(d.name)}" ${i ? 'loading="lazy"' : ""} draggable="false">`;
+  platesEl.appendChild(f);
+  const b = document.createElement("button");
+  b.setAttribute("aria-label", d.name);
+  b.id = `dish-dot-${i}`;
+  b.onclick = () => scrollToDish(i);
+  $("#dish-index").appendChild(b);
+  return f;
+});
+let activeDish = -1;
+function setDish(i) {
+  if (i === activeDish) return;
+  const first = activeDish === -1;
+  activeDish = i;
+  const copy = $("#dish-copy");
+  const apply = () => {
+    const d = DISHES[i];
+    const it = getItem(d.id);
+    $("#dish-region").textContent = d.region;
+    $("#dish-name").textContent = d.name;
+    $("#dish-portion").textContent = d.portion;
+    $("#dish-price").textContent = vnd(it ? it.price : 60000);
+    $("#dish-desc").textContent = d.desc;
+    updateDishAdd();
+    copy.classList.remove("swap");
+  };
+  $$("#dish-index button").forEach((b, k) => b.classList.toggle("on", k === i));
+  if (first) return apply();
+  copy.classList.add("swap");
+  clearTimeout(setDish.t);
+  setDish.t = setTimeout(apply, 280);
+}
+function updateDishAdd() {
+  if (activeDish < 0) return;
+  const id = DISHES[activeDish].id;
+  const it = getItem(id);
+  const avail = isAvail(it);
+  const q = picked.get(id) || 0;
+  const b = $("#dish-add");
+  b.classList.toggle("added", q > 0);
+  b.classList.toggle("sold-out", !avail);
+  b.querySelector(".plus").textContent = !avail && !q ? "✕" : q ? `×${q}` : "+";
+  b.querySelector(".label").textContent = !avail && !q ? "Tạm hết món" : q ? `Đã chọn ${q} suất — sửa` : "Thêm vào đặt bàn";
+}
+$("#dish-add").onclick = () => {
+  const id = DISHES[activeDish].id;
+  if (!isAvail(getItem(id)) && !picked.has(id)) {
+    toast("Món này tạm hết — vui lòng chọn món khác");
+    return;
+  }
+  openSheet(id, "book");
+};
+
+const N = DISHES.length;
+const DISH_END = 0.9; // the last plate settles at 90% of the section and rests there until it scrolls away
+// plate 0 is already resting when the section docks, so the hand-off from the hero never shows an empty stage
+const dishSpan = (p) => (p / DISH_END) * (N - 1);
+function scrollToDish(i) {
+  const g = geo.dishes;
+  const y = g.top + (g.h - geo.stickyH) * clamp((i / (N - 1)) * DISH_END);
+  scrollTo({ top: Math.round(y), behavior: reduced ? "auto" : "smooth" });
+}
+
+/* ---------------- scroll engine ----------------
+   Native browser scrolling handles all wheel/trackpad/touch input on the compositor thread.
+   Section offsets are cached on resize, and scroll-driven transforms are
+   only recomputed in one requestAnimationFrame after a scroll/resize — never in an endless loop, and
+   without reading layout (getBoundingClientRect) while writing styles. */
+const sec = { hero: $("#hero"), dishes: $("#dishes"), evening: $("#evening") };
+const heroWord = $("#hero-word"), heroTray = $("#hero-tray");
+const eveMedia = $("#evening-media"), eveImg = $("#evening-media img");
+const storyTime = $("#story-time"), miniHour = $("#mini-hour"), miniMin = $("#mini-min");
+const scrollBarEl = $("#scroll-bar"), headerEl = $("#header"), pillEl = $("#scroll-pill");
+const themeMeta = $('meta[name="theme-color"]');
+const stageEls = { "hero-a": $("#hero-a"), "hero-b": $("#hero-b"), "eve-a": $("#eve-a"), "eve-b": $("#eve-b") };
+const geo = { vh: innerHeight, vw: innerWidth, mob: isMobile(), docMax: 1, stickyH: innerHeight,
+  hero: { top: 0, h: 1 }, dishes: { top: 0, h: 1 }, evening: { top: 0, h: 1 } };
+const last = { "hero-a": true };
+
+// progress 0..1 through a pinned section, from cached geometry and the current scroll position
+const prog = (g, y) => clamp((y - g.top) / Math.max(1, g.h - geo.stickyH));
+// is any part of the section on screen?
+const near = (g, y) => y + geo.vh > g.top && y < g.top + g.h;
+function show(id, on) {
+  if (last[id] === on) return;
+  last[id] = on;
+  stageEls[id].classList.toggle("show", on);
+}
+
+/* Lay out the parts of the pinned scenes whose size depends on the text above/below them
+   (only on resize — the per-frame code never reads layout). */
+const rootStyle = document.documentElement.style;
+function layoutScenes() {
+  const hh = headerEl.offsetHeight;
+  rootStyle.setProperty("--hh", `${hh}px`);
+  const stickyH = geo.stickyH;
+  const bar = $(".mobile-bar");
+  // (a fixed element has no offsetParent, so check its computed display instead)
+  const barH = bar && getComputedStyle(bar).display !== "none" ? bar.offsetHeight + 24 : 0;
+  rootStyle.setProperty("--bar-h", `${barH}px`);
+  if (geo.mob && geo.vh > geo.vw * 0.9) {
+    // portrait phone/tablet: leave breathing room above dish text and account for rotated tray bounds
+    const copyEl = $("#dish-copy");
+    const copyTop = copyEl.offsetTop;
+    const safeTop = Math.min(copyTop, stickyH - barH - 46 - Math.max(copyEl.offsetHeight, geo.vh < 700 ? 170 : 196));
+    rootStyle.setProperty("--plate-zone", `${Math.max(120, safeTop - hh - 20)}px`);
+    // hero tray sits under the headline, shrunk to fit (including ~7deg rotation padding) without rising into buttons
+    const copy = $(".hero-copy");
+    const copyBottom = copy.offsetTop + Math.max(stageEls["hero-a"].offsetHeight, stageEls["hero-b"].offsetHeight);
+    const rotPad = Math.round(geo.vw * 0.045);
+    const free = Math.max(96, stickyH - barH - copyBottom - 16 - rotPad);
+    const w = Math.min(free / 0.5625, Math.min(geo.vw * 1.0, 760));
+    rootStyle.setProperty("--tray-w", `${Math.round(w)}px`);
+    const top = copyBottom + 10 + rotPad + (free - w * 0.5625) / 2;
+    rootStyle.setProperty("--tray-top", `${Math.round(top)}px`);
+  }
+}
+
+function measure() {
+  geo.vh = innerHeight; geo.vw = innerWidth; geo.mob = isMobile();
+  geo.stickyH = sec.hero.firstElementChild.offsetHeight || geo.vh; // 100svh on phones
+  layoutScenes();
+  for (const k in sec) geo[k] = { top: sec[k].offsetTop, h: sec[k].offsetHeight };
+  geo.docMax = Math.max(1, document.documentElement.scrollHeight - geo.vh);
+}
+
+let ticking = false;
+function requestFrame() {
+  if (ticking) return;
+  ticking = true;
+  requestAnimationFrame(frame);
+}
+
+function frame() {
+  ticking = false;
+  const y = scrollY, vh = geo.vh, mob = geo.mob;
+
+  /* global: story clock + scroll bar + theme */
+  const t = clamp(y / geo.docMax);
+  const mins = Math.round((600 + t * 780) / 5) * 5; // 10:00 → 23:00
+  if (mins !== last.mins) {
+    last.mins = mins;
+    storyTime.textContent = fmtTime(mins);
+    const h = Math.floor(mins / 60), m = mins % 60;
+    miniHour.setAttribute("transform", `rotate(${((h % 12) + m / 60) * 30} 12 12)`);
+    miniMin.setAttribute("transform", `rotate(${m * 6} 12 12)`);
+  }
+  scrollBarEl.style.transform = `scaleY(${t.toFixed(4)})`;
+  // night falls when the evening scene has (almost) docked — not while the last day plate is still on screen
+  const night = geo.evening.top - y < vh * 0.15;
+  if (last.night !== night) {
+    last.night = night;
+    document.body.classList.toggle("night", night);
+    themeMeta.setAttribute("content", night ? "#171110" : "#e9e4da");
+  }
+  const scrolled = y > 30;
+  if (last.scrolled !== scrolled) { last.scrolled = scrolled; headerEl.classList.toggle("scrolled", scrolled); }
+
+  /* 1. hero */
+  if (near(geo.hero, y)) {
+    const hp = prog(geo.hero, y);
+    heroWord.style.transform = `translate3d(${(-hp * 6).toFixed(3)}vw, ${(-hp * 8).toFixed(3)}vh, 0)`;
+    heroWord.style.opacity = (1 - 0.6 * smooth(0.3, 0.9, hp)).toFixed(3); // stays as a faint backdrop
+    const tx = mob ? -hp * 4 : hp * 2, ty = mob ? -hp * 3 : -hp * 9;
+    heroTray.style.transform = `translate3d(${tx.toFixed(3)}vw, ${ty.toFixed(3)}vh, 0) rotate(${(-7 + hp * 7).toFixed(3)}deg) scale(${(1 + hp * 0.08).toFixed(4)})`;
+    show("hero-a", hp < 0.42);
+    show("hero-b", hp >= 0.42);
+    const pill = hp < 0.08 ? "1" : "0";
+    if (last.pill !== pill) { last.pill = pill; pillEl.style.opacity = pill; }
+  }
+
+  /* 2. dish slides — eased with plateaus so each plate rests (driven directly by the scroll position) */
+  if (near(geo.dishes, y)) {
+    const dp = prog(geo.dishes, y);
+    const raw = clamp(dishSpan(dp), 0, N - 1);
+    const base = Math.floor(raw), frac = raw - base;
+    const cur = raw >= N - 1 ? N - 1 : base + smooth(0.2, 0.8, frac);
+    plateEls.forEach((el, i) => {
+      const d = cur - i; // <0 upcoming, 0 resting, >0 gone
+      let x = 0, yy = 0, r = 0, s = 1, o = 1;
+      if (d < 0) { // enters from the right, spinning
+        const k = clamp(-d, 0, 1.2);
+        x = k * (mob ? 100 : 62); yy = k * (mob ? 4 : 14); r = k * 110; s = 1 - k * 0.12;
+        o = d < -1.15 ? 0 : 1;
+      } else if (d > 0) { // leaves up and to the left
+        const k = clamp(d, 0, 1.2);
+        x = -k * (mob ? 100 : 36); yy = -k * (mob ? 6 : 78); r = -k * 70; s = 1 - k * 0.25;
+        o = 1 - smooth(0.5, 1, k);
+      }
+      el.style.transform = `translate3d(${x.toFixed(3)}vw, ${yy.toFixed(3)}vh, 0) rotate(${r.toFixed(2)}deg) scale(${s.toFixed(4)})`;
+      el.style.opacity = o.toFixed(3);
+      el.style.zIndex = 10 - Math.round(Math.abs(d) * 2);
+    });
+    setDish(clamp(Math.round(cur), 0, N - 1));
+  }
+
+  /* 3. evening — card opens into a full-bleed night scene (transform only, stays on the compositor) */
+  if (near(geo.evening, y)) {
+    const ep = prog(geo.evening, y);
+    const open = smooth(0, 0.42, ep);
+    const s = lerp(mob ? 0.86 : 0.9, 1, open);
+    eveMedia.style.transform = `scale(${s.toFixed(4)})`;
+    const rad = Math.round(lerp(28, 0, open) / s);
+    if (last.rad !== rad) { last.rad = rad; eveMedia.style.borderRadius = `${rad}px`; }
+    eveImg.style.transform = `scale(${lerp(1.12, 1.02, ep).toFixed(4)})`;
+    // copy is already there while the scene slides in, so the hand-off is never a picture-only frame
+    show("eve-a", geo.evening.top - y < vh * 0.55 && ep < 0.58);
+    show("eve-b", ep >= 0.58);
+  }
+}
+
+function relayout() { measure(); requestFrame(); }
+addEventListener("scroll", requestFrame, { passive: true });
+addEventListener("resize", relayout);
+addEventListener("load", relayout);
+if ("ResizeObserver" in window) new ResizeObserver(relayout).observe(document.body);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(relayout);
+measure();
+frame();
+
+/* ---------------- menu ---------------- */
+const tabsEl = $("#menu-tabs"), gridEl = $("#menu-grid");
+let currentTabIdx = 0;
+
+function renderMenuTabs() {
+  tabsEl.innerHTML = "";
+  MENU.forEach((t, i) => {
+    const b = document.createElement("button");
+    b.className = "tab"; b.role = "tab"; b.id = `tab-${i}`; b.textContent = t.tab;
+    b.setAttribute("aria-selected", i === currentTabIdx);
+    b.onclick = () => {
+      renderTab(i, true);
+      tabsEl.scrollTo({ left: Math.max(0, b.offsetLeft - tabsEl.offsetLeft - 24), behavior: reduced ? "auto" : "smooth" });
+    };
+    tabsEl.appendChild(b);
+  });
+}
+
+function renderTab(ti, animate = true) {
+  currentTabIdx = clamp(ti, 0, Math.max(0, MENU.length - 1));
+  $$(".tab", tabsEl).forEach((b, k) => b.setAttribute("aria-selected", k === currentTabIdx));
+  const tabObj = MENU[currentTabIdx];
+  if (!tabObj) { gridEl.innerHTML = ""; return; }
+  gridEl.innerHTML = tabObj.cols.map((colBuckets) => `
+    <div class="menu-col">
+      ${colBuckets.map((c) => `
+        <h3>${esc(c.title)}</h3>
+        ${c.items.map(([id]) => {
+          const it = ITEMS[id];
+          if (!it) return "";
+          const avail = isAvail(it);
+          return `<button class="item${avail ? "" : " sold-out"}" id="item-${esc(id)}" data-id="${esc(id)}" aria-haspopup="dialog"${avail ? "" : ' aria-disabled="true"'}>
+            <span class="nm">${esc(it.name)}${avail ? "" : '<em class="so-tag">Hết món</em>'}<small>${esc(it.portion)}</small></span>
+            <span class="pr">${vnd(it.price)}</span>
+            <span class="pl" aria-hidden="true">${avail ? "+" : "Hết"}</span>
+          </button>`;
+        }).join("")}
+      `).join("")}
+    </div>`).join("");
+  if (animate) {
+    gridEl.classList.remove("fade"); void gridEl.offsetWidth; gridEl.classList.add("fade");
+  }
+  $$(".item", gridEl).forEach((b) => {
+    b.onclick = () => {
+      const id = b.dataset.id;
+      const it = getItem(id);
+      if (!isAvail(it) && !picked.has(id)) {
+        toast("Món này tạm hết — vui lòng chọn món khác");
+        return;
+      }
+      popFollower();
+      openSheet(id, "book");
+    };
+    b.onpointerenter = () => setFollower(b.dataset.id);
+  });
+  renderPicked();
+}
+
+// Normalize initial MENU cols into 2-column bucket structure
+MENU = MENU.map((t) => ({ tab: t.tab, cols: t.cols.map((c) => [c]) }));
+renderMenuTabs();
+renderTab(0, false);
+
+/* image that follows the cursor across the menu.
+   It floats over the *other* column at the pointer's height, so it never covers the dish being pointed at. */
+const follower = $("#follower"), followerImg = $("img", follower);
+const fpos = { x: 0, y: 0, tx: 0, ty: 0, rot: 0, raf: 0, fresh: true };
+function setFollower(id) {
+  const it = ITEMS[id];
+  if (!it) { follower.classList.remove("on"); return; }
+  const src = imgSrc(it.key);
+  if (followerImg.getAttribute("src") !== src) followerImg.setAttribute("src", src);
+  follower.classList.toggle("photo", !it.cut);
+  follower.classList.add("on");
+}
+function hideFollower() { follower.classList.remove("on"); fpos.fresh = true; }
+function popFollower() {
+  follower.classList.add("pop");
+  setTimeout(() => follower.classList.remove("pop"), 260);
+}
+function followLoop() {
+  fpos.raf = 0;
+  const dx = fpos.tx - fpos.x, dy = fpos.ty - fpos.y;
+  fpos.x += dx * 0.2; fpos.y += dy * 0.2;
+  fpos.rot = lerp(fpos.rot, clamp(dx * 0.04, -12, 12), 0.2);
+  follower.style.transform = `translate3d(${fpos.x.toFixed(1)}px, ${fpos.y.toFixed(1)}px, 0) rotate(${fpos.rot.toFixed(2)}deg)`;
+  if (Math.abs(dx) + Math.abs(dy) > 0.5 || Math.abs(fpos.rot) > 0.05) fpos.raf = requestAnimationFrame(followLoop);
+}
+$("#menu").addEventListener("pointermove", (e) => {
+  const row = e.target.closest(".item");
+  if (!row || e.pointerType === "touch") { hideFollower(); return; }
+  const col = row.closest(".menu-col");
+  const cols = $$(".menu-col", gridEl);
+  const other = cols.length > 1 ? cols[cols.indexOf(col) === 0 ? 1 : 0] : null;
+  const fw = follower.offsetWidth, fh = follower.offsetHeight;
+  const ref = (other || col).getBoundingClientRect();
+  fpos.tx = ref.left + ref.width / 2 - fw / 2;
+  fpos.ty = clamp(e.clientY - fh / 2, 8, innerHeight - fh - 8);
+  if (fpos.fresh) { fpos.x = fpos.tx; fpos.y = fpos.ty; fpos.fresh = false; }
+  if (!fpos.raf) fpos.raf = requestAnimationFrame(followLoop);
+});
+$("#menu").addEventListener("pointerleave", hideFollower);
+
+/* ---------------- seating (space + booking stay in sync) ---------------- */
+const SPACE = {
+  garden: { title: "Hay ngồi dưới<br>gốc đa.", desc: "Sân vườn lát gạch đỏ, mái ngói rêu phong và cây đa trăm tuổi treo đầy đèn lồng. Nhận nhóm đến 40 khách.", cap: "Sân vườn · 40 chỗ" },
+  indoor: { title: "Hoặc trong<br>gian nhà gỗ.", desc: "Gạch bông, bình phong gỗ chạm và đèn mây ấm áp kiểu Đông Dương. Có phòng riêng cho 12 khách.", cap: "Trong nhà · 60 chỗ" },
+};
+let where = "garden";
+function setWhere(w) {
+  where = w;
+  $$("#space-seg button").forEach((b) => b.setAttribute("aria-checked", b.dataset.where === w));
+  $$(".space-media img").forEach((im) => im.classList.toggle("on", im.dataset.where === w));
+  $$("#where-chips .chip").forEach((c) => c.classList.toggle("on", c.dataset.where === w));
+  $("#space-title").innerHTML = SPACE[w].title;
+  $("#space-desc").textContent = SPACE[w].desc;
+  $("#space-caption").textContent = SPACE[w].cap;
+}
+$$("#space-seg button, #where-chips .chip").forEach((b) => (b.onclick = () => setWhere(b.dataset.where)));
+
+/* ---------------- booking: draggable clock ---------------- */
+const OPEN = 600, LAST = 1350; // 10:00 – 22:30 last seating
+let bookMins = 19 * 60, handAngle = null;
+const dial = $("#dial"), hand = $("#hand");
+
+(function buildDial() {
+  const NS = "http://www.w3.org/2000/svg";
+  const ticks = $("#ticks"), nums = $("#numerals");
+  for (let i = 0; i < 60; i++) {
+    const a = (i * 6 * Math.PI) / 180, big = i % 5 === 0;
+    const r1 = big ? 112 : 120, r2 = 129;
+    const l = document.createElementNS(NS, "line");
+    l.setAttribute("x1", 200 + r1 * Math.sin(a)); l.setAttribute("y1", 200 - r1 * Math.cos(a));
+    l.setAttribute("x2", 200 + r2 * Math.sin(a)); l.setAttribute("y2", 200 - r2 * Math.cos(a));
+    l.setAttribute("stroke", big ? "rgba(60,32,16,.75)" : "rgba(60,32,16,.35)");
+    l.setAttribute("stroke-width", big ? 2.4 : 1.2);
+    ticks.appendChild(l);
+  }
+  for (let n = 1; n <= 12; n++) {
+    const a = (n * 30 * Math.PI) / 180;
+    const tx = document.createElementNS(NS, "text");
+    tx.setAttribute("x", 200 + 161 * Math.sin(a)); tx.setAttribute("y", 200 - 161 * Math.cos(a) + 9);
+    tx.setAttribute("text-anchor", "middle"); tx.setAttribute("class", "dial-num");
+    tx.textContent = n;
+    nums.appendChild(tx);
+  }
+  $("#open-arc").remove();
+})();
+
+function setTime(mins) {
+  bookMins = clamp(Math.round(mins / 15) * 15, OPEN, LAST);
+  const txt = fmtTime(bookMins);
+  $("#time-out").textContent = txt;
+  $("#submit-time").textContent = txt;
+  dial.setAttribute("aria-valuenow", bookMins);
+  dial.setAttribute("aria-valuetext", txt);
+  const a = ((bookMins % 720) / 720) * 360;
+  if (handAngle === null) handAngle = a;
+  else { let d = a - (((handAngle % 360) + 360) % 360); if (d > 180) d -= 360; if (d < -180) d += 360; handAngle += d; }
+  hand.style.transform = `rotate(${handAngle}deg)`;
+}
+function angleToMins(e) {
+  const r = dial.getBoundingClientRect();
+  const x = e.clientX - (r.left + r.width / 2), y = e.clientY - (r.top + r.height / 2);
+  let deg = (Math.atan2(x, -y) * 180) / Math.PI; if (deg < 0) deg += 360;
+  const m12 = Math.round((deg * 2) / 15) * 15 % 720;
+  const options = [m12, m12 + 720].filter((v) => v >= OPEN && v <= LAST);
+  return options.sort((a, b) => Math.abs(a - bookMins) - Math.abs(b - bookMins))[0] ?? bookMins;
+}
+dial.addEventListener("pointerdown", (e) => {
+  dial.setPointerCapture(e.pointerId);
+  dial.classList.add("dragging");
+  setTime(angleToMins(e));
+});
+dial.addEventListener("pointermove", (e) => { if (dial.classList.contains("dragging")) setTime(angleToMins(e)); });
+const endDrag = () => dial.classList.remove("dragging");
+dial.addEventListener("pointerup", endDrag);
+dial.addEventListener("pointercancel", endDrag);
+dial.addEventListener("keydown", (e) => {
+  if (["ArrowRight", "ArrowUp"].includes(e.key)) { setTime(bookMins + 15); e.preventDefault(); }
+  if (["ArrowLeft", "ArrowDown"].includes(e.key)) { setTime(bookMins - 15); e.preventDefault(); }
+});
+$("#time-minus").onclick = () => setTime(bookMins - 15);
+$("#time-plus").onclick = () => setTime(bookMins + 15);
+setTime(bookMins);
+
+/* day chips */
+const WD = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
+let today = new Date();
+const addDays = (n) => { const d = new Date(today); d.setDate(d.getDate() + n); return d; };
+const dm = (d) => `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}`;
+let bookDay = { label: "Ngày mai", date: addDays(1) };
+function buildDays() {
+  const wrap = $("#day-chips");
+  wrap.innerHTML = "";
+  const opts = [["Hôm nay", addDays(0)], ["Ngày mai", addDays(1)], [`${WD[addDays(2).getDay()]} ${dm(addDays(2))}`, addDays(2)]];
+  opts.forEach(([label, date], i) => {
+    const c = document.createElement("button");
+    c.type = "button"; c.className = "chip" + (i === 1 ? " on" : ""); c.id = `day-${i}`; c.textContent = label;
+    c.onclick = () => { $$(".chip", wrap).forEach((x) => x.classList.remove("on")); c.classList.add("on"); bookDay = { label, date }; };
+    wrap.appendChild(c);
+  });
+  const dc = document.createElement("label");
+  dc.className = "chip"; dc.id = "day-custom";
+  dc.innerHTML = `<input type="date" id="f-date" min="${isoDate(today)}" value="${isoDate(addDays(3))}" aria-label="Chọn ngày khác">`;
+  dc.querySelector("input").onchange = (e) => {
+    $$(".chip", wrap).forEach((x) => x.classList.remove("on")); dc.classList.add("on");
+    const d = new Date(e.target.value + "T12:00");
+    if (!Number.isNaN(d.getTime())) bookDay = { label: `${WD[d.getDay()]} ${dm(d)}`, date: d };
+  };
+  wrap.appendChild(dc);
+}
+buildDays();
+
+/* guests */
+let guests = 2;
+const setGuests = (g) => { guests = clamp(g, 1, 20); $("#guest-out").textContent = guests; };
+$("#guest-minus").onclick = () => setGuests(guests - 1);
+$("#guest-plus").onclick = () => setGuests(guests + 1);
+
+/* occasion (single choice, can be cleared) */
+$$("#occasion-chips .chip").forEach((c) => (c.onclick = () => {
+  const was = c.classList.contains("on");
+  $$("#occasion-chips .chip").forEach((x) => x.classList.remove("on"));
+  if (!was) c.classList.add("on");
+}));
+
+/* API helper */
+async function apiJson(url, opts = {}) {
+  const headers = Object.assign({ Accept: "application/json" }, opts.headers || {});
+  let body = opts.body;
+  if (body !== undefined && typeof body !== "string") {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(body);
+  }
+  const res = await fetch(url, { method: opts.method || "GET", headers, body, cache: "no-store" });
+  let data = null;
+  try { data = await res.json(); } catch {}
+  if (!res.ok || (data && data.ok === false)) {
+    const err = new Error((data && data.error) || `Yêu cầu thất bại (${res.status})`);
+    err.status = res.status;
+    err.code = data && data.code;
+    err.details = data && data.details;
+    throw err;
+  }
+  return data;
+}
+
+/* submit reservation */
+let bookingBusy = false;
+$("#booking-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (bookingBusy) return;
+  const name = $("#f-name"), phone = $("#f-phone");
+  const cleanName = name.value.trim();
+  const cleanPhone = phone.value.trim();
+  const okName = cleanName.length > 1;
+  const okPhone = /^[0-9 +]{9,13}$/.test(cleanPhone);
+  name.classList.toggle("invalid", !okName);
+  phone.classList.toggle("invalid", !okPhone);
+  if (!okName || !okPhone) {
+    toast(!okName ? "Cho chúng tôi biết tên của bạn nhé" : "Số điện thoại chưa đúng");
+    (!okName ? name : phone).focus();
+    return;
+  }
+  const occ = $("#occasion-chips .chip.on")?.textContent || "";
+  const noteVal = $("#f-note").value.trim();
+  let rsvCode = "";
+
+  if (isBackendMode) {
+    bookingBusy = true;
+    try {
+      const resp = await apiJson("/api/reservations", {
+        method: "POST",
+        body: {
+          customer_name: cleanName,
+          phone: cleanPhone,
+          guest_count: guests,
+          seating_key: where,
+          zone: where === "indoor" ? "Trong nhà" : "Sân vườn",
+          booking_date: isoDate(bookDay.date),
+          booking_time: fmtTime(bookMins),
+          occasion: occ,
+          note: noteVal,
+          preordered_items: [...picked].map(([item_id, qty]) => ({ item_id, qty })),
+        },
+      });
+      rsvCode = resp?.reservation?.reservation_code || "";
+    } catch (err) {
+      toast(err.message || "Không thể gửi đặt bàn, vui lòng thử lại");
+      bookingBusy = false;
+      return;
+    }
+    bookingBusy = false;
+  }
+
+  const dishes = [...picked].map(([id, q]) => `${esc(getItem(id)?.name || id)} ×${q}`);
+  $("#confirm-title").textContent = `Hẹn gặp ${cleanName.split(" ").pop()}!`;
+  $("#confirm-body").innerHTML =
+    (rsvCode ? `Mã đặt bàn: <b>${esc(rsvCode)}</b><br>` : "") +
+    `Bàn cho <b>${guests} khách</b> · ${where === "garden" ? "Sân vườn" : "Trong nhà"}<br>` +
+    `<b>${fmtTime(bookMins)}</b>, ${bookDay.label.toLowerCase().startsWith("t") || bookDay.label.startsWith("CN") ? esc(bookDay.label) : `${esc(bookDay.label)} (${dm(bookDay.date)})`}` +
+    (occ ? ` · ${esc(occ)}` : "") +
+    (dishes.length ? `<br>Món đặt trước: ${dishes.join(", ")}` : "") +
+    `<br><br>Chúng tôi sẽ gọi xác nhận tới số ${esc(cleanPhone)}.`;
+  $("#confirm").showModal();
+});
+
+$$("#eve-grab").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); toast("Liên kết GrabFood (minh hoạ)"); }));
+
+renderPicked();
+
+/* =========================================================
+   Dish detail sheet — photo, portions −/+, confirm
+   (shared by the booking menu and the in-restaurant order page)
+   ========================================================= */
+const sheet = $("#dish-sheet");
+let sheetCtx = null;
+const cartFor = (mode) => (mode === "order" ? orderCart : picked);
+function openSheet(id, mode) {
+  const it = getItem(id);
+  if (!it) return;
+  const avail = isAvail(it);
+  const had = cartFor(mode).get(id) || 0;
+  if (!avail && !had) {
+    toast("Món này tạm hết — vui lòng chọn món khác");
+    return;
+  }
+  sheetCtx = { id, mode, qty: had || 1, had };
+  const img = $("#ds-img");
+  img.src = imgSrc(it.key); img.alt = it.name;
+  $("#ds-media").classList.toggle("cut", Boolean(it.cut));
+  $("#ds-cat").textContent = `${it.tab} · ${it.cat}`;
+  $("#ds-name").textContent = it.name;
+  $("#ds-portion").textContent = it.portion;
+  $("#ds-price").textContent = vnd(it.price);
+  $("#ds-desc").textContent = it.desc;
+  $("#ds-remove").hidden = !had;
+  updateSheet();
+  follower.classList.remove("on");
+  if (!sheet.open) sheet.showModal();
+}
+function updateSheet() {
+  if (!sheetCtx) return;
+  const { id, qty, had, mode } = sheetCtx;
+  const it = getItem(id);
+  const avail = isAvail(it);
+  $("#ds-qty").textContent = qty;
+  $("#ds-total").textContent = vnd((it?.price || 0) * qty);
+  $("#ds-minus").disabled = qty <= 1;
+  $("#ds-plus").disabled = !avail || qty >= 30;
+  $("#ds-confirm").disabled = !avail;
+  $("#ds-confirm").firstChild.textContent = !avail ? "Tạm hết · " : had ? "Cập nhật · " : mode === "order" ? "Thêm vào giỏ · " : "Xác nhận · ";
+}
+function afterCartChange(mode) { mode === "order" ? renderOrder() : renderPicked(); }
+$("#ds-minus").onclick = () => { if (!sheetCtx) return; sheetCtx.qty = Math.max(1, sheetCtx.qty - 1); updateSheet(); };
+$("#ds-plus").onclick = () => { if (!sheetCtx || !isAvail(getItem(sheetCtx.id))) return; sheetCtx.qty = Math.min(30, sheetCtx.qty + 1); updateSheet(); };
+$("#ds-confirm").onclick = () => {
+  if (!sheetCtx) return;
+  const { id, qty, mode, had } = sheetCtx;
+  const it = getItem(id);
+  if (!isAvail(it)) { toast("Món này vừa hết hàng"); return; }
+  setQty(cartFor(mode), id, qty);
+  sheet.close();
+  toast(had ? `Đã cập nhật ${it.name}: ${qty} suất` : `Đã thêm ${qty} suất ${it.name}`);
+  afterCartChange(mode);
+};
+$("#ds-remove").onclick = () => {
+  if (!sheetCtx) return;
+  const { id, mode } = sheetCtx;
+  const it = getItem(id);
+  setQty(cartFor(mode), id, 0);
+  sheet.close();
+  toast(`Đã bỏ ${it ? it.name : id}`);
+  afterCartChange(mode);
+};
+$("#ds-close").onclick = () => sheet.close();
+if (!("closedBy" in HTMLDialogElement.prototype)) {
+  [sheet, $("#confirm")].forEach((dlg) => {
+    if (!dlg) return;
+    dlg.addEventListener("click", (e) => {
+      if (e.target !== dlg) return;
+      const r = dlg.getBoundingClientRect();
+      const inside = r.top <= e.clientY && e.clientY <= r.bottom && r.left <= e.clientX && e.clientX <= r.right;
+      if (!inside) dlg.close();
+    });
+  });
+}
+
+/* =========================================================
+   In-restaurant ordering ("Gọi món tại bàn") — #goi-mon & /order?ban=
+   ========================================================= */
+const orderCart = new Map();
+const offlineRounds = [];
+let activeOrder = null;
+let liveTables = Array.from({ length: 24 }, (_, i) => ({
+  id: i + 1,
+  code: pad2(i + 1),
+  name: `Bàn ${pad2(i + 1)}`,
+  zone: i < 10 ? "Sân vườn" : i < 20 ? "Trong nhà" : "Phòng riêng",
+  seats: 4,
+  status: "empty",
+}));
+
+const STATUS = ["Chờ bếp", "Đang chế biến", "Chờ mang ra", "Đã phục vụ"];
+const ITEM_STAGE_LABEL = {
+  pending: "Chờ bếp",
+  cooking: "Đang chế biến",
+  ready_for_hall: "Chờ mang ra",
+  served: "Đã phục vụ",
+  cancelled: "Đã huỷ",
+};
+
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { if (v === null || v === undefined || v === "") localStorage.removeItem(k); else localStorage.setItem(k, v); } catch {} },
+};
+let table = store.get("hv-table");
+let ovCat = "Tất cả", ovQuery = "";
+const view = $("#order-view"), grid = $("#ov-grid");
+
+function stepHTML(q, it, forCard = true) {
+  const avail = isAvail(it);
+  const safeName = esc(it ? it.name : "");
+  if (!avail) {
+    if (q > 0) {
+      return `<button class="round sm" data-act="-" aria-label="Bớt ${safeName}">−</button><output>${q}</output><button class="round sm" data-act="+" disabled aria-label="Hết món">+</button>`;
+    }
+    return forCard
+      ? `<button class="round sm sold-btn" data-act="+" disabled aria-label="Hết món">Hết món</button>`
+      : `<button class="round sm" data-act="+" disabled aria-label="Hết món">+</button>`;
+  }
+  return q
+    ? `<button class="round sm" data-act="-" aria-label="Bớt ${safeName}">−</button><output>${q}</output><button class="round sm" data-act="+" aria-label="Thêm ${safeName}">+</button>`
+    : `<button class="round sm add" data-act="+" aria-label="Thêm ${safeName}">+</button>`;
+}
+
+function renderOrderCategories() {
+  const wrap = $("#ov-cats");
+  const cats = ["Tất cả", ...MENU.map((t) => t.tab)];
+  if (!cats.includes(ovCat)) ovCat = "Tất cả";
+  wrap.innerHTML = "";
+  cats.forEach((c, i) => {
+    const b = document.createElement("button");
+    b.className = "chip" + (c === ovCat ? " on" : "");
+    b.id = `ov-cat-${i}`;
+    b.textContent = c;
+    b.role = "tab";
+    b.onclick = () => {
+      ovCat = c;
+      $$("#ov-cats .chip").forEach((x) => x.classList.toggle("on", x === b));
+      renderGrid();
+    };
+    wrap.appendChild(b);
+  });
+}
+renderOrderCategories();
+$("#ov-search").addEventListener("input", (e) => { ovQuery = e.target.value; renderGrid(); });
+
+function renderGrid() {
+  const q = fold(ovQuery.trim());
+  const list = Object.values(ITEMS).filter(
+    (it) => (ovCat === "Tất cả" || it.tab === ovCat) && (!q || fold(it.name).includes(q))
+  );
+  grid.innerHTML = list.map((it) => {
+    const avail = isAvail(it);
+    const inCart = orderCart.has(it.id);
+    return `
+    <article class="ov-card${avail ? "" : " sold-out"}${inCart ? " in" : ""}" data-id="${esc(it.id)}">
+      <button class="ov-photo${it.cut ? " cut" : ""}" aria-label="Xem ${esc(it.name)}">
+        ${avail ? "" : '<span class="ov-sold-badge">Hết món</span>'}
+        <img src="${imgSrc(it.key)}" alt="${esc(it.name)}" loading="lazy">
+      </button>
+      <div class="ov-info">
+        <h4>${esc(it.name)}</h4>
+        <p>${esc(it.portion)}</p>
+        <div class="ov-row"><strong>${vnd(it.price)}</strong><div class="ov-step">${stepHTML(orderCart.get(it.id) || 0, it, true)}</div></div>
+      </div>
+    </article>`;
+  }).join("");
+  $("#ov-none").hidden = list.length > 0;
+}
+
+function bump(id, d) {
+  const it = getItem(id);
+  if (d > 0 && !isAvail(it)) {
+    toast("Món này tạm hết hàng");
+    return;
+  }
+  const next = Math.min(30, Math.max(0, (orderCart.get(id) || 0) + d));
+  setQty(orderCart, id, next);
+  renderOrder();
+}
+
+grid.addEventListener("click", (e) => {
+  const card = e.target.closest(".ov-card"); if (!card) return;
+  const act = e.target.closest("[data-act]");
+  if (act) {
+    if (act.disabled) return;
+    bump(card.dataset.id, act.dataset.act === "+" ? 1 : -1);
+  } else if (e.target.closest(".ov-photo, h4")) {
+    openSheet(card.dataset.id, "order");
+  }
+});
+$("#ov-lines").addEventListener("click", (e) => {
+  const li = e.target.closest("li"); const act = e.target.closest("[data-act]");
+  if (li && act) {
+    if (act.disabled) return;
+    bump(li.dataset.id, act.dataset.act === "+" ? 1 : -1);
+  } else if (li && e.target.closest("img, b")) {
+    openSheet(li.dataset.id, "order");
+  }
+});
+
+const currentRoundsCount = () =>
+  isBackendMode ? (activeOrder?.rounds?.length || 0) : offlineRounds.length;
+
+const billTotal = () => {
+  if (isBackendMode) {
+    if (!activeOrder) return 0;
+    if (typeof activeOrder.subtotal === "number") return activeOrder.subtotal;
+    if (activeOrder.totals && typeof activeOrder.totals.subtotal === "number") return activeOrder.totals.subtotal;
+    return (activeOrder.items || [])
+      .filter((i) => i.status !== "cancelled")
+      .reduce((s, i) => s + Number(i.unit_price || 0) * Number(i.qty || 0), 0);
+  }
+  return offlineRounds.reduce((s, r) => s + r.items.reduce((a, [id, q]) => a + (getItem(id)?.price || 0) * q, 0), 0);
+};
+
+function renderOrder() {
+  $$(".ov-card", grid).forEach((c) => {
+    const id = c.dataset.id;
+    const it = getItem(id);
+    const avail = isAvail(it);
+    c.classList.toggle("sold-out", !avail);
+    c.classList.toggle("in", orderCart.has(id));
+    c.querySelector(".ov-step").innerHTML = stepHTML(orderCart.get(id) || 0, it, true);
+  });
+  const n = basketCount(orderCart), total = basketTotal(orderCart);
+  const rCount = currentRoundsCount();
+  $("#ov-lines").innerHTML = [...orderCart].map(([id, q]) => {
+    const it = getItem(id);
+    if (!it) return "";
+    const avail = isAvail(it);
+    return `<li data-id="${esc(id)}" class="${avail ? "" : "sold-out-line"}"><img src="${imgSrc(it.key)}" alt="" class="${it.cut ? "cut" : ""}"><div class="ln"><b>${esc(it.name)}${avail ? "" : '<em class="so-inline">Hết món</em>'}</b><span>${vnd(it.price * q)}</span></div><div class="ov-step">${stepHTML(q, it, false)}</div></li>`;
+  }).join("");
+  $("#ov-empty").hidden = n > 0;
+  $("#ov-total").textContent = vnd(total);
+  $("#ov-send").disabled = n === 0 || sendingOrder;
+  $("#ov-send").textContent = sendingOrder ? "Đang gửi bếp…" : n ? `Gửi bếp · ${n} món` : "Gửi bếp";
+  $("#ov-bar-count").textContent = n ? `${n} món` : rCount ? `${rCount} lượt` : "Chưa chọn";
+  $("#ov-bar-total").textContent = vnd(n ? total : billTotal());
+  $("#ov-bar").classList.toggle("show", n > 0 || rCount > 0);
+}
+
+function fmtIsoClock(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function renderRounds() {
+  if (!isBackendMode) {
+    $("#ov-rounds").hidden = offlineRounds.length === 0;
+    $("#ov-round-list").innerHTML = offlineRounds.slice().reverse().map((r) => `
+      <div class="round-card">
+        <div class="rc-head"><b>Lượt ${r.no}</b><span>${esc(r.time)}</span><em class="st st-${r.status}">${STATUS[r.status]}</em></div>
+        <div class="rc-steps">${STATUS.map((_, i) => `<i class="${i <= r.status ? "on" : ""}"></i>`).join("")}</div>
+        <p>${r.items.map(([id, q]) => `${q}× ${esc(getItem(id)?.name || id)}`).join(" · ")}</p>
+        ${r.note ? `<p class="rc-note">Ghi chú: ${esc(r.note)}</p>` : ""}
+      </div>`).join("");
+    $("#ov-bill").textContent = vnd(billTotal());
+    return;
+  }
+
+  const rList = activeOrder?.rounds || [];
+  $("#ov-rounds").hidden = rList.length === 0;
+  $("#ov-round-list").innerHTML = rList.slice().reverse().map((r) => {
+    const stage = typeof r.status_stage === "number" ? r.status_stage : 0;
+    const allCancelled = stage < 0;
+    const stageText = allCancelled ? "Đã huỷ" : STATUS[clamp(stage, 0, 3)];
+    const stageCls = allCancelled ? "st-cancel" : `st-${clamp(stage, 0, 3)}`;
+    const linesHtml = (r.items || []).map((it) => {
+      const itemLabel = ITEM_STAGE_LABEL[it.status] || it.status;
+      return `<li class="rc-item${it.status === "cancelled" ? " is-cancelled" : ""}">
+        <span>${Number(it.qty)}× ${esc(it.dish_name)}${it.note && it.note !== r.round_note ? ` <i>(${esc(it.note)})</i>` : ""}</span>
+        <small>${esc(itemLabel)}</small>
+      </li>`;
+    }).join("");
+    const noteStr = r.round_note || "";
+    return `
+      <div class="round-card" data-round="${r.round_no}">
+        <div class="rc-head"><b>Lượt ${r.round_no}</b><span>${esc(fmtIsoClock(r.ordered_at))}</span><em class="st ${stageCls}">${esc(stageText)}</em></div>
+        <div class="rc-steps">${STATUS.map((_, i) => `<i class="${!allCancelled && i <= stage ? "on" : ""}"></i>`).join("")}</div>
+        <ul class="rc-items">${linesHtml}</ul>
+        ${noteStr ? `<p class="rc-note">Ghi chú: ${esc(noteStr)}</p>` : ""}
+      </div>`;
+  }).join("");
+  $("#ov-bill").textContent = vnd(billTotal());
+}
+
+let sendingOrder = false;
+$("#ov-send").onclick = async () => {
+  if (!table) { showPicker(); return; }
+  if (!orderCart.size || sendingOrder) return;
+
+  const noteVal = $("#ov-note").value.trim();
+
+  if (!isBackendMode) {
+    const now = new Date();
+    const r = { no: offlineRounds.length + 1, items: [...orderCart], note: noteVal, time: `${pad2(now.getHours())}:${pad2(now.getMinutes())}`, status: 0 };
+    offlineRounds.push(r);
+    orderCart.clear(); $("#ov-note").value = "";
+    renderOrder(); renderRounds();
+    toast(`Đã gửi bếp lượt ${r.no} cho bàn ${table}`);
+    return;
+  }
+
+  sendingOrder = true;
+  renderOrder();
+  try {
+    const resp = await apiJson("/api/orders", {
+      method: "POST",
+      body: {
+        table_code: table,
+        source: "qr",
+        round_note: noteVal,
+        items: [...orderCart].map(([item_id, qty]) => ({ item_id, qty, note: noteVal })),
+      },
+    });
+    activeOrder = resp.order || activeOrder;
+    const roundNo = resp.roundNo || activeOrder?.current_round || 1;
+    orderCart.clear();
+    $("#ov-note").value = "";
+    sendingOrder = false;
+    renderOrder();
+    renderRounds();
+    toast(`Đã gửi bếp lượt ${roundNo} cho bàn ${table}`);
+  } catch (err) {
+    sendingOrder = false;
+    if (err.status === 409 || err.code === "SOLD_OUT") {
+      await refreshMenuFromServer();
+    } else if (err.status === 404 && err.code === "TABLE_NOT_FOUND") {
+      clearBoundTable();
+      showPicker();
+    }
+    renderOrder();
+    toast(err.message || "Không thể gửi đơn tới bếp");
+  }
+};
+
+let alertCooldown = 0;
+async function sendTableAlert(type) {
+  if (!table) { showPicker(); return; }
+  if (!isBackendMode) {
+    if (type === "call_waiter") toast(`Đã báo nhân viên tới bàn ${table}`);
+    else toast(offlineRounds.length ? `Yêu cầu thanh toán ${vnd(billTotal())} — nhân viên sẽ mang hoá đơn tới` : "Bàn chưa gọi món nào");
+    return;
+  }
+  const now = Date.now();
+  if (now < alertCooldown) return;
+  alertCooldown = now + 200;
+  try {
+    await apiJson("/api/alerts", {
+      method: "POST",
+      body: { table_code: table, type },
+    });
+    if (type === "call_waiter") {
+      toast(`Đã báo nhân viên tới bàn ${table}`);
+    } else {
+      toast(`Yêu cầu thanh toán ${vnd(billTotal())} — nhân viên sẽ mang hoá đơn tới`);
+    }
+  } catch (err) {
+    toast(err.message || "Không thể gửi yêu cầu lúc này");
+  }
+}
+
+$("#ov-call").onclick = () => sendTableAlert("call_waiter");
+$("#ov-pay").onclick = () => sendTableAlert("request_bill");
+
+// mobile cart sheet
+$("#ov-bar-open").onclick = () => $("#ov-cart").classList.add("open");
+$("#ov-cart-close").onclick = () => $("#ov-cart").classList.remove("open");
+
+// table picker (#table-1..#table-24 for numeric codes, #table-VIP-1 for custom codes)
+function tableBtnId(code) {
+  const s = String(code).trim();
+  return /^\d+$/.test(s) ? `table-${parseInt(s, 10)}` : `table-${s}`;
+}
+
+function buildTables() {
+  const wrap = $("#ov-tables");
+  wrap.innerHTML = "";
+  liveTables.forEach((t) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip" + (table && String(t.code) === String(table) ? " on" : "");
+    b.id = tableBtnId(t.code);
+    b.dataset.code = t.code;
+    b.textContent = t.code;
+    b.onclick = () => selectTable(t.code, { announce: true });
+    wrap.appendChild(b);
+  });
+}
+buildTables();
+
+function resolveTableCode(raw) {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const exact = liveTables.find((t) => String(t.code).toLowerCase() === s.toLowerCase());
+  if (exact) return exact.code;
+  if (/^\d+$/.test(s)) {
+    const n = parseInt(s, 10);
+    const hit = liveTables.find((t) => /^\d+$/.test(String(t.code)) && parseInt(t.code, 10) === n);
+    if (hit) return hit.code;
+  }
+  return null;
+}
+
+function clearBoundTable() {
+  table = null;
+  activeOrder = null;
+  store.set("hv-table", "");
+  $("#ov-table-no").textContent = "—";
+  $$("#ov-tables .chip").forEach((c) => c.classList.remove("on"));
+  renderOrder();
+  renderRounds();
+}
+
+let sessionReqSeq = 0;
+async function loadTableSession(code) {
+  if (!isBackendMode || !code) return;
+  const seq = ++sessionReqSeq;
+  try {
+    const sess = await apiJson(`/api/tables/${encodeURIComponent(code)}/session`);
+    if (seq !== sessionReqSeq) return;
+    table = sess.table.code;
+    store.set("hv-table", table);
+    $("#ov-table-no").textContent = table;
+    $$("#ov-tables .chip").forEach((c) => c.classList.toggle("on", c.dataset.code === table));
+    $("#ov-picker").hidden = true;
+    activeOrder = sess.order && sess.order.status === "open" ? sess.order : null;
+    renderOrder();
+    renderRounds();
+  } catch (err) {
+    if (seq !== sessionReqSeq) return;
+    if (err.status === 404) {
+      clearBoundTable();
+      showPicker();
+    }
+  }
+}
+
+async function selectTable(code, { announce = false } = {}) {
+  const resolved = resolveTableCode(code);
+  if (!resolved) {
+    clearBoundTable();
+    showPicker();
+    return;
+  }
+  table = resolved;
+  store.set("hv-table", resolved);
+  $("#ov-table-no").textContent = resolved;
+  $$("#ov-tables .chip").forEach((c) => c.classList.toggle("on", c.dataset.code === resolved));
+  $("#ov-picker").hidden = true;
+  if (announce) toast(`Bàn ${resolved} — chúc bạn ngon miệng!`);
+  if (isBackendMode) {
+    await loadTableSession(resolved);
+  }
+}
+
+function showPicker() { $("#ov-picker").hidden = false; }
+$("#ov-table").onclick = showPicker;
+$("#ov-picker").addEventListener("click", (e) => { if (e.target.id === "ov-picker" && table) $("#ov-picker").hidden = true; });
+
+function readUrlBan() {
+  if (location.hash.startsWith("#goi-mon")) {
+    const qIdx = location.hash.indexOf("?");
+    if (qIdx >= 0) {
+      const hb = new URLSearchParams(location.hash.slice(qIdx)).get("ban");
+      if (hb !== null && hb.trim() !== "") return hb.trim();
+    }
+  }
+  if (location.search) {
+    const sp = new URLSearchParams(location.search);
+    const sb = sp.get("ban") || sp.get("table");
+    if (sb !== null && sb.trim() !== "") return sb.trim();
+  }
+  return null;
+}
+
+function isOrderRoute() {
+  const p = location.pathname.replace(/\/+$/, "") || "/";
+  return p === "/order" || location.hash.startsWith("#goi-mon");
+}
+
+let returnY = 0;
+let bootstrapDone = !isBackendMode;
+
+async function route() {
+  const on = isOrderRoute();
+  const wasOn = document.body.classList.contains("ov-open");
+  if (on && !wasOn) returnY = scrollY;
+  view.hidden = !on;
+  document.body.classList.toggle("ov-open", on);
+  if (on) {
+    renderGrid();
+    renderOrder();
+    renderRounds();
+    if (!wasOn) view.scrollTop = 0;
+    if (!bootstrapDone) return; // initBackend() will reconcile table binding immediately after bootstrap
+
+    const urlBan = readUrlBan();
+    if (urlBan !== null) {
+      const resolved = resolveTableCode(urlBan);
+      if (resolved) {
+        await selectTable(resolved, { announce: !wasOn });
+      } else {
+        // Explicit invalid/deleted ?ban= in QR URL -> try backend once (surfaces 404 cleanly) or open picker
+        clearBoundTable();
+        showPicker();
+      }
+    } else if (table) {
+      const resolvedStored = resolveTableCode(table);
+      if (resolvedStored) {
+        await selectTable(resolvedStored, { announce: false });
+      } else {
+        clearBoundTable();
+        showPicker();
+      }
+    } else {
+      $("#ov-table-no").textContent = "—";
+      showPicker();
+    }
+  } else if (wasOn) {
+    $("#ov-cart").classList.remove("open");
+    requestAnimationFrame(() => scrollTo({ top: returnY, behavior: "instant" }));
+  }
+}
+
+$("#ov-back").onclick = () => {
+  try {
+    const p = location.pathname.replace(/\/+$/, "") || "/";
+    const nextUrl = p === "/order" ? "/" : location.pathname;
+    history.replaceState(null, "", nextUrl);
+  } catch {
+    location.hash = "";
+  }
+  route();
+};
+$("#confirm-order").addEventListener("click", () => $("#confirm").close());
+
+const ovTop = $(".ov-top");
+const syncOvTop = () => view.style.setProperty("--ov-top-h", `${ovTop.offsetHeight}px`);
+if ("ResizeObserver" in window) new ResizeObserver(syncOvTop).observe(ovTop);
+addEventListener("resize", syncOvTop);
+addEventListener("hashchange", () => route());
+addEventListener("popstate", () => route());
+
+/* =========================================================
+   Live Backend Hydration & Real-Time WebSocket Sync (M2)
+   ========================================================= */
+function applyServerCatalog(rawMenu) {
+  if (!Array.isArray(rawMenu) || rawMenu.length === 0) return;
+
+  const activeRows = [];
+  for (const m of rawMenu) {
+    if (!m || !m.id) continue;
+    const key = m.image_key || CUTOUT[m.id] || `menu/${m.id}`;
+    const cut = m.is_cutout !== undefined ? Boolean(Number(m.is_cutout)) : Boolean(CUTOUT[m.id]);
+    const avail = m.available === undefined ? true : Boolean(Number(m.available));
+    const act = m.active === undefined ? true : Boolean(Number(m.active));
+    const entry = {
+      id: m.id,
+      name: m.name,
+      portion: m.portion || "1 phần",
+      price: Number(m.price) || 0,
+      tab: m.tab || "Phở & Bún",
+      cat: m.cat || "Món Việt",
+      desc: m.description ?? DESC[m.id] ?? "",
+      key,
+      cut,
+      available: avail,
+      active: act,
+      sort_order: Number(m.sort_order) || 999,
+    };
+    KNOWN_ITEMS[m.id] = entry;
+    if (act) activeRows.push(entry);
+  }
+
+  activeRows.sort((a, b) => a.sort_order - b.sort_order);
+  for (const k of Object.keys(ITEMS)) delete ITEMS[k];
+  for (const it of activeRows) ITEMS[it.id] = it;
+
+  // Group into tabs -> 2 balanced columns of category groups so desktop hover follower stays 2-col
+  const tabNames = [...CANONICAL_TABS];
+  for (const it of activeRows) {
+    if (!tabNames.includes(it.tab)) tabNames.push(it.tab);
+  }
+  const builtTabs = [];
+  for (const tabName of tabNames) {
+    const tabItems = activeRows.filter((it) => it.tab === tabName);
+    if (!tabItems.length) continue;
+    const catMap = new Map();
+    for (const it of tabItems) {
+      if (!catMap.has(it.cat)) catMap.set(it.cat, []);
+      catMap.get(it.cat).push([it.id, it.name, it.portion, it.price]);
+    }
+    const catGroups = [...catMap.entries()].map(([title, items]) => ({ title, items }));
+    let cols;
+    if (catGroups.length <= 1) {
+      cols = [catGroups];
+    } else if (catGroups.length === 2) {
+      cols = [[catGroups[0]], [catGroups[1]]];
+    } else {
+      const mid = Math.ceil(catGroups.length / 2);
+      cols = [catGroups.slice(0, mid), catGroups.slice(mid)];
+    }
+    builtTabs.push({ tab: tabName, cols });
+  }
+  if (builtTabs.length) MENU = builtTabs;
+
+  renderMenuTabs();
+  renderTab(currentTabIdx, false);
+  if (activeDish >= 0 && DISHES[activeDish]) {
+    const dItem = getItem(DISHES[activeDish].id);
+    if (dItem) $("#dish-price").textContent = vnd(dItem.price);
+    updateDishAdd();
+  }
+  renderOrderCategories();
+  renderGrid();
+  renderOrder();
+  if (sheet.open && sheetCtx) updateSheet();
+}
+
+function applyServerTables(rawTables) {
+  if (!Array.isArray(rawTables)) return;
+  liveTables = rawTables;
+  buildTables();
+  if (table && !resolveTableCode(table)) {
+    clearBoundTable();
+    if (isOrderRoute()) showPicker();
+  }
+}
+
+async function refreshMenuFromServer() {
+  if (!isBackendMode) return;
+  try {
+    const data = await apiJson("/api/menu");
+    if (data && Array.isArray(data.items)) applyServerCatalog(data.items);
+  } catch {}
+}
+
+function connectLiveWs() {
+  if (!isBackendMode || typeof WebSocket === "undefined") return;
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const wsUrl = `${proto}//${location.host}/ws`;
+  let ws = null;
+  let attempt = 0;
+  let everConnected = false;
+
+  const open = () => {
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch {
+      setTimeout(open, 2000);
+      return;
+    }
+    ws.onopen = async () => {
+      const isReconnect = everConnected;
+      everConnected = true;
+      attempt = 0;
+      if (isReconnect) {
+        try {
+          const boot = await apiJson("/api/bootstrap");
+          if (boot.menu) applyServerCatalog(boot.menu);
+          if (boot.tables) applyServerTables(boot.tables);
+          if (table && isOrderRoute()) await loadTableSession(table);
+        } catch {}
+      }
+    };
+    ws.onmessage = (ev) => {
+      if (!ev || typeof ev.data !== "string") return;
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (!msg || !msg.type) return;
+      const p = msg.payload || {};
+
+      if (msg.type === "menu:updated") {
+        if (Array.isArray(p.items)) applyServerCatalog(p.items);
+        else refreshMenuFromServer();
+        return;
+      }
+      if (msg.type === "tables:updated") {
+        if (Array.isArray(p.tables)) applyServerTables(p.tables);
+        if (table) {
+          const tRow = (p.tables || liveTables).find((t) => String(t.code) === String(table));
+          if (!tRow) {
+            clearBoundTable();
+            if (isOrderRoute()) showPicker();
+          } else if (!tRow.active_order_id && activeOrder) {
+            activeOrder = null;
+            renderOrder();
+            renderRounds();
+          }
+        }
+        return;
+      }
+      if (msg.type === "order:created" || msg.type === "order:updated" || msg.type === "order:item_status") {
+        const ord = p.order;
+        if (ord && table) {
+          if (String(ord.table_code) === String(table)) {
+            activeOrder = ord.status === "open" ? ord : null;
+            renderOrder();
+            renderRounds();
+          } else if (activeOrder && ord.id === activeOrder.id) {
+            // Order was moved to a different table
+            activeOrder = null;
+            renderOrder();
+            renderRounds();
+          }
+        } else if (table && isOrderRoute() && (!p.tableCode || String(p.tableCode) === String(table))) {
+          loadTableSession(table);
+        }
+        return;
+      }
+      if (msg.type === "invoice:paid") {
+        if (table && (String(p.table?.code) === String(table) || (activeOrder && p.orderId === activeOrder.id))) {
+          activeOrder = p.remainingOrder && p.remainingOrder.status === "open" ? p.remainingOrder : null;
+          renderOrder();
+          renderRounds();
+        }
+      }
+    };
+    ws.onerror = () => {};
+    ws.onclose = () => {
+      const delays = [500, 1000, 2000, 5000];
+      const d = delays[Math.min(attempt++, delays.length - 1)];
+      setTimeout(open, d);
+    };
+  };
+  open();
+}
+
+async function initBackend() {
+  if (!isBackendMode) {
+    route();
+    return;
+  }
+  route(); // apply immediate visibility of #order-view so there is zero flash
+  try {
+    const boot = await apiJson("/api/bootstrap");
+    if (boot.businessDate) {
+      const bd = new Date(boot.businessDate + "T12:00:00");
+      if (!Number.isNaN(bd.getTime())) {
+        today = bd;
+        bookDay = { label: "Ngày mai", date: addDays(1) };
+        buildDays();
+      }
+    }
+    if (Array.isArray(boot.menu)) applyServerCatalog(boot.menu);
+    if (Array.isArray(boot.tables)) applyServerTables(boot.tables);
+  } catch {}
+  bootstrapDone = true;
+  await route();
+  connectLiveWs();
+}
+
+initBackend();

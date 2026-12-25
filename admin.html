@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Quản trị nhà hàng — Hương Việt</title>
+  <meta name="theme-color" content="#171110">
+  <link rel="icon" href="/favicon.ico">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/shared/ops.css">
+  <link rel="stylesheet" href="/admin.css">
+</head>
+<body class="hv-app adm-page">
+  <header class="hv-topbar hv-no-print">
+    <div class="hv-topbar-brand">
+      <a href="/" class="hv-brand">HƯƠNG VIỆT</a>
+      <span class="hv-role-tag">Quản trị · Admin</span>
+    </div>
+
+    <nav class="hv-screen-nav" aria-label="Điều hướng hệ thống">
+      <a href="/">Trang khách</a>
+      <a href="/kitchen">Màn hình Bếp</a>
+      <a href="/hall">Phục vụ Hall</a>
+      <a href="/pos">Thu ngân POS</a>
+      <a href="/admin" aria-current="page">Quản trị</a>
+    </nav>
+
+    <div class="hv-topbar-end">
+      <span id="adm-business-date" class="adm-date-pill hv-num">—</span>
+      <span id="ws-status" class="hv-ws-badge is-connecting" data-hv-ws-status>Đang kết nối…</span>
+    </div>
+  </header>
+
+  <div class="adm-subbar hv-no-print">
+    <div class="adm-tabs" role="tablist" aria-label="Phân hệ quản trị">
+      <button
+        type="button"
+        role="tab"
+        id="tab-btn-tables"
+        class="admin-tab is-active"
+        data-tab="tables"
+        aria-selected="true"
+        aria-controls="panel-tables"
+      >
+        Bàn &amp; Mã QR
+      </button>
+      <button
+        type="button"
+        role="tab"
+        id="tab-btn-menu"
+        class="admin-tab"
+        data-tab="menu"
+        aria-selected="false"
+        aria-controls="panel-menu"
+      >
+        Thực đơn &amp; Tồn kho
+      </button>
+      <button
+        type="button"
+        role="tab"
+        id="tab-btn-revenue"
+        class="admin-tab"
+        data-tab="revenue"
+        aria-selected="false"
+        aria-controls="panel-revenue"
+      >
+        Doanh thu &amp; Báo cáo
+      </button>
+    </div>
+  </div>
+
+  <main class="hv-main adm-main hv-no-print">
+    <!-- ===================================================================
+         TAB 1: BÀN & MÃ QR (TABLES, LAN BASE URL, QR SVG/PNG & PRINT)
+         =================================================================== -->
+    <section id="panel-tables" class="adm-panel" role="tabpanel" aria-labelledby="tab-btn-tables">
+      <div class="adm-net-card hv-card">
+        <div class="adm-net-head">
+          <div>
+            <span class="hv-eyebrow">CẤU HÌNH MẠNG LAN &amp; ĐỊA CHỈ QUÉT MÃ QR</span>
+            <h1 class="adm-section-title">Quản lý Bàn &amp; In Mã QR Gọi Món</h1>
+            <p class="adm-subtext">
+              Chọn địa chỉ IP mạng LAN của máy chủ để mọi điện thoại khách trong quán quét mã QR qua Wi-Fi và gọi món trực tiếp về Bếp.
+            </p>
+          </div>
+          <div class="adm-head-actions">
+            <button type="button" id="btn-print-all-qr" class="hv-btn hv-btn-outline">
+              🖨️ In tất cả mã QR
+            </button>
+            <button type="button" id="btn-add-table" class="hv-btn hv-btn-gold">
+              + Thêm bàn mới
+            </button>
+          </div>
+        </div>
+
+        <form id="form-base-url" class="adm-baseurl-form" autocomplete="off">
+          <div class="adm-baseurl-field">
+            <label for="qr-base-url" class="hv-label">Địa chỉ máy chủ (Base URL)</label>
+            <div class="adm-baseurl-row">
+              <input
+                type="url"
+                id="qr-base-url"
+                name="qr_base_url"
+                class="hv-input"
+                placeholder="Ví dụ: http://192.168.1.15:8080"
+                aria-label="Địa chỉ máy chủ Base URL"
+              >
+              <button type="submit" id="btn-save-base-url" class="hv-btn hv-btn-gold">
+                Lưu cấu hình
+              </button>
+            </div>
+          </div>
+
+          <div class="adm-lan-chips-wrap">
+            <span class="hv-label">Địa chỉ IP mạng LAN phát hiện tự động:</span>
+            <div id="lan-ip-chips" class="hv-chips"></div>
+          </div>
+        </form>
+
+        <div id="localhost-warning" class="adm-localhost-warn" role="status" hidden>
+          <strong>⚠️ Lưu ý mạng nội bộ (localhost):</strong>
+          Địa chỉ Base URL hiện tại đang dùng <code>localhost</code> hoặc <code>127.0.0.1</code> nên chỉ mở được trên chính máy này. Hãy chọn địa chỉ IP mạng LAN (ví dụ <code>192.168.x.x</code>) phía trên để điện thoại khách quét mã QR qua Wi-Fi.
+        </div>
+      </div>
+
+      <div class="adm-toolbar hv-card">
+        <div class="hv-chips" id="adm-table-zone-chips" role="group" aria-label="Lọc bàn theo khu vực">
+          <button type="button" class="hv-chip is-active" data-zone="all" aria-pressed="true">Tất cả khu vực</button>
+          <button type="button" class="hv-chip" data-zone="Sân vườn" aria-pressed="false">Sân vườn</button>
+          <button type="button" class="hv-chip" data-zone="Trong nhà" aria-pressed="false">Trong nhà</button>
+          <button type="button" class="hv-chip" data-zone="Phòng riêng" aria-pressed="false">Phòng riêng</button>
+        </div>
+
+        <div class="adm-toolbar-right">
+          <span class="adm-stat-inline">
+            Tổng: <strong id="adm-tbl-total" class="hv-num">0</strong> bàn ·
+            Có khách: <strong id="adm-tbl-occupied" class="hv-num">0</strong>
+          </span>
+          <label class="hv-search adm-search-sm">
+            <span aria-hidden="true">⌕</span>
+            <input
+              type="search"
+              id="adm-table-search"
+              name="tableSearch"
+              placeholder="Tìm bàn…"
+              autocomplete="off"
+              aria-label="Tìm bàn"
+            >
+          </label>
+        </div>
+      </div>
+
+      <div id="adm-qr-grid" class="adm-qr-grid" aria-live="polite"></div>
+    </section>
+
+    <!-- ===================================================================
+         TAB 2: THỰC ĐƠN & TỒN KHO (MENU STOCK SWITCHES & DISH CRUD)
+         =================================================================== -->
+    <section id="panel-menu" class="adm-panel" role="tabpanel" aria-labelledby="tab-btn-menu" hidden>
+      <div class="adm-section-card hv-card">
+        <div class="adm-net-head">
+          <div>
+            <span class="hv-eyebrow">QUẢN LÝ MÓN ĂN &amp; TRẠNG THÁI BÁN HÀNG THỜI GIAN THỰC</span>
+            <h2 class="adm-section-title">Thực đơn &amp; Tồn kho</h2>
+            <p class="adm-subtext">
+              Bật/tắt <strong>Còn hàng / Hết món</strong> chỉ với 1 chạm — đồng bộ tức thì lên trang chủ, trang quét QR của khách và màn hình Thu ngân POS.
+            </p>
+          </div>
+          <div class="adm-head-actions">
+            <button type="button" id="btn-reset-stock" class="hv-btn hv-btn-outline">
+              Đặt lại tất cả Còn hàng
+            </button>
+            <button type="button" id="btn-add-dish" class="hv-btn hv-btn-gold">
+              + Thêm món mới
+            </button>
+          </div>
+        </div>
+
+        <div class="adm-menu-kpis">
+          <div class="adm-mini-stat">
+            <span>Tổng món đang hoạt động</span>
+            <strong id="adm-menu-total" class="hv-num">0</strong>
+          </div>
+          <div class="adm-mini-stat is-ok">
+            <span>Đang mở bán (Còn hàng)</span>
+            <strong id="adm-menu-avail" class="hv-num">0</strong>
+          </div>
+          <div class="adm-mini-stat is-danger">
+            <span>Tạm ngưng (Hết món)</span>
+            <strong id="adm-menu-soldout" class="hv-num">0</strong>
+          </div>
+        </div>
+
+        <div class="adm-menu-filters">
+          <label class="hv-search adm-menu-search">
+            <span aria-hidden="true">⌕</span>
+            <input
+              type="search"
+              id="adm-menu-search"
+              name="menuSearch"
+              placeholder="Tìm món ăn theo tên (hỗ trợ gõ không dấu)…"
+              autocomplete="off"
+              aria-label="Tìm món"
+            >
+          </label>
+
+          <div class="hv-chips" id="adm-menu-tab-chips" role="group" aria-label="Lọc theo nhóm thực đơn">
+            <button type="button" class="hv-chip is-active" data-menu-tab="all" aria-pressed="true">Tất cả nhóm</button>
+            <button type="button" class="hv-chip" data-menu-tab="Phở & Bún" aria-pressed="false">Phở &amp; Bún</button>
+            <button type="button" class="hv-chip" data-menu-tab="Cơm & Bánh" aria-pressed="false">Cơm &amp; Bánh</button>
+            <button type="button" class="hv-chip" data-menu-tab="Khai vị & Món nhậu" aria-pressed="false">Khai vị &amp; Món nhậu</button>
+            <button type="button" class="hv-chip" data-menu-tab="Đồ uống & Tráng miệng" aria-pressed="false">Đồ uống &amp; Tráng miệng</button>
+          </div>
+
+          <div class="hv-chips" id="adm-stock-chips" role="group" aria-label="Lọc theo tồn kho">
+            <button type="button" class="hv-chip is-active" data-stock="all" aria-pressed="true">Mọi trạng thái</button>
+            <button type="button" class="hv-chip" data-stock="avail" aria-pressed="false">Đang bán</button>
+            <button type="button" class="hv-chip" data-stock="soldout" aria-pressed="false">Đã hết</button>
+          </div>
+        </div>
+
+        <div class="adm-table-wrap">
+          <table class="adm-data-table" aria-label="Danh sách món ăn và tồn kho">
+            <thead>
+              <tr>
+                <th>Món ăn</th>
+                <th>Nhóm &amp; Danh mục</th>
+                <th>Khẩu phần</th>
+                <th class="is-num">Giá bán</th>
+                <th>Trạng thái kho</th>
+                <th class="is-end">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="adm-menu-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         TAB 3: DOANH THU & BÁO CÁO (ANALYTICS, SVG CHART, INVOICES & .XLSX)
+         =================================================================== -->
+    <section id="panel-revenue" class="adm-panel" role="tabpanel" aria-labelledby="tab-btn-revenue" hidden>
+      <div class="adm-section-card hv-card">
+        <div class="adm-net-head">
+          <div>
+            <span class="hv-eyebrow">THỐNG KÊ TÀI CHÍNH &amp; XUẤT BÁO CÁO EXCEL (.XLSX)</span>
+            <h2 class="adm-section-title">Doanh thu &amp; Báo cáo</h2>
+            <p id="rev-range-label" class="adm-subtext">Đang tải dữ liệu doanh thu…</p>
+          </div>
+          <div class="adm-head-actions">
+            <button type="button" id="btn-export-xlsx" class="hv-btn hv-btn-gold">
+              📊 Xuất file Excel (.xlsx)
+            </button>
+          </div>
+        </div>
+
+        <div class="adm-rev-controls">
+          <div class="hv-chips" id="rev-period-chips" role="group" aria-label="Kỳ báo cáo doanh thu">
+            <button type="button" class="hv-chip is-active" data-period="day" aria-pressed="true">Theo Ngày</button>
+            <button type="button" class="hv-chip" data-period="month" aria-pressed="false">Theo Tháng</button>
+            <button type="button" class="hv-chip" data-period="year" aria-pressed="false">Theo Năm</button>
+            <button type="button" class="hv-chip" data-period="custom" aria-pressed="false">Tuỳ chọn</button>
+          </div>
+
+          <div class="adm-rev-pickers">
+            <label id="wrap-rev-day" class="adm-picker-field">
+              <span>Ngày:</span>
+              <input type="date" id="rev-date-input" class="hv-input hv-input-sm" aria-label="Chọn ngày báo cáo">
+            </label>
+            <label id="wrap-rev-month" class="adm-picker-field" hidden>
+              <span>Tháng:</span>
+              <input type="month" id="rev-month-input" class="hv-input hv-input-sm" aria-label="Chọn tháng báo cáo">
+            </label>
+            <label id="wrap-rev-year" class="adm-picker-field" hidden>
+              <span>Năm:</span>
+              <input type="number" id="rev-year-input" class="hv-input hv-input-sm" min="2020" max="2100" step="1" aria-label="Chọn năm báo cáo">
+            </label>
+            <div id="wrap-rev-custom" class="adm-picker-custom" hidden>
+              <label class="adm-picker-field">
+                <span>Từ:</span>
+                <input type="date" id="rev-from-input" class="hv-input hv-input-sm" aria-label="Từ ngày">
+              </label>
+              <label class="adm-picker-field">
+                <span>Đến:</span>
+                <input type="date" id="rev-to-input" class="hv-input hv-input-sm" aria-label="Đến ngày">
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- 6 KPI Cards -->
+        <div class="adm-kpi-grid" id="rev-kpi-grid">
+          <article class="adm-kpi-card is-primary">
+            <span class="adm-kpi-label">Tổng doanh thu thực thu</span>
+            <strong id="kpi-revenue" class="adm-kpi-val hv-num">0đ</strong>
+          </article>
+          <article class="adm-kpi-card">
+            <span class="adm-kpi-label">Số hoá đơn thanh toán</span>
+            <strong id="kpi-invoices" class="adm-kpi-val hv-num">0</strong>
+          </article>
+          <article class="adm-kpi-card">
+            <span class="adm-kpi-label">Giá trị trung bình / đơn</span>
+            <strong id="kpi-aov" class="adm-kpi-val hv-num">0đ</strong>
+          </article>
+          <article class="adm-kpi-card">
+            <span class="adm-kpi-label">Số suất món đã bán</span>
+            <strong id="kpi-items" class="adm-kpi-val hv-num">0</strong>
+          </article>
+          <article class="adm-kpi-card">
+            <span class="adm-kpi-label">Tổng chiết khấu / giảm giá</span>
+            <strong id="kpi-discount" class="adm-kpi-val hv-num">0đ</strong>
+          </article>
+          <article class="adm-kpi-card">
+            <span class="adm-kpi-label">Thuế VAT &amp; Phí phục vụ</span>
+            <strong id="kpi-tax-service" class="adm-kpi-val hv-num">0đ</strong>
+          </article>
+        </div>
+
+        <!-- SVG Revenue Chart -->
+        <div class="adm-chart-panel">
+          <div class="adm-subpanel-head">
+            <h3>Biểu đồ diễn biến doanh thu</h3>
+            <span id="rev-chart-caption" class="adm-muted-sm">Đơn vị: VNĐ</span>
+          </div>
+          <div id="rev-chart-wrap" class="adm-chart-wrap">
+            <svg id="rev-svg-chart" viewBox="0 0 880 260" role="img" aria-label="Biểu đồ doanh thu theo kỳ"></svg>
+          </div>
+        </div>
+
+        <!-- 2-Column Split: Top Dishes & Payment Breakdown -->
+        <div class="adm-analytics-split">
+          <div class="adm-subpanel">
+            <div class="adm-subpanel-head">
+              <h3>Món bán chạy nhất trong kỳ</h3>
+              <span class="adm-muted-sm">Xếp hạng theo doanh thu</span>
+            </div>
+            <div class="adm-table-wrap adm-table-compact">
+              <table class="adm-data-table" aria-label="Bảng xếp hạng món bán chạy">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Tên món</th>
+                    <th class="is-num">SL bán</th>
+                    <th class="is-num">Doanh thu</th>
+                    <th class="is-num">Tỷ trọng</th>
+                  </tr>
+                </thead>
+                <tbody id="rev-top-dishes-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="adm-subpanel">
+            <div class="adm-subpanel-head">
+              <h3>Cơ cấu phương thức thanh toán</h3>
+              <span class="adm-muted-sm">Tiền mặt · Chuyển khoản · Thẻ</span>
+            </div>
+            <div id="rev-payment-list" class="adm-payment-list"></div>
+          </div>
+        </div>
+
+        <!-- Searchable Invoice Log -->
+        <div class="adm-subpanel adm-invoices-panel">
+          <div class="adm-subpanel-head adm-invoices-head">
+            <div>
+              <h3>Nhật ký hoá đơn đã thanh toán</h3>
+              <span class="adm-muted-sm">Nhấn vào từng dòng để xem chi tiết hoặc in lại phiếu tính tiền</span>
+            </div>
+            <label class="hv-search adm-inv-search">
+              <span aria-hidden="true">⌕</span>
+              <input
+                type="search"
+                id="adm-inv-search"
+                name="invoiceSearch"
+                placeholder="Tìm hoá đơn theo mã, bàn, thu ngân…"
+                autocomplete="off"
+                aria-label="Tìm hoá đơn"
+              >
+            </label>
+          </div>
+
+          <div class="adm-table-wrap">
+            <table class="adm-data-table" aria-label="Nhật ký hoá đơn">
+              <thead>
+                <tr>
+                  <th>Mã hoá đơn</th>
+                  <th>Thời gian</th>
+                  <th>Bàn / Loại đơn</th>
+                  <th class="is-num">Số món</th>
+                  <th>Thanh toán</th>
+                  <th class="is-num">Tổng thanh toán</th>
+                  <th class="is-end">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="rev-invoices-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- =====================================================================
+       DIALOG 1: ADD / EDIT TABLE
+       ===================================================================== -->
+  <dialog id="dlg-table" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-table-title">
+    <form id="form-table" class="adm-dialog-box" autocomplete="off">
+      <div class="adm-dialog-head">
+        <h2 id="dlg-table-title">Thêm bàn mới</h2>
+        <button type="button" class="hv-icon-btn" data-close-dialog="dlg-table" aria-label="Đóng">✕</button>
+      </div>
+      <div class="adm-dialog-body">
+        <input type="hidden" id="tbl-edit-id" value="">
+
+        <div class="adm-form-field">
+          <label for="tbl-code" class="hv-label">Mã bàn</label>
+          <input
+            type="text"
+            id="tbl-code"
+            name="code"
+            class="hv-input"
+            required
+            maxlength="24"
+            placeholder="Ví dụ: 25 hoặc VIP-1"
+          >
+        </div>
+
+        <div class="adm-form-field">
+          <label for="tbl-name" class="hv-label">Tên bàn</label>
+          <input
+            type="text"
+            id="tbl-name"
+            name="name"
+            class="hv-input"
+            maxlength="60"
+            placeholder="Ví dụ: Bàn 25 hoặc Phòng VIP 1"
+          >
+        </div>
+
+        <div class="adm-form-row2">
+          <div class="adm-form-field">
+            <label for="tbl-zone" class="hv-label">Khu vực</label>
+            <select id="tbl-zone" name="zone" class="hv-select">
+              <option value="Sân vườn">Sân vườn</option>
+              <option value="Trong nhà">Trong nhà</option>
+              <option value="Phòng riêng">Phòng riêng</option>
+            </select>
+          </div>
+
+          <div class="adm-form-field">
+            <label for="tbl-seats" class="hv-label">Số ghế</label>
+            <input
+              type="number"
+              id="tbl-seats"
+              name="seats"
+              class="hv-input"
+              min="1"
+              max="60"
+              value="4"
+              required
+            >
+          </div>
+        </div>
+      </div>
+      <div class="adm-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-table">Huỷ</button>
+        <button type="submit" id="btn-submit-table" class="hv-btn hv-btn-gold">Lưu bàn</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- =====================================================================
+       DIALOG 2: ADD / EDIT DISH
+       ===================================================================== -->
+  <dialog id="dlg-dish" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-dish-title">
+    <form id="form-dish" class="adm-dialog-box adm-dialog-wide" autocomplete="off">
+      <div class="adm-dialog-head">
+        <h2 id="dlg-dish-title">Thêm món mới</h2>
+        <button type="button" class="hv-icon-btn" data-close-dialog="dlg-dish" aria-label="Đóng">✕</button>
+      </div>
+      <div class="adm-dialog-body">
+        <input type="hidden" id="dish-edit-id" value="">
+
+        <div class="adm-form-field">
+          <label for="dish-name" class="hv-label">Tên món</label>
+          <input
+            type="text"
+            id="dish-name"
+            name="name"
+            class="hv-input"
+            required
+            maxlength="120"
+            placeholder="Ví dụ: Chè sen nhãn lồng"
+          >
+        </div>
+
+        <div class="adm-form-row2">
+          <div class="adm-form-field">
+            <label for="dish-tab" class="hv-label">Nhóm thực đơn</label>
+            <select id="dish-tab" name="tab" class="hv-select">
+              <option value="Phở & Bún">Phở &amp; Bún</option>
+              <option value="Cơm & Bánh">Cơm &amp; Bánh</option>
+              <option value="Khai vị & Món nhậu">Khai vị &amp; Món nhậu</option>
+              <option value="Đồ uống & Tráng miệng">Đồ uống &amp; Tráng miệng</option>
+            </select>
+          </div>
+
+          <div class="adm-form-field">
+            <label for="dish-cat" class="hv-label">Danh mục</label>
+            <input
+              type="text"
+              id="dish-cat"
+              name="cat"
+              class="hv-input"
+              maxlength="60"
+              value="Đặc sản"
+              placeholder="Ví dụ: Phở, Bún, Tráng miệng…"
+            >
+          </div>
+        </div>
+
+        <div class="adm-form-row2">
+          <div class="adm-form-field">
+            <label for="dish-portion" class="hv-label">Khẩu phần</label>
+            <input
+              type="text"
+              id="dish-portion"
+              name="portion"
+              class="hv-input"
+              maxlength="50"
+              value="1 phần"
+              placeholder="Ví dụ: 1 tô, 1 đĩa, 1 chén…"
+            >
+          </div>
+
+          <div class="adm-form-field">
+            <label for="dish-price" class="hv-label">Giá bán</label>
+            <input
+              type="number"
+              id="dish-price"
+              name="price"
+              class="hv-input"
+              min="1"
+              max="1000000000"
+              step="1"
+              required
+              placeholder="Ví dụ: 65000"
+            >
+          </div>
+        </div>
+
+        <div class="adm-form-field">
+          <label for="dish-image-key" class="hv-label">Hình ảnh món ăn (.webp đồng bộ)</label>
+          <select id="dish-image-key" name="image_key" class="hv-select"></select>
+        </div>
+
+        <div class="adm-form-field">
+          <label for="dish-description" class="hv-label">Mô tả</label>
+          <textarea
+            id="dish-description"
+            name="description"
+            class="hv-textarea"
+            rows="2"
+            maxlength="300"
+            placeholder="Mô tả nguyên liệu và hương vị đặc trưng…"
+          ></textarea>
+        </div>
+      </div>
+      <div class="adm-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-dish">Huỷ</button>
+        <button type="submit" id="btn-submit-dish" class="hv-btn hv-btn-gold">Lưu món</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- =====================================================================
+       DIALOG 3: CONFIRM DELETE (TABLE / DISH)
+       ===================================================================== -->
+  <dialog id="dlg-confirm" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-confirm-title">
+    <div class="adm-dialog-box">
+      <div class="adm-dialog-head">
+        <h2 id="dlg-confirm-title">Xác nhận thao tác</h2>
+        <button type="button" class="hv-icon-btn" data-close-dialog="dlg-confirm" aria-label="Đóng">✕</button>
+      </div>
+      <div class="adm-dialog-body">
+        <p id="dlg-confirm-msg" class="adm-confirm-msg"></p>
+      </div>
+      <div class="adm-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-confirm">Huỷ</button>
+        <button type="button" id="btn-confirm-ok" class="hv-btn hv-btn-danger">Xác nhận</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- =====================================================================
+       DIALOG 4: INVOICE DETAIL & REPRINT
+       ===================================================================== -->
+  <dialog id="dlg-adm-receipt" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-adm-receipt-title">
+    <div class="adm-dialog-box adm-receipt-dialog">
+      <div class="adm-dialog-head">
+        <h2 id="dlg-adm-receipt-title">Chi tiết hoá đơn</h2>
+        <button type="button" class="hv-icon-btn" data-close-dialog="dlg-adm-receipt" aria-label="Đóng">✕</button>
+      </div>
+      <div id="adm-receipt-preview" class="adm-dialog-body adm-receipt-body"></div>
+      <div class="adm-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-adm-receipt">Đóng</button>
+        <button type="button" id="btn-reprint-invoice" class="hv-btn hv-btn-gold">🖨️ In hoá đơn</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- =====================================================================
+       DEDICATED @MEDIA PRINT SURFACE (SINGLE QR, BATCH A4 QR SHEET, RECEIPT)
+       ===================================================================== -->
+  <section id="admin-print-area" class="adm-print-only" aria-label="Khu vực in ấn"></section>
+
+  <script src="/shared/qr.js"></script>
+  <script src="/shared/client.js"></script>
+  <script src="/admin.js"></script>
+</body>
+</html>

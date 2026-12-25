@@ -1,0 +1,1568 @@
+/* ==========================================================================
+   Hương Việt — Cashier POS & Printable Invoice Logic (pos.js)
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  const HV = window.HVClient;
+  const esc = HV.escapeHtml;
+  const fold = HV.fold;
+
+  function triggerPrint() {
+    if (typeof window.print === 'function') {
+      window.print();
+    }
+  }
+
+  const state = {
+    settings: {
+      restaurant_name: 'NHÀ HÀNG HƯƠNG VIỆT',
+      restaurant_address: '38 Hàng Hành, Hoàn Kiếm, Hà Nội',
+      restaurant_phone: '024 3825 8899',
+      default_vat_rate: 8,
+      default_service_rate: 0,
+    },
+    tables: [],
+    menu: [],
+    openOrders: [],
+    alerts: [],
+    reservations: [],
+    zoneFilter: 'Tất cả',
+    statusFilter: 'all',
+    menuCat: 'Tất cả',
+    menuSearch: '',
+    // Active selection: { kind: 'table', tableCode: '05' } | { kind: 'takeaway', orderId: 12 } | { kind: 'takeaway_draft' } | null
+    selection: null,
+    activeOrder: null,
+    voidTargetItem: null,
+    payMethod: 'cash',
+    splitMethod: 'cash',
+    lastInvoice: null,
+    busy: false,
+  };
+
+  const dom = {
+    alertsStrip: document.getElementById('pos-alerts-strip'),
+    rsvCount: document.getElementById('pos-rsv-count'),
+    takeawayWrap: document.getElementById('pos-takeaway-wrap'),
+    takeawayList: document.getElementById('pos-takeaway-list'),
+    zoneChips: document.getElementById('pos-zone-chips'),
+    statusChips: document.getElementById('pos-status-chips'),
+    floorGrid: document.getElementById('pos-floor-grid'),
+    menuSearch: document.getElementById('pos-menu-search'),
+    menuCats: document.getElementById('pos-menu-cats'),
+    menuGrid: document.getElementById('pos-menu-grid'),
+    instantServe: document.getElementById('pos-instant-serve'),
+    billEmpty: document.getElementById('pos-bill-empty'),
+    billActive: document.getElementById('pos-bill-active'),
+    billTitle: document.getElementById('bill-title'),
+    billStatusBadge: document.getElementById('bill-status-badge'),
+    billSubmeta: document.getElementById('bill-submeta'),
+    tableRsvBox: document.getElementById('pos-table-rsv-box'),
+    orderOps: document.getElementById('pos-order-ops'),
+    billLines: document.getElementById('pos-bill-lines'),
+    linesEmpty: document.getElementById('pos-lines-empty'),
+    pricingBox: document.getElementById('pos-pricing-box'),
+    billItemCount: document.getElementById('bill-item-count'),
+    billSubtotal: document.getElementById('bill-subtotal'),
+    billDiscountAmt: document.getElementById('bill-discount-amt'),
+    discountType: document.getElementById('discount-type'),
+    discountValue: document.getElementById('discount-value'),
+    serviceRate: document.getElementById('service-rate'),
+    billServiceAmt: document.getElementById('bill-service-amt'),
+    vatRate: document.getElementById('vat-rate'),
+    billVatAmt: document.getElementById('bill-vat-amt'),
+    billGrandTotal: document.getElementById('bill-grand-total'),
+    // Dialogs
+    dlgVoid: document.getElementById('dlg-void'),
+    voidItemLabel: document.getElementById('void-item-label'),
+    voidReason: document.getElementById('void-reason'),
+    dlgMove: document.getElementById('dlg-move'),
+    moveSelect: document.getElementById('move-target-select'),
+    moveChips: document.getElementById('move-target-chips'),
+    dlgMerge: document.getElementById('dlg-merge'),
+    mergeSelect: document.getElementById('merge-target-select'),
+    mergeChips: document.getElementById('merge-target-chips'),
+    dlgCancelOrder: document.getElementById('dlg-cancel-order'),
+    cancelOrderReason: document.getElementById('cancel-order-reason'),
+    dlgSplit: document.getElementById('dlg-split'),
+    splitTbody: document.getElementById('split-items-tbody'),
+    splitMethodChips: document.getElementById('split-method-chips'),
+    splitPreviewTotal: document.getElementById('split-preview-total'),
+    dlgCheckout: document.getElementById('dlg-checkout'),
+    checkoutGrandTotal: document.getElementById('checkout-grand-total'),
+    checkoutMethodChips: document.getElementById('checkout-method-chips'),
+    checkoutCashBox: document.getElementById('checkout-cash-box'),
+    cashTendered: document.getElementById('cash-tendered'),
+    checkoutChangeDue: document.getElementById('checkout-change-due'),
+    checkoutTransferBox: document.getElementById('checkout-transfer-box'),
+    checkoutQrSvg: document.getElementById('checkout-qr-svg'),
+    checkoutUnservedBox: document.getElementById('checkout-unserved-box'),
+    dlgReservations: document.getElementById('dlg-reservations'),
+    rsvList: document.getElementById('pos-rsv-list'),
+    dlgHistory: document.getElementById('dlg-history'),
+    historyList: document.getElementById('pos-history-list'),
+    dlgReceipt: document.getElementById('dlg-receipt'),
+    receiptPreview: document.getElementById('receipt-screen-preview'),
+    printArea: document.getElementById('invoice-print-area'),
+    soundBtn: document.getElementById('pos-sound-btn'),
+  };
+
+  function openDialog(dlg) {
+    if (!dlg) return;
+    if (!dlg.open) {
+      try {
+        dlg.showModal();
+      } catch (_) {
+        dlg.setAttribute('open', '');
+      }
+    }
+  }
+
+  function closeDialog(dlg) {
+    if (!dlg) return;
+    if (dlg.open) {
+      try {
+        dlg.close();
+      } catch (_) {
+        dlg.removeAttribute('open');
+      }
+    }
+  }
+
+  function getTotals(order) {
+    if (!order) {
+      return {
+        subtotal: 0,
+        discount_type: 'amount',
+        discount_value: 0,
+        discount_amount: 0,
+        service_rate: 0,
+        service_amount: 0,
+        vat_rate: 0,
+        vat_amount: 0,
+        grand_total: 0,
+        active_item_count: 0,
+      };
+    }
+    const t = order.totals || {};
+    return {
+      subtotal: Number(t.subtotal ?? order.subtotal ?? 0),
+      discount_type: order.discount_type || t.discount_type || 'amount',
+      discount_value: Number(order.discount_value ?? t.discount_value ?? 0),
+      discount_amount: Number(t.discount_amount ?? order.discount_amount ?? 0),
+      service_rate: Number(order.service_rate ?? t.service_rate ?? 0),
+      service_amount: Number(t.service_amount ?? order.service_amount ?? 0),
+      vat_rate: Number(order.vat_rate ?? t.vat_rate ?? 0),
+      vat_amount: Number(t.vat_amount ?? order.vat_amount ?? 0),
+      grand_total: Number(t.grand_total ?? order.grand_total ?? 0),
+      active_item_count: Number(t.active_item_count ?? t.item_count ?? 0),
+    };
+  }
+
+  function upsertOpenOrder(order) {
+    if (!order || !order.id) return;
+    const idx = state.openOrders.findIndex((o) => Number(o.id) === Number(order.id));
+    if (order.status !== 'open') {
+      if (idx >= 0) state.openOrders.splice(idx, 1);
+      if (state.activeOrder && Number(state.activeOrder.id) === Number(order.id)) {
+        state.activeOrder = null;
+      }
+      return;
+    }
+    if (idx >= 0) state.openOrders[idx] = order;
+    else state.openOrders.push(order);
+
+    if (state.activeOrder && Number(state.activeOrder.id) === Number(order.id)) {
+      state.activeOrder = order;
+    } else if (
+      state.selection &&
+      state.selection.kind === 'table' &&
+      String(order.table_code) === String(state.selection.tableCode)
+    ) {
+      state.activeOrder = order;
+    }
+  }
+
+  function reconcileActiveOrderFromState() {
+    if (!state.selection) {
+      state.activeOrder = null;
+      return;
+    }
+    if (state.selection.kind === 'takeaway_draft') {
+      state.activeOrder = null;
+      return;
+    }
+    if (state.selection.kind === 'takeaway') {
+      const hit = state.openOrders.find(
+        (o) => Number(o.id) === Number(state.selection.orderId) && o.status === 'open'
+      );
+      state.activeOrder = hit || null;
+      if (!hit) state.selection = null;
+      return;
+    }
+    if (state.selection.kind === 'table') {
+      const code = String(state.selection.tableCode);
+      const tRow = state.tables.find((t) => String(t.code) === code);
+      if (!tRow) {
+        state.selection = null;
+        state.activeOrder = null;
+        return;
+      }
+      const hit = state.openOrders.find(
+        (o) => o.status === 'open' && String(o.table_code) === code
+      );
+      state.activeOrder = hit || null;
+    }
+  }
+
+  /* ---------------- Rendering: Alerts, Takeaway, Floor & Menu ---------------- */
+  function renderAlertsStrip() {
+    const pending = state.alerts.filter((a) => a && a.status === 'pending');
+    if (pending.length === 0) {
+      dom.alertsStrip.hidden = true;
+      dom.alertsStrip.innerHTML = '';
+      return;
+    }
+    dom.alertsStrip.hidden = false;
+    dom.alertsStrip.innerHTML = pending
+      .map((al) => {
+        const isBill = al.type === 'request_bill';
+        const label = isBill ? '💳 Yêu cầu thanh toán' : '🔔 Gọi nhân viên';
+        return `
+          <div class="hv-alert-banner pos-alert-row" data-code="${esc(al.table_code)}">
+            <div>
+              <strong>Bàn ${esc(al.table_code)}</strong> · <span>${label}</span>
+              ${al.message ? ` — <span>${esc(al.message)}</span>` : ''}
+            </div>
+            <div class="hv-chips">
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-jump-table="${esc(al.table_code)}">Mở bàn</button>
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-resolve-alert="${al.id}">Đã hỗ trợ</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function renderTakeawayStrip() {
+    const takeaways = state.openOrders.filter(
+      (o) => o.status === 'open' && o.order_type === 'takeaway'
+    );
+    const isDraft = state.selection && state.selection.kind === 'takeaway_draft';
+    if (takeaways.length === 0 && !isDraft) {
+      dom.takeawayWrap.hidden = true;
+      dom.takeawayList.innerHTML = '';
+      return;
+    }
+    dom.takeawayWrap.hidden = false;
+    const pills = [];
+    if (isDraft) {
+      pills.push(
+        `<button type="button" class="hv-chip is-active" data-select-draft="1">Đơn mang về mới (0đ)</button>`
+      );
+    }
+    for (const ord of takeaways) {
+      const active =
+        state.selection &&
+        state.selection.kind === 'takeaway' &&
+        Number(state.selection.orderId) === Number(ord.id);
+      const tot = getTotals(ord);
+      pills.push(
+        `<button type="button" class="hv-chip${active ? ' is-active' : ''}" data-select-takeaway="${ord.id}">
+          Mang về ${esc(ord.order_code)} · ${HV.vnd(tot.grand_total)}
+        </button>`
+      );
+    }
+    dom.takeawayList.innerHTML = pills.join('');
+  }
+
+  function renderFloorGrid() {
+    const filtered = state.tables.filter((t) => {
+      if (state.zoneFilter !== 'Tất cả' && t.zone !== state.zoneFilter) return false;
+      if (state.statusFilter !== 'all' && t.status !== state.statusFilter) return false;
+      return true;
+    });
+
+    dom.floorGrid.innerHTML = filtered
+      .map((t) => {
+        const isSelected =
+          state.selection &&
+          state.selection.kind === 'table' &&
+          String(state.selection.tableCode) === String(t.code);
+        const openOrd = state.openOrders.find(
+          (o) => o.status === 'open' && String(o.table_code) === String(t.code)
+        );
+        const summaryOrd = t.active_order || null;
+        const runningSubtotal = openOrd
+          ? getTotals(openOrd).subtotal
+          : summaryOrd
+          ? Number(summaryOrd.subtotal ?? summaryOrd.grand_total ?? 0)
+          : 0;
+        const statusLabel = HV.TABLE_STATUS_LABELS[t.status] || 'Trống';
+        const badgeClass =
+          t.status === 'occupied'
+            ? 'hv-badge-occupied'
+            : t.status === 'payment_requested'
+            ? 'hv-badge-payment'
+            : t.status === 'reserved'
+            ? 'hv-badge-reserved'
+            : 'hv-badge-empty';
+
+        const customTitle =
+          t.name && fold(t.name) !== fold(`Bàn ${t.code}`)
+            ? `${t.name} (${t.code})`
+            : `Bàn ${t.code}`;
+
+        let servedInfo = `${t.seats || 4} ghế`;
+        if (openOrd && Array.isArray(openOrd.items)) {
+          const activeItems = openOrd.items.filter((i) => i.status !== 'cancelled');
+          const servedItems = activeItems.filter((i) => i.status === 'served');
+          servedInfo = `${servedItems.length}/${activeItems.length} món đã ra`;
+        } else if (summaryOrd && summaryOrd.item_count) {
+          servedInfo = `${summaryOrd.served_count || 0}/${summaryOrd.item_count} món`;
+        }
+
+        return `
+          <button type="button" class="pos-table-card is-${esc(t.status)}${isSelected ? ' is-selected' : ''}" data-code="${esc(t.code)}" data-select-table="${esc(t.code)}">
+            <div class="pos-t-top">
+              <span class="pos-t-code">${esc(customTitle)}</span>
+            </div>
+            <span class="hv-badge ${badgeClass}">${esc(statusLabel)}</span>
+            <span class="pos-t-zone">${esc(t.zone)} · ${esc(servedInfo)}</span>
+            ${runningSubtotal > 0 ? `<span class="pos-t-total">${HV.vnd(runningSubtotal)}</span>` : '<span class="pos-t-sub">Sẵn sàng mở bàn</span>'}
+          </button>
+        `;
+      })
+      .join('');
+  }
+
+  function renderMenuCatalog() {
+    const q = fold(state.menuSearch);
+    const items = state.menu.filter((m) => {
+      if (!m || Number(m.active) === 0 || m.active === false) return false;
+      if (state.menuCat !== 'Tất cả' && m.tab !== state.menuCat) return false;
+      if (q && !fold(`${m.name} ${m.cat || ''} ${m.id}`).includes(q)) return false;
+      return true;
+    });
+
+    dom.menuGrid.innerHTML = items
+      .map((dish) => {
+        const avail = dish.available !== 0 && dish.available !== false;
+        const isCut = Boolean(Number(dish.is_cutout));
+        return `
+          <article class="pos-dish-card${avail ? '' : ' is-soldout'}" data-id="${esc(dish.id)}">
+            <div class="pos-dish-head">
+              <div class="hv-thumb${isCut ? ' is-cutout' : ''}">
+                <img src="${esc(HV.imgSrc(dish.image_key))}" alt="${esc(dish.name)}" loading="lazy">
+              </div>
+              <div class="pos-dish-info">
+                <strong class="pos-dish-name">${esc(dish.name)}</strong>
+                <span class="pos-dish-price">${HV.vnd(dish.price)}</span>
+              </div>
+            </div>
+            <div class="pos-dish-foot">
+              <span class="pos-dish-portion">${esc(dish.portion || '1 phần')}</span>
+              ${
+                avail
+                  ? `<button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-add-dish="${esc(dish.id)}">Thêm</button>`
+                  : `<span class="hv-badge hv-badge-soldout">Hết món</span>`
+              }
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  function renderActiveBill() {
+    reconcileActiveOrderFromState();
+    const sel = state.selection;
+    if (!sel) {
+      dom.billEmpty.hidden = false;
+      dom.billActive.hidden = true;
+      return;
+    }
+
+    dom.billEmpty.hidden = true;
+    dom.billActive.hidden = false;
+
+    const ord = state.activeOrder;
+    let heading = 'Đơn mang về mới';
+    let submeta = 'Khách lẻ / Mang về · Chưa gắn bàn';
+    let statusText = 'Đang mở';
+    let statusBadgeCls = 'hv-badge-occupied';
+    let tableObj = null;
+
+    if (sel.kind === 'table') {
+      tableObj = state.tables.find((t) => String(t.code) === String(sel.tableCode)) || null;
+      heading = tableObj
+        ? tableObj.name && fold(tableObj.name) !== fold(`Bàn ${tableObj.code}`)
+          ? `${tableObj.name} (${tableObj.code})`
+          : `Bàn ${tableObj.code}`
+        : `Bàn ${sel.tableCode}`;
+      const st = tableObj ? tableObj.status : ord ? 'occupied' : 'empty';
+      statusText = HV.TABLE_STATUS_LABELS[st] || 'Trống';
+      statusBadgeCls =
+        st === 'occupied'
+          ? 'hv-badge-occupied'
+          : st === 'payment_requested'
+          ? 'hv-badge-payment'
+          : st === 'reserved'
+          ? 'hv-badge-reserved'
+          : 'hv-badge-empty';
+      submeta = tableObj
+        ? `${tableObj.zone} · ${tableObj.seats} ghế${ord ? ' · Mã đơn ' + ord.order_code : ''}`
+        : '';
+    } else if (sel.kind === 'takeaway' && ord) {
+      heading = `Mang về · ${ord.order_code}`;
+      submeta = `Khách lẻ mang về · Mở lúc ${HV.formatTime(ord.opened_at)}`;
+    }
+
+    dom.billTitle.textContent = heading;
+    dom.billStatusBadge.className = `hv-badge ${statusBadgeCls}`;
+    dom.billStatusBadge.textContent = statusText;
+    dom.billSubmeta.textContent = submeta;
+
+    // Confirmed reservation check-in banner on reserved table
+    const linkedRsv =
+      tableObj &&
+      state.reservations.find(
+        (r) =>
+          r.status === 'confirmed' &&
+          (Number(r.id) === Number(tableObj.active_reservation_id) ||
+            Number(r.table_id) === Number(tableObj.id))
+      );
+    if (linkedRsv && !ord) {
+      dom.tableRsvBox.hidden = false;
+      dom.tableRsvBox.innerHTML = `
+        <div>
+          <strong>Đặt trước: ${esc(linkedRsv.customer_name)}</strong> (${esc(linkedRsv.phone)}) · ${Number(linkedRsv.guest_count) || 2} khách · ${esc(linkedRsv.booking_time)}
+        </div>
+        <div>
+          <button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-checkin-rsv="${linkedRsv.id}" data-checkin-table="${esc(tableObj.code)}">
+            Nhận bàn (Check-in)
+          </button>
+        </div>
+      `;
+    } else {
+      dom.tableRsvBox.hidden = true;
+      dom.tableRsvBox.innerHTML = '';
+    }
+
+    if (!ord) {
+      dom.orderOps.hidden = true;
+      dom.billLines.innerHTML = '';
+      dom.linesEmpty.hidden = false;
+      dom.pricingBox.hidden = true;
+      return;
+    }
+
+    const isDineIn = ord.order_type !== 'takeaway';
+    dom.orderOps.hidden = false;
+    document.getElementById('btn-move-table').hidden = !isDineIn;
+    document.getElementById('btn-merge-table').hidden = !isDineIn;
+
+    const activeItems = (ord.items || []).filter((i) => i && i.status !== 'cancelled');
+    dom.linesEmpty.hidden = activeItems.length > 0;
+    document.getElementById('btn-split-bill').hidden = activeItems.length === 0;
+
+    dom.billLines.innerHTML = activeItems
+      .map((item) => {
+        const qty = Math.max(1, Number(item.qty) || 1);
+        const lineTotal = Math.round(Number(item.unit_price || 0) * qty);
+        const stLabel = HV.STATUS_LABELS[item.status] || item.status;
+        const stCls =
+          item.status === 'served'
+            ? 'hv-badge-served'
+            : item.status === 'ready_for_hall'
+            ? 'hv-badge-ready'
+            : item.status === 'cooking'
+            ? 'hv-badge-cooking'
+            : 'hv-badge-pending';
+
+        return `
+          <li class="pos-line" data-line-id="${item.id}">
+            <div class="pos-line-top">
+              <div class="pos-line-title">
+                <strong>${esc(item.dish_name)}</strong>
+                <div class="pos-line-sub">
+                  <span class="hv-badge ${stCls}">${esc(stLabel)}</span>
+                  <span>${HV.vnd(item.unit_price)} × ${qty}</span>
+                  <span>· Lượt ${Number(item.round_no) || 1}</span>
+                </div>
+                ${item.note ? `<span class="hv-muted">Ghi chú: ${esc(item.note)}</span>` : ''}
+              </div>
+              <span class="pos-line-total">${HV.vnd(lineTotal)}</span>
+            </div>
+            <div class="pos-line-controls">
+              <div class="hv-stepper">
+                <button type="button" class="hv-round-btn" data-act="-" data-line-delta="-1" data-line-id="${item.id}" aria-label="Bớt ${esc(item.dish_name)}">−</button>
+                <output class="hv-num">${qty}</output>
+                <button type="button" class="hv-round-btn" data-act="+" data-line-delta="1" data-line-id="${item.id}" aria-label="Thêm ${esc(item.dish_name)}">+</button>
+              </div>
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-danger" data-void-item="${item.id}">Huỷ món</button>
+            </div>
+          </li>
+        `;
+      })
+      .join('');
+
+    const tot = getTotals(ord);
+    dom.pricingBox.hidden = activeItems.length === 0;
+    const totalPortions = activeItems.reduce((acc, i) => acc + (Number(i.qty) || 0), 0);
+    dom.billItemCount.textContent = String(totalPortions);
+    dom.billSubtotal.textContent = HV.vnd(tot.subtotal);
+    dom.billDiscountAmt.textContent = `-${HV.vnd(tot.discount_amount)}`;
+
+    if (document.activeElement !== dom.discountType) {
+      dom.discountType.value = tot.discount_type === 'percent' ? 'percent' : 'amount';
+    }
+    if (document.activeElement !== dom.discountValue) {
+      dom.discountValue.value = String(tot.discount_value || 0);
+    }
+    if (document.activeElement !== dom.serviceRate) {
+      dom.serviceRate.value = String(tot.service_rate);
+    }
+    if (document.activeElement !== dom.vatRate) {
+      dom.vatRate.value = String(tot.vat_rate);
+    }
+
+    dom.billServiceAmt.textContent = HV.vnd(tot.service_amount);
+    dom.billVatAmt.textContent = HV.vnd(tot.vat_amount);
+    dom.billGrandTotal.textContent = HV.vnd(tot.grand_total);
+  }
+
+  function renderReservationsBadge() {
+    const confirmed = state.reservations.filter((r) => r && r.status === 'confirmed');
+    dom.rsvCount.textContent = String(confirmed.length);
+  }
+
+  function renderAll() {
+    renderAlertsStrip();
+    renderTakeawayStrip();
+    renderFloorGrid();
+    renderMenuCatalog();
+    renderActiveBill();
+    renderReservationsBadge();
+  }
+
+  /* ---------------- Data Loading & Selection ---------------- */
+  async function loadPosBootstrap() {
+    try {
+      const [boot, ordRes, alertRes, rsvRes] = await Promise.all([
+        HV.get('/api/bootstrap'),
+        HV.get('/api/orders', { status: 'open' }),
+        HV.get('/api/alerts', { status: 'pending' }),
+        HV.get('/api/reservations').catch(() => ({ reservations: [] })),
+      ]);
+      if (boot.settings) Object.assign(state.settings, boot.settings);
+      state.tables = Array.isArray(boot.tables) ? boot.tables : [];
+      state.menu = Array.isArray(boot.menu) ? boot.menu : [];
+      state.openOrders = Array.isArray(ordRes.orders) ? ordRes.orders : [];
+      state.alerts = Array.isArray(alertRes.alerts) ? alertRes.alerts : [];
+      state.reservations = Array.isArray(rsvRes.reservations) ? rsvRes.reservations : [];
+      renderAll();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể tải dữ liệu POS', 'error');
+    }
+  }
+
+  async function selectTable(code) {
+    state.selection = { kind: 'table', tableCode: String(code) };
+    reconcileActiveOrderFromState();
+    renderFloorGrid();
+    renderTakeawayStrip();
+    renderActiveBill();
+
+    try {
+      const sess = await HV.get(`/api/tables/${encodeURIComponent(code)}/session`);
+      if (sess && sess.order && sess.order.status === 'open') {
+        upsertOpenOrder(sess.order);
+      } else if (state.activeOrder && String(state.activeOrder.table_code) === String(code)) {
+        state.activeOrder = null;
+      }
+      renderAll();
+    } catch (_) {}
+  }
+
+  function startNewTakeawayDraft() {
+    state.selection = { kind: 'takeaway_draft' };
+    state.activeOrder = null;
+    renderAll();
+    HV.toast('Đã mở phiếu mang về mới — hãy chọn món từ Thực đơn', 'info');
+  }
+
+  /* ---------------- POS Actions ---------------- */
+  async function handleAddDish(dishId) {
+    if (!state.selection) {
+      // Auto-start takeaway draft if cashier clicks a dish before choosing a table
+      state.selection = { kind: 'takeaway_draft' };
+    }
+    const instant = Boolean(dom.instantServe && dom.instantServe.checked);
+    try {
+      if (state.activeOrder && state.activeOrder.status === 'open') {
+        const res = await HV.post(`/api/orders/${state.activeOrder.id}/items`, {
+          items: [{ item_id: dishId, qty: 1, instant_serve: instant }],
+        });
+        if (res && res.order) upsertOpenOrder(res.order);
+      } else if (state.selection.kind === 'table') {
+        const res = await HV.post('/api/orders', {
+          table_code: state.selection.tableCode,
+          source: 'pos',
+          items: [{ item_id: dishId, qty: 1, instant_serve: instant }],
+        });
+        if (res && res.order) {
+          upsertOpenOrder(res.order);
+          const t = state.tables.find((x) => String(x.code) === String(state.selection.tableCode));
+          if (t && t.status === 'empty') t.status = 'occupied';
+        }
+      } else {
+        const res = await HV.post('/api/orders', {
+          order_type: 'takeaway',
+          source: 'pos',
+          items: [{ item_id: dishId, qty: 1, instant_serve: instant }],
+        });
+        if (res && res.order) {
+          state.selection = { kind: 'takeaway', orderId: res.order.id };
+          upsertOpenOrder(res.order);
+        }
+      }
+      renderAll();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể thêm món vào đơn', 'error');
+    }
+  }
+
+  async function handleLineDelta(itemId, delta) {
+    if (!state.activeOrder) return;
+    const line = (state.activeOrder.items || []).find((i) => Number(i.id) === Number(itemId));
+    if (!line) return;
+    const nextQty = Number(line.qty || 1) + delta;
+    if (nextQty <= 0) {
+      openVoidModal(itemId);
+      return;
+    }
+    try {
+      const res = await HV.patch(`/api/order-items/${encodeURIComponent(itemId)}`, {
+        qty: nextQty,
+      });
+      if (res && res.order) upsertOpenOrder(res.order);
+      renderAll();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể cập nhật số lượng món', 'error');
+    }
+  }
+
+  function openVoidModal(itemId) {
+    if (!state.activeOrder) return;
+    const line = (state.activeOrder.items || []).find((i) => Number(i.id) === Number(itemId));
+    if (!line) return;
+    state.voidTargetItem = line;
+    dom.voidItemLabel.textContent = `Món: ${line.dish_name} (×${line.qty})`;
+    dom.voidReason.value = '';
+    openDialog(dom.dlgVoid);
+  }
+
+  async function submitVoidItem(e) {
+    e.preventDefault();
+    if (!state.voidTargetItem) return;
+    const itemId = state.voidTargetItem.id;
+    const reason = dom.voidReason.value.trim() || 'Thu ngân huỷ món';
+    try {
+      const res = await HV.patch(`/api/order-items/${encodeURIComponent(itemId)}`, {
+        status: 'cancelled',
+        cancel_reason: reason,
+      });
+      closeDialog(dom.dlgVoid);
+      state.voidTargetItem = null;
+      if (res && res.order) upsertOpenOrder(res.order);
+      else await loadPosBootstrap();
+      renderAll();
+      HV.toast('Đã huỷ món khỏi hoá đơn', 'info');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể huỷ món', 'error');
+    }
+  }
+
+  async function updatePricing() {
+    if (!state.activeOrder) return;
+    const discount_type = dom.discountType.value === 'percent' ? 'percent' : 'amount';
+    const rawVal = Number(dom.discountValue.value);
+    const discount_value = Number.isFinite(rawVal) && rawVal >= 0 ? rawVal : 0;
+    const service_rate = Number(dom.serviceRate.value) || 0;
+    const vat_rate = Number(dom.vatRate.value) || 0;
+
+    try {
+      const res = await HV.patch(`/api/orders/${state.activeOrder.id}/pricing`, {
+        discount_type,
+        discount_value,
+        service_rate,
+        vat_rate,
+      });
+      if (res && res.order) upsertOpenOrder(res.order);
+      renderAll();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể cập nhật giảm giá / thuế', 'error');
+    }
+  }
+
+  /* ---------------- Move, Merge, Cancel & Split ---------------- */
+  function openMoveModal() {
+    if (!state.activeOrder) return;
+    const emptyTables = state.tables.filter(
+      (t) =>
+        t.status === 'empty' &&
+        String(t.code) !== String(state.activeOrder.table_code)
+    );
+    if (emptyTables.length === 0) {
+      HV.toast('Hiện không có bàn trống nào để chuyển', 'warn');
+      return;
+    }
+    dom.moveSelect.innerHTML = emptyTables
+      .map((t) => `<option value="${esc(t.code)}">Bàn ${esc(t.code)} · ${esc(t.zone)} (${t.seats} ghế)</option>`)
+      .join('');
+    dom.moveChips.innerHTML = emptyTables
+      .map(
+        (t) =>
+          `<button type="button" class="hv-chip" data-pick-move="${esc(t.code)}" data-code="${esc(t.code)}">Bàn ${esc(t.code)}</button>`
+      )
+      .join('');
+    openDialog(dom.dlgMove);
+  }
+
+  async function submitMoveTable(e) {
+    e.preventDefault();
+    if (!state.activeOrder) return;
+    const target = dom.moveSelect.value;
+    if (!target) return;
+    try {
+      const res = await HV.post(`/api/orders/${state.activeOrder.id}/move-table`, {
+        target_table_code: target,
+      });
+      closeDialog(dom.dlgMove);
+      if (res && res.order) upsertOpenOrder(res.order);
+      await loadPosBootstrap();
+      state.selection = { kind: 'table', tableCode: String(target) };
+      renderAll();
+      HV.toast(`Đã chuyển đơn sang Bàn ${target}`, 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể chuyển bàn', 'error');
+    }
+  }
+
+  function openMergeModal() {
+    if (!state.activeOrder) return;
+    const occupiedTables = state.tables.filter(
+      (t) =>
+        (t.status === 'occupied' || t.status === 'payment_requested') &&
+        String(t.code) !== String(state.activeOrder.table_code)
+    );
+    if (occupiedTables.length === 0) {
+      HV.toast('Không có bàn đang mở nào khác để gộp', 'warn');
+      return;
+    }
+    dom.mergeSelect.innerHTML = occupiedTables
+      .map((t) => `<option value="${esc(t.code)}">Bàn ${esc(t.code)} · ${esc(t.zone)}</option>`)
+      .join('');
+    dom.mergeChips.innerHTML = occupiedTables
+      .map(
+        (t) =>
+          `<button type="button" class="hv-chip" data-pick-merge="${esc(t.code)}" data-code="${esc(t.code)}">Bàn ${esc(t.code)}</button>`
+      )
+      .join('');
+    openDialog(dom.dlgMerge);
+  }
+
+  async function submitMergeTable(e) {
+    e.preventDefault();
+    if (!state.activeOrder) return;
+    const target = dom.mergeSelect.value;
+    if (!target) return;
+    try {
+      const res = await HV.post(`/api/orders/${state.activeOrder.id}/merge-table`, {
+        target_table_code: target,
+      });
+      closeDialog(dom.dlgMerge);
+      if (res && res.order) upsertOpenOrder(res.order);
+      await loadPosBootstrap();
+      state.selection = { kind: 'table', tableCode: String(target) };
+      renderAll();
+      HV.toast(`Đã gộp đơn vào Bàn ${target}`, 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể gộp bàn', 'error');
+    }
+  }
+
+  async function submitCancelOrder(e) {
+    e.preventDefault();
+    if (!state.activeOrder) return;
+    const reason = dom.cancelOrderReason.value.trim() || 'Thu ngân huỷ đơn';
+    try {
+      await HV.post(`/api/orders/${state.activeOrder.id}/cancel`, { reason });
+      closeDialog(dom.dlgCancelOrder);
+      await loadPosBootstrap();
+      HV.toast('Đã huỷ đơn hàng và giải phóng bàn', 'info');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể huỷ đơn', 'error');
+    }
+  }
+
+  function openSplitModal() {
+    if (!state.activeOrder) return;
+    const activeItems = (state.activeOrder.items || []).filter((i) => i && i.status !== 'cancelled');
+    if (activeItems.length === 0) return;
+
+    state.splitMethod = 'cash';
+    syncSplitMethodChips();
+
+    dom.splitTbody.innerHTML = activeItems
+      .map(
+        (item) => `
+        <tr data-item-id="${item.id}">
+          <td>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" class="split-cb" data-item-id="${item.id}" data-price="${item.unit_price}">
+              <span>${esc(item.dish_name)}</span>
+            </label>
+          </td>
+          <td class="hv-num">${item.qty}</td>
+          <td>
+            <input type="number" class="hv-input split-qty" data-item-id="${item.id}" min="1" max="${item.qty}" value="1" aria-label="Số lượng tách ${esc(item.dish_name)}">
+          </td>
+          <td class="is-right">${HV.vnd(item.unit_price)}</td>
+        </tr>
+      `
+      )
+      .join('');
+
+    updateSplitPreview();
+    openDialog(dom.dlgSplit);
+  }
+
+  function syncSplitMethodChips() {
+    for (const btn of dom.splitMethodChips.querySelectorAll('[data-split-method]')) {
+      const m = btn.getAttribute('data-split-method');
+      btn.classList.toggle('is-active', m === state.splitMethod);
+    }
+  }
+
+  function updateSplitPreview() {
+    if (!state.activeOrder) return;
+    let sub = 0;
+    for (const row of dom.splitTbody.querySelectorAll('tr[data-item-id]')) {
+      const cb = row.querySelector('.split-cb');
+      const qtyInp = row.querySelector('.split-qty');
+      if (!cb || !cb.checked) continue;
+      const price = Number(cb.getAttribute('data-price')) || 0;
+      const maxQ = Number(qtyInp.max) || 1;
+      const q = Math.min(maxQ, Math.max(1, Math.round(Number(qtyInp.value) || 1)));
+      sub += price * q;
+    }
+    const tot = getTotals(state.activeOrder);
+    const svc = Math.round(sub * (tot.service_rate / 100));
+    const vat = Math.round((sub + svc) * (tot.vat_rate / 100));
+    dom.splitPreviewTotal.textContent = HV.vnd(sub + svc + vat);
+  }
+
+  async function submitSplitBill(e) {
+    e.preventDefault();
+    if (!state.activeOrder) return;
+    const picked = [];
+    for (const row of dom.splitTbody.querySelectorAll('tr[data-item-id]')) {
+      const cb = row.querySelector('.split-cb');
+      const qtyInp = row.querySelector('.split-qty');
+      if (!cb || !cb.checked) continue;
+      const itemId = Number(row.getAttribute('data-item-id'));
+      const maxQ = Number(qtyInp.max) || 1;
+      const q = Math.min(maxQ, Math.max(1, Math.round(Number(qtyInp.value) || 1)));
+      picked.push({ order_item_id: itemId, qty: q });
+    }
+    if (picked.length === 0) {
+      HV.toast('Vui lòng chọn ít nhất 1 món để tách hoá đơn', 'warn');
+      return;
+    }
+    const tot = getTotals(state.activeOrder);
+    try {
+      const res = await HV.post(`/api/orders/${state.activeOrder.id}/split-checkout`, {
+        items: picked,
+        vat_rate: tot.vat_rate,
+        service_rate: tot.service_rate,
+        payment_method: state.splitMethod,
+        cashier_name: 'Thu ngân POS',
+      });
+      closeDialog(dom.dlgSplit);
+      await loadPosBootstrap();
+      if (res && res.invoice) {
+        showReceiptModal(res.invoice);
+      }
+      HV.toast('Đã thanh toán phần tách hoá đơn', 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể tách hoá đơn', 'error');
+    }
+  }
+
+  /* ---------------- Checkout & Printable Receipt ---------------- */
+  function orderHasUnservedItems(order) {
+    if (!order || !Array.isArray(order.items)) return false;
+    return order.items.some((i) => i && i.status !== 'cancelled' && i.status !== 'served');
+  }
+
+  function openCheckoutModal() {
+    if (!state.activeOrder) return;
+    const tot = getTotals(state.activeOrder);
+    const hasUnserved = orderHasUnservedItems(state.activeOrder);
+    state.payMethod = 'cash';
+    dom.checkoutGrandTotal.textContent = HV.vnd(tot.grand_total);
+    dom.cashTendered.value = String(tot.grand_total);
+    dom.checkoutUnservedBox.hidden = !hasUnserved;
+    document.getElementById('btn-confirm-checkout').hidden = hasUnserved;
+    syncCheckoutMethodUi();
+    updateCashChangePreview();
+
+    if (window.HVQR) {
+      const qrText = `HUONGVIET|ORDER:${state.activeOrder.order_code}|VND:${tot.grand_total}`;
+      dom.checkoutQrSvg.innerHTML = window.HVQR.toSVG(qrText, { ecc: 'M', margin: 4, size: 176 });
+    }
+    openDialog(dom.dlgCheckout);
+  }
+
+  function syncCheckoutMethodUi() {
+    for (const btn of dom.checkoutMethodChips.querySelectorAll('[data-pay-method]')) {
+      const m = btn.getAttribute('data-pay-method');
+      btn.classList.toggle('is-active', m === state.payMethod);
+    }
+    dom.checkoutCashBox.hidden = state.payMethod !== 'cash';
+    dom.checkoutTransferBox.hidden = state.payMethod !== 'transfer';
+  }
+
+  function updateCashChangePreview() {
+    if (!state.activeOrder) return;
+    const tot = getTotals(state.activeOrder);
+    const tendered = Math.round(Number(dom.cashTendered.value) || 0);
+    const diff = tendered - tot.grand_total;
+    dom.checkoutChangeDue.textContent = diff >= 0 ? HV.vnd(diff) : `Thiếu ${HV.vnd(Math.abs(diff))}`;
+  }
+
+  async function executeCheckout(unservedAction = null) {
+    if (!state.activeOrder || state.busy) return;
+    const orderToPay = state.activeOrder;
+    const tot = getTotals(orderToPay);
+
+    if (!unservedAction && orderHasUnservedItems(orderToPay)) {
+      dom.checkoutUnservedBox.hidden = false;
+      document.getElementById('btn-confirm-checkout').hidden = true;
+      return;
+    }
+
+    const body = {
+      payment_method: state.payMethod,
+      cashier_name: 'Thu ngân POS',
+      discount_type: tot.discount_type,
+      discount_value: tot.discount_value,
+      service_rate: tot.service_rate,
+      vat_rate: tot.vat_rate,
+    };
+    if (state.payMethod === 'cash') {
+      const rawCash = Number(dom.cashTendered.value);
+      body.cash_tendered = Number.isFinite(rawCash) && rawCash > 0 ? Math.round(rawCash) : tot.grand_total;
+      if (body.cash_tendered < tot.grand_total && !unservedAction) {
+        HV.toast('Số tiền khách đưa nhỏ hơn tổng cần thanh toán', 'error');
+        return;
+      }
+    }
+    if (unservedAction) {
+      body.unserved_action = unservedAction;
+    }
+
+    state.busy = true;
+    try {
+      const res = await HV.post(`/api/orders/${orderToPay.id}/checkout`, body);
+      closeDialog(dom.dlgCheckout);
+      const inv = (res && res.invoice) || res;
+      if (state.selection && state.selection.kind === 'takeaway') {
+        state.selection = null;
+      }
+      state.openOrders = state.openOrders.filter((o) => Number(o.id) !== Number(orderToPay.id));
+      state.activeOrder = null;
+      if (inv && inv.invoice_code) {
+        showReceiptModal(inv);
+      }
+      renderAll();
+      loadPosBootstrap();
+      HV.toast('Thanh toán thành công!', 'success');
+    } catch (err) {
+      if (err && err.code === 'UNSERVED_ITEMS') {
+        dom.checkoutUnservedBox.hidden = false;
+        document.getElementById('btn-confirm-checkout').hidden = true;
+      } else {
+        HV.toast(err.message || 'Không thể hoàn tất thanh toán', 'error');
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  function buildReceiptInnerHtml(inv) {
+    const rName = state.settings.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT';
+    const rAddr = state.settings.restaurant_address || '38 Hàng Hành, Hoàn Kiếm, Hà Nội';
+    const rPhone = state.settings.restaurant_phone || '024 3825 8899';
+    const payLabel = HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method;
+    const tableDesc =
+      inv.order_type === 'takeaway' || String(inv.table_code).toUpperCase() === 'MV'
+        ? 'Mang về'
+        : `Bàn ${inv.table_code} · ${inv.zone || ''}`;
+
+    const rowsHtml = (inv.items || [])
+      .map((it) => {
+        const lineTot = Number(it.line_total ?? Number(it.unit_price) * Number(it.qty));
+        return `
+          <tr>
+            <td>${esc(it.dish_name)}</td>
+            <td class="is-right">${Number(it.qty) || 1}</td>
+            <td class="is-right">${HV.vnd(it.unit_price)}</td>
+            <td class="is-right">${HV.vnd(lineTot)}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="rcp-header">
+        <div class="rcp-brand">${esc(rName)}</div>
+        <div>${esc(rAddr)} · ĐT: ${esc(rPhone)}</div>
+        <div class="rcp-title">HOÁ ĐƠN THANH TOÁN${inv.is_split ? ' (TÁCH ĐƠN)' : ''}</div>
+      </div>
+      <div class="rcp-meta">
+        <div>Mã HĐ: <strong>${esc(inv.invoice_code)}</strong></div>
+        <div> Phục vụ: <strong>${esc(tableDesc)}</strong></div>
+        <div>Giờ vào: ${esc(HV.formatTime(inv.opened_at))}</div>
+        <div>Thanh toán: ${esc(HV.formatDateTime(inv.paid_at))}</div>
+        <div>Thu ngân: ${esc(inv.cashier_name || 'Thu ngân')}</div>
+        <div>PTTT: <strong>${esc(payLabel)}</strong></div>
+      </div>
+      <table class="rcp-table">
+        <thead>
+          <tr>
+            <th>Tên món</th>
+            <th class="is-right">SL</th>
+            <th class="is-right">Đơn giá</th>
+            <th class="is-right">T.Tiền</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <div class="rcp-totals">
+        <div class="rcp-row"><span>Tạm tính:</span><span>${HV.vnd(inv.subtotal)}</span></div>
+        ${
+          Number(inv.discount_amount) > 0
+            ? `<div class="rcp-row"><span>Giảm giá:</span><span>-${HV.vnd(inv.discount_amount)}</span></div>`
+            : ''
+        }
+        ${
+          Number(inv.service_amount) > 0
+            ? `<div class="rcp-row"><span>Phí phục vụ (${inv.service_rate}%):</span><span>${HV.vnd(inv.service_amount)}</span></div>`
+            : ''
+        }
+        ${
+          Number(inv.vat_amount) > 0
+            ? `<div class="rcp-row"><span>Thuế VAT (${inv.vat_rate}%):</span><span>${HV.vnd(inv.vat_amount)}</span></div>`
+            : ''
+        }
+        <div class="rcp-row is-grand"><span>TỔNG CỘNG:</span><span>${HV.vnd(inv.grand_total)}</span></div>
+        ${
+          inv.payment_method === 'cash'
+            ? `<div class="rcp-row"><span>Tiền khách đưa:</span><span>${HV.vnd(inv.cash_tendered)}</span></div>
+               <div class="rcp-row"><span>Tiền thừa trả khách:</span><span>${HV.vnd(inv.change_due)}</span></div>`
+            : ''
+        }
+      </div>
+      <div class="rcp-footer">
+        <strong>Cảm ơn Quý khách &amp; Hẹn gặp lại!</strong>
+        <div>Hương Việt — Tinh hoa ẩm thực ba miền</div>
+      </div>
+    `;
+  }
+
+  function showReceiptModal(inv) {
+    state.lastInvoice = inv;
+    const html = buildReceiptInnerHtml(inv);
+    dom.receiptPreview.innerHTML = html;
+    dom.printArea.innerHTML = html;
+    openDialog(dom.dlgReceipt);
+  }
+
+  function downloadCurrentReceipt() {
+    if (!state.lastInvoice) return;
+    const inv = state.lastInvoice;
+    const docHtml = `<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><title>Hoa don ${esc(
+      inv.invoice_code
+    )}</title><style>body{font-family:system-ui,sans-serif;max-width:360px;margin:20px auto;color:#000}table{width:100%;border-collapse:collapse}th,td{padding:5px 3px;border-bottom:1px dotted #bbb;text-align:left}.is-right{text-align:right}.rcp-header,.rcp-footer{text-align:center;margin:10px 0}.rcp-row{display:flex;justify-content:space-between;margin:3px 0}.is-grand{font-weight:700;font-size:1.1em;border-top:1px dashed #000;padding-top:6px}</style></head><body>${buildReceiptInnerHtml(
+      inv
+    )}</body></html>`;
+    const blob = new Blob([docHtml], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `HoaDon-${inv.invoice_code}.html`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  /* ---------------- Reservations & Paid Invoice History ---------------- */
+  function openReservationsDialog() {
+    const list = state.reservations.filter((r) => r && r.status === 'confirmed');
+    if (list.length === 0) {
+      dom.rsvList.innerHTML = '<div class="hv-empty">Chưa có đặt bàn nào đang chờ nhận bàn.</div>';
+    } else {
+      const emptyTables = state.tables.filter((t) => t.status === 'empty' || t.status === 'reserved');
+      dom.rsvList.innerHTML = list
+        .map((r) => {
+          const opts = emptyTables
+            .map((t) => {
+              const sel = Number(t.id) === Number(r.table_id) ? ' selected' : '';
+              return `<option value="${esc(t.code)}"${sel}>Bàn ${esc(t.code)} (${esc(t.zone)})</option>`;
+            })
+            .join('');
+          return `
+            <div class="pos-rsv-card" data-rsv-id="${r.id}">
+              <div>
+                <strong>${esc(r.customer_name)}</strong> · ${esc(r.phone)}<br>
+                <span class="hv-muted">${esc(r.booking_date)} lúc ${esc(r.booking_time)} · ${r.guest_count} khách · ${esc(r.zone)}</span>
+              </div>
+              <div class="hv-chips">
+                <select class="hv-select pos-mini-select rsv-table-pick" aria-label="Chọn bàn nhận khách">${opts}</select>
+                <button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-modal-checkin="${r.id}">Nhận bàn</button>
+                <button type="button" class="hv-btn hv-btn-sm hv-btn-danger" data-modal-cancel-rsv="${r.id}">Huỷ</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+    openDialog(dom.dlgReservations);
+  }
+
+  async function checkInReservation(rsvId, tableCode) {
+    if (!tableCode) {
+      HV.toast('Vui lòng chọn bàn trống để nhận khách', 'warn');
+      return;
+    }
+    try {
+      await HV.post(`/api/reservations/${encodeURIComponent(rsvId)}/check-in`, {
+        table_code: tableCode,
+        send_preordered: true,
+      });
+      closeDialog(dom.dlgReservations);
+      await loadPosBootstrap();
+      await selectTable(tableCode);
+      HV.toast(`Đã nhận bàn ${tableCode} cho khách đặt trước`, 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể nhận bàn đặt trước', 'error');
+    }
+  }
+
+  async function openHistoryDialog() {
+    openDialog(dom.dlgHistory);
+    dom.historyList.innerHTML = '<div class="hv-empty">Đang tải danh sách hoá đơn…</div>';
+    try {
+      const rep = await HV.get('/api/admin/revenue', { period: 'day' });
+      const invoices = (rep && rep.invoices) || [];
+      if (invoices.length === 0) {
+        dom.historyList.innerHTML = '<div class="hv-empty">Chưa có hoá đơn nào trong ngày hôm nay.</div>';
+        return;
+      }
+      dom.historyList.innerHTML = `
+        <table class="hv-table">
+          <thead>
+            <tr>
+              <th>Mã HĐ</th>
+              <th>Thời gian</th>
+              <th>Bàn</th>
+              <th>PTTT</th>
+              <th class="is-right">Tổng thu</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${invoices
+              .slice(0, 30)
+              .map(
+                (inv) => `
+              <tr>
+                <td><strong>${esc(inv.invoice_code)}</strong></td>
+                <td>${esc(HV.formatTime(inv.paid_at))}</td>
+                <td>${esc(inv.table_code === 'MV' ? 'Mang về' : 'Bàn ' + inv.table_code)}</td>
+                <td>${esc(HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method)}</td>
+                <td class="is-right">${HV.vnd(inv.grand_total)}</td>
+                <td class="is-right">
+                  <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-reprint-inv="${inv.id}">Xem / In</button>
+                </td>
+              </tr>
+            `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      `;
+    } catch (err) {
+      dom.historyList.innerHTML = `<div class="hv-empty">${esc(err.message)}</div>`;
+    }
+  }
+
+  /* ---------------- Event Wiring ---------------- */
+  document.getElementById('btn-new-takeaway').addEventListener('click', startNewTakeawayDraft);
+  document.getElementById('btn-open-reservations').addEventListener('click', openReservationsDialog);
+  document.getElementById('btn-open-history').addEventListener('click', openHistoryDialog);
+
+  dom.zoneChips.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-zone]');
+    if (!btn) return;
+    state.zoneFilter = btn.getAttribute('data-zone') || 'Tất cả';
+    for (const c of dom.zoneChips.querySelectorAll('[data-zone]')) {
+      const on = c === btn;
+      c.classList.toggle('is-active', on);
+      c.setAttribute('aria-pressed', String(on));
+    }
+    renderFloorGrid();
+  });
+
+  dom.statusChips.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-status]');
+    if (!btn) return;
+    state.statusFilter = btn.getAttribute('data-status') || 'all';
+    for (const c of dom.statusChips.querySelectorAll('[data-status]')) {
+      const on = c === btn;
+      c.classList.toggle('is-active', on);
+      c.setAttribute('aria-pressed', String(on));
+    }
+    renderFloorGrid();
+  });
+
+  dom.menuSearch.addEventListener('input', (e) => {
+    state.menuSearch = e.target.value || '';
+    renderMenuCatalog();
+  });
+
+  dom.menuCats.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mcat]');
+    if (!btn) return;
+    state.menuCat = btn.getAttribute('data-mcat') || 'Tất cả';
+    for (const c of dom.menuCats.querySelectorAll('[data-mcat]')) {
+      const on = c === btn;
+      c.classList.toggle('is-active', on);
+      c.setAttribute('aria-pressed', String(on));
+    }
+    renderMenuCatalog();
+  });
+
+  dom.discountType.addEventListener('change', updatePricing);
+  dom.discountValue.addEventListener('change', updatePricing);
+  document.getElementById('btn-apply-discount').addEventListener('click', updatePricing);
+  dom.serviceRate.addEventListener('change', updatePricing);
+  dom.vatRate.addEventListener('change', updatePricing);
+
+  document.getElementById('btn-move-table').addEventListener('click', openMoveModal);
+  document.getElementById('btn-merge-table').addEventListener('click', openMergeModal);
+  document.getElementById('btn-split-bill').addEventListener('click', openSplitModal);
+  document.getElementById('btn-cancel-order').addEventListener('click', () => {
+    dom.cancelOrderReason.value = '';
+    openDialog(dom.dlgCancelOrder);
+  });
+  document.getElementById('btn-open-checkout').addEventListener('click', openCheckoutModal);
+
+  document.getElementById('form-void').addEventListener('submit', submitVoidItem);
+  document.getElementById('form-move').addEventListener('submit', submitMoveTable);
+  document.getElementById('form-merge').addEventListener('submit', submitMergeTable);
+  document.getElementById('form-cancel-order').addEventListener('submit', submitCancelOrder);
+  document.getElementById('form-split').addEventListener('submit', submitSplitBill);
+
+  dom.splitTbody.addEventListener('input', updateSplitPreview);
+  dom.splitTbody.addEventListener('change', updateSplitPreview);
+  dom.splitMethodChips.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-split-method]');
+    if (!btn) return;
+    state.splitMethod = btn.getAttribute('data-split-method') || 'cash';
+    syncSplitMethodChips();
+  });
+
+  dom.checkoutMethodChips.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-pay-method]');
+    if (!btn) return;
+    state.payMethod = btn.getAttribute('data-pay-method') || 'cash';
+    syncCheckoutMethodUi();
+  });
+
+  dom.cashTendered.addEventListener('input', updateCashChangePreview);
+  document.getElementById('cash-denom-chips').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-denom]');
+    if (!btn || !state.activeOrder) return;
+    const d = btn.getAttribute('data-denom');
+    const tot = getTotals(state.activeOrder);
+    dom.cashTendered.value = d === 'exact' ? String(tot.grand_total) : String(Number(d) || tot.grand_total);
+    updateCashChangePreview();
+  });
+
+  document.getElementById('form-checkout').addEventListener('submit', (e) => {
+    e.preventDefault();
+    executeCheckout(null);
+  });
+  document.getElementById('btn-unserved-serve-all').addEventListener('click', () => {
+    executeCheckout('serve_all');
+  });
+  document.getElementById('btn-unserved-cancel').addEventListener('click', () => {
+    executeCheckout('cancel_unserved');
+  });
+
+  document.getElementById('btn-print-receipt').addEventListener('click', triggerPrint);
+  document.getElementById('btn-download-receipt').addEventListener('click', downloadCurrentReceipt);
+  const closeReceipt = () => closeDialog(dom.dlgReceipt);
+  document.getElementById('btn-close-receipt').addEventListener('click', closeReceipt);
+  document.getElementById('btn-close-receipt-x').addEventListener('click', closeReceipt);
+
+  dom.soundBtn.addEventListener('click', () => {
+    const next = !HV.isSoundEnabled();
+    HV.setSoundEnabled(next);
+    dom.soundBtn.setAttribute('aria-pressed', String(next));
+    if (next) HV.playChime('ready');
+  });
+
+  document.addEventListener('click', async (e) => {
+    const closeBtn = e.target.closest('[data-close-dlg]');
+    if (closeBtn) {
+      closeDialog(document.getElementById(closeBtn.getAttribute('data-close-dlg')));
+      return;
+    }
+
+    const tblBtn = e.target.closest('[data-select-table]');
+    if (tblBtn) {
+      selectTable(tblBtn.getAttribute('data-select-table'));
+      return;
+    }
+
+    const jumpBtn = e.target.closest('[data-jump-table]');
+    if (jumpBtn) {
+      selectTable(jumpBtn.getAttribute('data-jump-table'));
+      return;
+    }
+
+    const tkBtn = e.target.closest('[data-select-takeaway]');
+    if (tkBtn) {
+      state.selection = { kind: 'takeaway', orderId: Number(tkBtn.getAttribute('data-select-takeaway')) };
+      renderAll();
+      return;
+    }
+
+    const addBtn = e.target.closest('[data-add-dish]');
+    if (addBtn) {
+      handleAddDish(addBtn.getAttribute('data-add-dish'));
+      return;
+    }
+
+    const deltaBtn = e.target.closest('[data-line-delta]');
+    if (deltaBtn) {
+      handleLineDelta(
+        deltaBtn.getAttribute('data-line-id'),
+        Number(deltaBtn.getAttribute('data-line-delta'))
+      );
+      return;
+    }
+
+    const voidBtn = e.target.closest('[data-void-item]');
+    if (voidBtn) {
+      openVoidModal(voidBtn.getAttribute('data-void-item'));
+      return;
+    }
+
+    const pickMove = e.target.closest('[data-pick-move]');
+    if (pickMove) {
+      dom.moveSelect.value = pickMove.getAttribute('data-pick-move');
+      for (const c of dom.moveChips.querySelectorAll('[data-pick-move]')) {
+        c.classList.toggle('is-active', c === pickMove);
+      }
+      return;
+    }
+
+    const pickMerge = e.target.closest('[data-pick-merge]');
+    if (pickMerge) {
+      dom.mergeSelect.value = pickMerge.getAttribute('data-pick-merge');
+      for (const c of dom.mergeChips.querySelectorAll('[data-pick-merge]')) {
+        c.classList.toggle('is-active', c === pickMerge);
+      }
+      return;
+    }
+
+    const resolveBtn = e.target.closest('[data-resolve-alert]');
+    if (resolveBtn) {
+      const id = resolveBtn.getAttribute('data-resolve-alert');
+      try {
+        await HV.patch(`/api/alerts/${encodeURIComponent(id)}/resolve`);
+        state.alerts = state.alerts.filter((a) => Number(a.id) !== Number(id));
+        renderAlertsStrip();
+      } catch (err) {
+        HV.toast(err.message || 'Không thể xoá thông báo', 'error');
+      }
+      return;
+    }
+
+    const bannerCheckin = e.target.closest('[data-checkin-rsv]');
+    if (bannerCheckin) {
+      checkInReservation(
+        bannerCheckin.getAttribute('data-checkin-rsv'),
+        bannerCheckin.getAttribute('data-checkin-table')
+      );
+      return;
+    }
+
+    const modalCheckin = e.target.closest('[data-modal-checkin]');
+    if (modalCheckin) {
+      const card = modalCheckin.closest('[data-rsv-id]');
+      const sel = card && card.querySelector('.rsv-table-pick');
+      checkInReservation(modalCheckin.getAttribute('data-modal-checkin'), sel ? sel.value : '');
+      return;
+    }
+
+    const cancelRsv = e.target.closest('[data-modal-cancel-rsv]');
+    if (cancelRsv) {
+      const id = cancelRsv.getAttribute('data-modal-cancel-rsv');
+      try {
+        await HV.patch(`/api/reservations/${encodeURIComponent(id)}`, { status: 'cancelled' });
+        await loadPosBootstrap();
+        openReservationsDialog();
+      } catch (err) {
+        HV.toast(err.message || 'Không thể huỷ đặt bàn', 'error');
+      }
+      return;
+    }
+
+    const reprintBtn = e.target.closest('[data-reprint-inv]');
+    if (reprintBtn) {
+      const id = reprintBtn.getAttribute('data-reprint-inv');
+      try {
+        const res = await HV.get(`/api/invoices/${encodeURIComponent(id)}`);
+        if (res && res.invoice) {
+          closeDialog(dom.dlgHistory);
+          showReceiptModal(res.invoice);
+        }
+      } catch (err) {
+        HV.toast(err.message || 'Không thể tải hoá đơn', 'error');
+      }
+    }
+  });
+
+  /* ---------------- WebSocket Sync ---------------- */
+  loadPosBootstrap();
+
+  HV.connectWS({
+    onReconnect() {
+      loadPosBootstrap();
+    },
+    handlers: {
+      'tables:updated'(payload) {
+        if (payload && Array.isArray(payload.tables)) {
+          state.tables = payload.tables;
+          renderAll();
+        } else {
+          loadPosBootstrap();
+        }
+      },
+      'menu:updated'(payload) {
+        if (payload && Array.isArray(payload.items)) {
+          state.menu = payload.items;
+          renderMenuCatalog();
+        } else {
+          HV.get('/api/menu')
+            .then((d) => {
+              if (d && Array.isArray(d.items)) {
+                state.menu = d.items;
+                renderMenuCatalog();
+              }
+            })
+            .catch(() => {});
+        }
+      },
+      'order:created'(payload) {
+        if (payload && payload.order) {
+          upsertOpenOrder(payload.order);
+          renderAll();
+        } else {
+          loadPosBootstrap();
+        }
+      },
+      'order:updated'(payload) {
+        if (payload && payload.order) {
+          upsertOpenOrder(payload.order);
+          renderAll();
+        } else {
+          loadPosBootstrap();
+        }
+      },
+      'order:item_status'(payload) {
+        if (payload && payload.order) {
+          upsertOpenOrder(payload.order);
+          renderAll();
+        } else {
+          loadPosBootstrap();
+        }
+      },
+      'alert:created'(payload) {
+        const al = (payload && payload.alert) || payload;
+        if (al && al.id) {
+          const idx = state.alerts.findIndex((x) => Number(x.id) === Number(al.id));
+          if (idx >= 0) state.alerts[idx] = al;
+          else state.alerts.push(al);
+          if (al.type === 'request_bill') HV.playChime('alert');
+          renderAlertsStrip();
+        }
+      },
+      'alert:resolved'(payload) {
+        const al = (payload && payload.alert) || payload;
+        if (al && al.id) {
+          state.alerts = state.alerts.filter((x) => Number(x.id) !== Number(al.id));
+          renderAlertsStrip();
+        } else if (payload && Array.isArray(payload.resolvedAlertIds)) {
+          const set = new Set(payload.resolvedAlertIds.map(Number));
+          state.alerts = state.alerts.filter((x) => !set.has(Number(x.id)));
+          renderAlertsStrip();
+        }
+      },
+      'reservation:created'(payload) {
+        const r = (payload && payload.reservation) || payload;
+        if (r && r.id) {
+          state.reservations.push(r);
+          renderAll();
+        }
+      },
+      'reservation:updated'(payload) {
+        const r = (payload && payload.reservation) || payload;
+        if (r && r.id) {
+          const idx = state.reservations.findIndex((x) => Number(x.id) === Number(r.id));
+          if (idx >= 0) state.reservations[idx] = r;
+          else state.reservations.push(r);
+          renderAll();
+        }
+      },
+      'invoice:paid'(payload) {
+        if (payload && payload.orderId) {
+          if (payload.remainingOrder && payload.remainingOrder.status === 'open') {
+            upsertOpenOrder(payload.remainingOrder);
+          } else {
+            state.openOrders = state.openOrders.filter(
+              (o) => Number(o.id) !== Number(payload.orderId)
+            );
+          }
+          renderAll();
+        } else {
+          loadPosBootstrap();
+        }
+      },
+      'settings:updated'(payload) {
+        if (payload && payload.settings) {
+          Object.assign(state.settings, payload.settings);
+        }
+      },
+    },
+  });
+})();

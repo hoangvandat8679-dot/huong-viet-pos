@@ -1,0 +1,7 @@
+node_modules/
+data/*.db*
+data/*.json
+data/*.tmp
+*.log
+.agents/
+.DS_Store

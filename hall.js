@@ -1,0 +1,580 @@
+/* ==========================================================================
+   Hương Việt — Hall / Runner Delivery & Alert Screen Logic (hall.js)
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  const HV = window.HVClient;
+  const esc = HV.escapeHtml;
+  const fold = HV.fold;
+
+  const state = {
+    ordersById: new Map(),
+    tablesByCode: new Map(),
+    alertsById: new Map(),
+    zoneFilter: 'Tất cả',
+    searchQuery: '',
+    busyKeys: new Set(),
+  };
+
+  const dom = {
+    alertsWrap: document.getElementById('hall-alerts-wrap'),
+    alertCount: document.getElementById('alert-count'),
+    alertsList: document.getElementById('hall-alerts'),
+    statReady: document.getElementById('hall-stat-ready'),
+    statAlerts: document.getElementById('hall-stat-alerts'),
+    statServed: document.getElementById('hall-stat-served'),
+    zones: document.getElementById('hall-zones'),
+    search: document.getElementById('hall-search'),
+    queue: document.getElementById('hall-queue'),
+    empty: document.getElementById('hall-empty'),
+    recentWrap: document.getElementById('hall-recent-wrap'),
+    recentCount: document.getElementById('recent-served-count'),
+    recentList: document.getElementById('hall-recent-list'),
+    soundBtn: document.getElementById('hall-sound-btn'),
+    refreshBtn: document.getElementById('hall-refresh-btn'),
+  };
+
+  function syncSoundButton() {
+    const on = HV.isSoundEnabled();
+    dom.soundBtn.setAttribute('aria-pressed', String(on));
+    dom.soundBtn.textContent = on ? '🔔 Âm báo: Bật' : '🔕 Âm báo: Tắt';
+  }
+
+  function applyTables(tables) {
+    if (!Array.isArray(tables)) return;
+    state.tablesByCode.clear();
+    for (const t of tables) {
+      if (t && t.code !== undefined) {
+        state.tablesByCode.set(String(t.code), t);
+      }
+    }
+  }
+
+  function upsertOrder(order) {
+    if (!order || !order.id) return;
+    if (order.status !== 'open') {
+      state.ordersById.delete(Number(order.id));
+      return;
+    }
+    state.ordersById.set(Number(order.id), order);
+  }
+
+  function upsertAlert(alert) {
+    if (!alert || !alert.id) return;
+    if (alert.status !== 'pending') {
+      state.alertsById.delete(Number(alert.id));
+      return;
+    }
+    state.alertsById.set(Number(alert.id), alert);
+  }
+
+  function formatTableHeading(order) {
+    if (!order) return 'Bàn —';
+    if (order.order_type === 'takeaway' || String(order.table_code || '').toUpperCase() === 'MV') {
+      return `Mang về · ${order.order_code || 'MV'}`;
+    }
+    return `Bàn ${order.table_code}`;
+  }
+
+  function getOrderZone(order) {
+    if (!order) return 'Sân vườn';
+    if (order.order_type === 'takeaway' || String(order.table_code || '').toUpperCase() === 'MV') {
+      return 'Mang về';
+    }
+    const t = state.tablesByCode.get(String(order.table_code || ''));
+    return order.zone || (t && t.zone) || 'Sân vườn';
+  }
+
+  function getItemNote(item, order) {
+    const n1 = String(item.note || '').trim();
+    const n2 = String(item.round_note || order.note || '').trim();
+    if (n1 && n2 && n1 !== n2) return `${n1} (${n2})`;
+    return n1 || n2 || '';
+  }
+
+  function matchesFilters(item, order, zone) {
+    if (state.zoneFilter !== 'Tất cả' && zone !== state.zoneFilter) {
+      return false;
+    }
+    const q = fold(state.searchQuery);
+    if (!q) return true;
+    const hay = fold(
+      [
+        order.table_code,
+        order.table_name,
+        order.order_code,
+        zone,
+        item.dish_name,
+        item.note,
+        item.round_note,
+        order.note,
+      ]
+        .filter(Boolean)
+        .join(' ')
+    );
+    return hay.includes(q);
+  }
+
+  function renderAlerts() {
+    const pendingAlerts = Array.from(state.alertsById.values()).sort(
+      (a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0)
+    );
+    dom.statAlerts.textContent = String(pendingAlerts.length);
+    dom.alertCount.textContent = String(pendingAlerts.length);
+
+    if (pendingAlerts.length === 0) {
+      dom.alertsWrap.hidden = true;
+      dom.alertsList.innerHTML = '';
+      return;
+    }
+
+    dom.alertsWrap.hidden = false;
+    dom.alertsList.innerHTML = pendingAlerts
+      .map((alert) => {
+        const isBill = alert.type === 'request_bill';
+        const typeLabel = isBill ? '💳 Yêu cầu thanh toán' : '🔔 Gọi nhân viên';
+        const defaultMsg = isBill
+          ? 'Khách yêu cầu kiểm tra hoá đơn & thanh toán tại bàn'
+          : 'Khách cần nhân viên hỗ trợ tại bàn';
+        const msg = String(alert.message || '').trim() || defaultMsg;
+        const tInfo = state.tablesByCode.get(String(alert.table_code || ''));
+        const zone = alert.zone || (tInfo && tInfo.zone) || 'Sân vườn';
+        const waitSecs = HV.elapsedSeconds(alert.created_at);
+        const slaLvl = HV.slaLevel(waitSecs, 120, 300);
+
+        return `
+          <article class="hall-alert hv-alert-banner is-${esc(alert.type)}" data-code="${esc(alert.table_code)}" data-alert-id="${alert.id}">
+            <div class="hall-alert-top">
+              <div class="hall-alert-title">
+                <span class="hall-alert-table">Bàn ${esc(alert.table_code)}</span>
+                <span class="hv-badge ${isBill ? 'hv-badge-payment' : 'hv-badge-ready'}">${typeLabel}</span>
+                <span class="hv-muted">${esc(zone)}</span>
+              </div>
+              <span class="hv-sla hv-sla-${slaLvl}" data-wait-since="${esc(alert.created_at || '')}">
+                ${HV.formatDuration(waitSecs)}
+              </span>
+            </div>
+            <p class="hall-alert-msg">${esc(msg)}</p>
+            <div class="hall-alert-foot">
+              <span class="hv-muted">Lúc ${esc(HV.formatTime(alert.created_at))}</span>
+              <button type="button" class="hv-btn hv-btn-gold" data-resolve-alert="${alert.id}">Đã hỗ trợ</button>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  function renderQueue() {
+    let totalReadyQty = 0;
+    let totalServedQty = 0;
+    const trays = [];
+    const recentServed = [];
+
+    for (const order of state.ordersById.values()) {
+      if (!order || order.status !== 'open') continue;
+      const zone = getOrderZone(order);
+      const tInfo = state.tablesByCode.get(String(order.table_code || ''));
+      const seats = tInfo && tInfo.seats ? Number(tInfo.seats) : null;
+      const items = Array.isArray(order.items) ? order.items : [];
+
+      const readyForTray = [];
+      let earliestReady = null;
+
+      for (const item of items) {
+        if (!item || item.status === 'cancelled') continue;
+        const qty = Math.max(1, Number(item.qty) || 1);
+
+        if (item.status === 'served') {
+          totalServedQty += qty;
+          recentServed.push({ item, order, zone });
+        } else if (item.status === 'ready_for_hall') {
+          totalReadyQty += qty;
+          if (!matchesFilters(item, order, zone)) continue;
+          const refIso = item.ready_at || item.ordered_at || order.opened_at;
+          if (!earliestReady || (refIso && Date.parse(refIso) < Date.parse(earliestReady))) {
+            earliestReady = refIso;
+          }
+          readyForTray.push(item);
+        }
+      }
+
+      if (readyForTray.length > 0) {
+        trays.push({
+          order,
+          zone,
+          seats,
+          earliestReady,
+          items: readyForTray,
+        });
+      }
+    }
+
+    dom.statReady.textContent = String(totalReadyQty);
+    dom.statServed.textContent = String(totalServedQty);
+
+    trays.sort(
+      (a, b) => Date.parse(a.earliestReady || 0) - Date.parse(b.earliestReady || 0)
+    );
+
+    if (trays.length === 0) {
+      dom.queue.innerHTML = '';
+      dom.empty.hidden = false;
+    } else {
+      dom.empty.hidden = true;
+      dom.queue.innerHTML = trays
+        .map(({ order, zone, seats, items }) => {
+          const isTakeaway =
+            order.order_type === 'takeaway' || String(order.table_code || '').toUpperCase() === 'MV';
+          const tableAttr = isTakeaway ? 'MV' : String(order.table_code || '');
+          const seatMeta = !isTakeaway && seats ? `${seats} ghế · ` : '';
+          const guestMeta = `${Number(order.guest_count) || 1} khách`;
+
+          const itemsHtml = items
+            .map((item) => {
+              const qty = Math.max(1, Number(item.qty) || 1);
+              const isCut = Boolean(Number(item.is_cutout));
+              const note = getItemNote(item, order);
+              const waitIso = item.ready_at || item.ordered_at;
+              const waitSecs = HV.elapsedSeconds(waitIso);
+              const slaLvl = HV.slaLevel(waitSecs, 180, 420);
+
+              return `
+                <article class="hall-item" data-item-id="${item.id}">
+                  <div class="hall-item-top">
+                    <div class="hv-thumb hall-thumb${isCut ? ' is-cutout' : ''}">
+                      <img src="${esc(HV.imgSrc(item.image_key))}" alt="${esc(item.dish_name)}">
+                    </div>
+                    <div class="hall-item-body">
+                      <div class="hall-item-title">
+                        <strong class="hall-qty">×${qty}</strong>
+                        <span class="hall-dish-name">${esc(item.dish_name)}</span>
+                      </div>
+                      <div class="hall-item-meta">
+                        <span>${esc(item.portion || '1 phần')}</span>
+                        <span>·</span>
+                        <span>SL: ${qty}</span>
+                        <span>·</span>
+                        <span>Lượt ${Number(item.round_no) || 1}</span>
+                      </div>
+                      <div class="hall-item-times">
+                        <span>Gọi ${esc(HV.formatTime(item.ordered_at))} · Bếp ra ${esc(HV.formatTime(item.ready_at))}</span>
+                        <span class="hv-sla hv-sla-${slaLvl}" data-wait-since="${esc(waitIso || '')}">
+                          ${HV.formatDuration(waitSecs)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  ${note ? `<div class="hv-note-callout">Ghi chú: ${esc(note)}</div>` : ''}
+                  <button type="button" class="hv-btn hv-btn-green hall-serve-btn" data-serve-item="${item.id}">
+                    Xác nhận đã đáp món cho khách
+                  </button>
+                </article>
+              `;
+            })
+            .join('');
+
+          return `
+            <section class="hall-tray hv-card" data-code="${esc(tableAttr)}" data-order-id="${order.id}">
+              <header class="hall-tray-head">
+                <div class="hall-tray-info">
+                  <div class="hall-tray-title">
+                    <span class="hall-table-badge">${esc(formatTableHeading(order))}</span>
+                    <span class="hall-zone-badge">${esc(zone)}</span>
+                  </div>
+                  <div class="hall-tray-sub">
+                    <span>${esc(seatMeta + guestMeta)}</span>
+                    <span>·</span>
+                    <span>${items.length} dòng món chờ đáp</span>
+                  </div>
+                </div>
+                <button type="button" class="hv-btn hv-btn-gold" data-serve-tray="${order.id}" data-tray-table="${esc(isTakeaway ? '' : order.table_code)}">
+                  Đáp tất cả
+                </button>
+              </header>
+              <div class="hall-items">${itemsHtml}</div>
+            </section>
+          `;
+        })
+        .join('');
+    }
+
+    recentServed.sort(
+      (a, b) =>
+        Date.parse(b.item.served_at || b.item.ready_at || 0) -
+        Date.parse(a.item.served_at || a.item.ready_at || 0)
+    );
+    dom.recentCount.textContent = String(recentServed.length);
+    if (recentServed.length === 0) {
+      dom.recentWrap.hidden = true;
+      dom.recentList.innerHTML = '';
+    } else {
+      dom.recentWrap.hidden = false;
+      dom.recentList.innerHTML = recentServed
+        .slice(0, 12)
+        .map(({ item, order, zone }) => {
+          const isCut = Boolean(Number(item.is_cutout));
+          return `
+            <div class="hall-recent-card">
+              <div class="hv-thumb${isCut ? ' is-cutout' : ''}">
+                <img src="${esc(HV.imgSrc(item.image_key))}" alt="${esc(item.dish_name)}" loading="lazy">
+              </div>
+              <div class="hall-recent-info">
+                <strong>${esc(item.dish_name)} ×${Number(item.qty) || 1}</strong>
+                <span>${esc(formatTableHeading(order))} · ${esc(zone)} · Đáp lúc ${esc(HV.formatTime(item.served_at))}</span>
+              </div>
+              <span class="hv-badge hv-badge-served">Đã phục vụ</span>
+            </div>
+          `;
+        })
+        .join('');
+    }
+  }
+
+  function render() {
+    renderAlerts();
+    renderQueue();
+  }
+
+  function updateLiveWaitTimers() {
+    const nodes = document.querySelectorAll('[data-wait-since]');
+    for (const el of nodes) {
+      const iso = el.getAttribute('data-wait-since');
+      if (!iso) continue;
+      const secs = HV.elapsedSeconds(iso);
+      const isAlert = Boolean(el.closest('.hall-alert'));
+      const lvl = isAlert ? HV.slaLevel(secs, 120, 300) : HV.slaLevel(secs, 180, 420);
+      el.classList.remove('hv-sla-ok', 'hv-sla-warn', 'hv-sla-late');
+      el.classList.add(`hv-sla-${lvl}`);
+      el.textContent = HV.formatDuration(secs);
+    }
+  }
+
+  async function loadHallState() {
+    try {
+      const [boot, ordData, alertData] = await Promise.all([
+        HV.get('/api/bootstrap').catch(() => null),
+        HV.get('/api/orders', { status: 'open' }),
+        HV.get('/api/alerts', { status: 'pending' }),
+      ]);
+      if (boot) {
+        if (boot.serverTime) HV.syncServerTime(boot.serverTime);
+        if (Array.isArray(boot.tables)) applyTables(boot.tables);
+      }
+      state.ordersById.clear();
+      for (const ord of (ordData && ordData.orders) || []) upsertOrder(ord);
+
+      state.alertsById.clear();
+      for (const al of (alertData && alertData.alerts) || []) upsertAlert(al);
+
+      render();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể tải dữ liệu màn hình Hall', 'error');
+    }
+  }
+
+  async function handleServeItem(itemId) {
+    const key = `serve:${itemId}`;
+    if (state.busyKeys.has(key)) return;
+    state.busyKeys.add(key);
+    try {
+      const res = await HV.patch(`/api/order-items/${encodeURIComponent(itemId)}`, {
+        status: 'served',
+      });
+      if (res && res.order) {
+        upsertOrder(res.order);
+      } else {
+        await loadHallState();
+      }
+      render();
+      HV.toast('Đã xác nhận đáp món cho khách', 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể xác nhận đáp món', 'error');
+      await loadHallState();
+    } finally {
+      state.busyKeys.delete(key);
+    }
+  }
+
+  async function handleServeTray(orderId, tableCode) {
+    const key = `tray:${orderId}`;
+    if (state.busyKeys.has(key)) return;
+    state.busyKeys.add(key);
+    try {
+      const body = tableCode ? { table_code: tableCode } : { order_id: Number(orderId) };
+      const res = await HV.post('/api/hall/serve-batch', body);
+      if (res && Array.isArray(res.orders)) {
+        for (const o of res.orders) upsertOrder(o);
+      } else if (res && res.order) {
+        upsertOrder(res.order);
+      } else {
+        await loadHallState();
+      }
+      render();
+      HV.toast('Đã xác nhận đáp tất cả món cho bàn', 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể đáp loạt món', 'error');
+      await loadHallState();
+    } finally {
+      state.busyKeys.delete(key);
+    }
+  }
+
+  async function handleResolveAlert(alertId) {
+    const key = `alert:${alertId}`;
+    if (state.busyKeys.has(key)) return;
+    state.busyKeys.add(key);
+    try {
+      await HV.patch(`/api/alerts/${encodeURIComponent(alertId)}/resolve`);
+      state.alertsById.delete(Number(alertId));
+      render();
+      HV.toast('Đã xác nhận hỗ trợ khách', 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể cập nhật yêu cầu hỗ trợ', 'error');
+      await loadHallState();
+    } finally {
+      state.busyKeys.delete(key);
+    }
+  }
+
+  /* ---------------- Event Listeners ---------------- */
+  dom.zones.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-zone]');
+    if (!btn) return;
+    state.zoneFilter = btn.getAttribute('data-zone') || 'Tất cả';
+    for (const chip of dom.zones.querySelectorAll('[data-zone]')) {
+      const active = chip === btn;
+      chip.classList.toggle('is-active', active);
+      chip.setAttribute('aria-pressed', String(active));
+    }
+    renderQueue();
+  });
+
+  dom.search.addEventListener('input', (e) => {
+    state.searchQuery = e.target.value || '';
+    renderQueue();
+  });
+
+  dom.soundBtn.addEventListener('click', () => {
+    const next = !HV.isSoundEnabled();
+    HV.setSoundEnabled(next);
+    syncSoundButton();
+    if (next) HV.playChime('ready');
+  });
+
+  dom.refreshBtn.addEventListener('click', () => {
+    loadHallState();
+  });
+
+  document.addEventListener('click', (e) => {
+    const serveBtn = e.target.closest('[data-serve-item]');
+    if (serveBtn) {
+      handleServeItem(serveBtn.getAttribute('data-serve-item'));
+      return;
+    }
+
+    const trayBtn = e.target.closest('[data-serve-tray]');
+    if (trayBtn) {
+      handleServeTray(
+        trayBtn.getAttribute('data-serve-tray'),
+        trayBtn.getAttribute('data-tray-table')
+      );
+      return;
+    }
+
+    const alertBtn = e.target.closest('[data-resolve-alert]');
+    if (alertBtn) {
+      handleResolveAlert(alertBtn.getAttribute('data-resolve-alert'));
+    }
+  });
+
+  /* ---------------- Real-Time WebSocket Sync ---------------- */
+  syncSoundButton();
+  loadHallState();
+  HV.startTicker(updateLiveWaitTimers, 1000);
+
+  HV.connectWS({
+    onReconnect() {
+      loadHallState();
+    },
+    handlers: {
+      'order:created'(payload) {
+        if (payload && payload.order) {
+          upsertOrder(payload.order);
+          renderQueue();
+        } else {
+          loadHallState();
+        }
+      },
+      'order:updated'(payload) {
+        if (payload && payload.order) {
+          upsertOrder(payload.order);
+          renderQueue();
+        } else {
+          loadHallState();
+        }
+      },
+      'order:item_status'(payload) {
+        if (payload && payload.order) {
+          upsertOrder(payload.order);
+          const changed = payload.item || payload.orderItem;
+          if (
+            (changed && changed.status === 'ready_for_hall') ||
+            (Array.isArray(payload.items) && payload.items.some((i) => i.status === 'ready_for_hall'))
+          ) {
+            HV.playChime('ready');
+          }
+          renderQueue();
+        } else {
+          loadHallState();
+        }
+      },
+      'alert:created'(payload) {
+        const al = (payload && payload.alert) || payload;
+        if (al && al.id) {
+          upsertAlert(al);
+          HV.playChime('alert');
+          renderAlerts();
+        } else {
+          loadHallState();
+        }
+      },
+      'alert:resolved'(payload) {
+        const al = (payload && payload.alert) || payload;
+        if (al && al.id) {
+          state.alertsById.delete(Number(al.id));
+          renderAlerts();
+        } else if (payload && Array.isArray(payload.resolvedAlertIds)) {
+          for (const id of payload.resolvedAlertIds) state.alertsById.delete(Number(id));
+          renderAlerts();
+        } else {
+          loadHallState();
+        }
+      },
+      'tables:updated'(payload) {
+        if (payload && Array.isArray(payload.tables)) {
+          applyTables(payload.tables);
+          render();
+        }
+      },
+      'invoice:paid'(payload) {
+        if (payload && payload.orderId) {
+          if (payload.remainingOrder && payload.remainingOrder.status === 'open') {
+            upsertOrder(payload.remainingOrder);
+          } else {
+            state.ordersById.delete(Number(payload.orderId));
+          }
+        }
+        if (payload && payload.table && payload.table.code) {
+          for (const [id, al] of state.alertsById.entries()) {
+            if (String(al.table_code) === String(payload.table.code)) {
+              state.alertsById.delete(id);
+            }
+          }
+        }
+        render();
+      },
+    },
+  });
+})();

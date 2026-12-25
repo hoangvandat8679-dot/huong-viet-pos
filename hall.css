@@ -1,0 +1,376 @@
+/* ==========================================================================
+   Hương Việt — Hall / Runner Delivery & Alert Screen Styles (hall.css)
+   ========================================================================== */
+
+.hall-main {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-width: 1920px;
+  margin-inline: auto;
+}
+
+.hall-section-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hall-section-title {
+  font-size: 1.14rem;
+  font-weight: 600;
+  color: var(--hv-ink);
+  text-wrap: balance;
+}
+
+/* Priority Customer Service Alerts */
+.hall-alerts-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: var(--hv-r-lg);
+  background: rgba(226, 82, 43, 0.08);
+  border: 1px solid rgba(240, 180, 67, 0.42);
+}
+
+.hall-alerts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+  gap: 12px;
+}
+
+.hall-alert {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hall-alert.is-request_bill {
+  background: linear-gradient(90deg, rgba(240, 180, 67, 0.24), rgba(69, 196, 134, 0.14));
+  border-color: rgba(240, 180, 67, 0.65);
+}
+
+.hall-alert-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hall-alert-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hall-alert-table {
+  font-family: var(--hv-slab);
+  font-size: 1.15rem;
+  color: var(--hv-gold);
+}
+
+.hall-alert-msg {
+  font-size: 0.94rem;
+  color: var(--hv-ink);
+  overflow-wrap: break-word;
+}
+
+.hall-alert-foot {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hall-alert-foot .hv-btn {
+  min-height: var(--hv-tap-lg);
+}
+
+/* Toolbar & Filters */
+.hall-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: var(--hv-r-lg);
+  background: var(--hv-surface-1);
+  border: 1px solid var(--hv-line);
+}
+
+.hall-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.hall-stat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--hv-r-sm);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--hv-line);
+}
+
+.hall-stat.is-ready {
+  border-left: 3px solid var(--hv-blue);
+}
+
+.hall-stat.is-alert {
+  border-left: 3px solid var(--hv-gold);
+}
+
+.hall-stat.is-served {
+  border-left: 3px solid var(--hv-green);
+}
+
+.hall-stat-label {
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--hv-muted);
+}
+
+.hall-stat-val {
+  font-size: 1.3rem;
+  font-weight: 700;
+}
+
+.hall-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hall-zones {
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.hall-zones::-webkit-scrollbar {
+  display: none;
+}
+
+.hall-search {
+  flex: 1 1 230px;
+  max-width: 420px;
+}
+
+/* Table Delivery Trays */
+.hall-queue {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.hall-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--hv-line-strong);
+}
+
+.hall-tray-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hv-line);
+}
+
+.hall-tray-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.hall-tray-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hall-table-badge {
+  font-family: var(--hv-slab);
+  font-size: 1.24rem;
+  letter-spacing: 0.02em;
+  color: var(--hv-gold);
+}
+
+.hall-zone-badge {
+  padding: 3px 10px;
+  border-radius: var(--hv-r-pill);
+  background: var(--hv-blue-soft);
+  color: var(--hv-blue-text);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.hall-tray-sub {
+  font-size: 0.81rem;
+  color: var(--hv-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hall-items {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hall-item {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--hv-r-md);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(246, 237, 224, 0.1);
+}
+
+.hall-item-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.hall-thumb {
+  width: 64px;
+  height: 64px;
+  border-radius: 14px;
+}
+
+.hall-item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hall-item-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hall-qty {
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--hv-gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.hall-dish-name {
+  font-size: 1.02rem;
+  font-weight: 600;
+  color: var(--hv-ink);
+  overflow-wrap: break-word;
+}
+
+.hall-item-meta {
+  font-size: 0.8rem;
+  color: var(--hv-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hall-item-times {
+  font-size: 0.78rem;
+  color: var(--hv-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hall-serve-btn {
+  width: 100%;
+  min-height: var(--hv-tap-lg);
+}
+
+/* Recently Served Summary */
+.hall-recent-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: var(--hv-r-lg);
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--hv-line);
+}
+
+.hall-recent-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
+  gap: 10px;
+}
+
+.hall-recent-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--hv-r-md);
+  background: var(--hv-surface-1);
+  border: 1px solid var(--hv-line);
+}
+
+.hall-recent-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hall-recent-info strong {
+  font-size: 0.9rem;
+  overflow-wrap: break-word;
+}
+
+.hall-recent-info span {
+  font-size: 0.77rem;
+  color: var(--hv-muted);
+}
+
+.hall-empty-title {
+  font-size: 1.12rem;
+  color: var(--hv-ink);
+  text-wrap: balance;
+}
+
+@media (max-width: 640px) {
+  .hall-toolbar,
+  .hall-alerts-wrap {
+    padding: 12px;
+  }
+
+  .hall-tray {
+    padding: 14px;
+  }
+}

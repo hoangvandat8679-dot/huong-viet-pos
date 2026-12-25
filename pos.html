@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Thu ngân POS — Hương Việt</title>
+  <meta name="theme-color" content="#171110">
+  <link rel="icon" href="/favicon.ico">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/shared/ops.css">
+  <link rel="stylesheet" href="/pos.css">
+</head>
+<body class="hv-app pos-page">
+  <header class="hv-topbar hv-no-print">
+    <div class="hv-topbar-brand">
+      <a href="/" class="hv-brand">HƯƠNG VIỆT</a>
+      <span class="hv-role-tag">Thu ngân · POS</span>
+    </div>
+
+    <nav class="hv-screen-nav" aria-label="Điều hướng hệ thống">
+      <a href="/">Trang khách</a>
+      <a href="/kitchen">Màn hình Bếp</a>
+      <a href="/hall">Phục vụ Hall</a>
+      <a href="/pos" aria-current="page">Thu ngân POS</a>
+      <a href="/admin">Quản trị</a>
+    </nav>
+
+    <div class="hv-topbar-end">
+      <button type="button" id="btn-open-reservations" class="hv-btn hv-btn-sm hv-btn-outline">
+        📅 Đặt trước (<span id="pos-rsv-count" class="hv-num">0</span>)
+      </button>
+      <button type="button" id="btn-open-history" class="hv-btn hv-btn-sm hv-btn-outline">
+        🧾 Hoá đơn hôm nay
+      </button>
+      <button type="button" id="pos-sound-btn" class="hv-btn hv-btn-sm hv-btn-outline" aria-pressed="true">
+        🔔 Âm báo
+      </button>
+      <span id="ws-status" class="hv-ws-badge is-connecting" data-hv-ws-status>Đang kết nối…</span>
+    </div>
+  </header>
+
+  <main class="hv-main pos-main hv-no-print">
+    <!-- Alerts Strip -->
+    <section id="pos-alerts-strip" class="pos-alerts-strip" aria-label="Thông báo từ bàn khách" hidden></section>
+
+    <div class="pos-layout">
+      <!-- Column 1: Floor Plan & Takeaway List -->
+      <section class="pos-col pos-floor-col hv-card" aria-label="Sơ đồ bàn và đơn mang về">
+        <div class="pos-col-head">
+          <div>
+            <span class="hv-eyebrow">SƠ ĐỒ NHÀ HÀNG</span>
+            <h2 class="pos-col-title">Bàn &amp; Đơn mang về</h2>
+          </div>
+          <button type="button" id="btn-new-takeaway" class="hv-btn hv-btn-sm hv-btn-gold">
+            + Tạo đơn mang về
+          </button>
+        </div>
+
+        <div id="pos-takeaway-wrap" class="pos-takeaway-wrap" hidden>
+          <span class="hv-label">Đơn mang về đang mở</span>
+          <div id="pos-takeaway-list" class="pos-takeaway-list"></div>
+        </div>
+
+        <div class="hv-chips pos-zone-chips" id="pos-zone-chips" role="group" aria-label="Lọc theo khu vực">
+          <button type="button" class="hv-chip is-active" data-zone="Tất cả" aria-pressed="true">Tất cả</button>
+          <button type="button" class="hv-chip" data-zone="Sân vườn" aria-pressed="false">Sân vườn</button>
+          <button type="button" class="hv-chip" data-zone="Trong nhà" aria-pressed="false">Trong nhà</button>
+          <button type="button" class="hv-chip" data-zone="Phòng riêng" aria-pressed="false">Phòng riêng</button>
+        </div>
+
+        <div class="hv-chips pos-status-chips" id="pos-status-chips" role="group" aria-label="Lọc theo trạng thái bàn">
+          <button type="button" class="hv-chip is-active" data-status="all" aria-pressed="true">Tất cả trạng thái</button>
+          <button type="button" class="hv-chip" data-status="occupied" aria-pressed="false">Có khách</button>
+          <button type="button" class="hv-chip" data-status="payment_requested" aria-pressed="false">Chờ thanh toán</button>
+          <button type="button" class="hv-chip" data-status="empty" aria-pressed="false">Trống</button>
+          <button type="button" class="hv-chip" data-status="reserved" aria-pressed="false">Đã đặt trước</button>
+        </div>
+
+        <div id="pos-floor-grid" class="pos-floor-grid"></div>
+      </section>
+
+      <!-- Column 2: Searchable Menu Catalog -->
+      <section class="pos-col pos-menu-col hv-card" id="pos-menu-panel" aria-label="Thực đơn gọi thêm món">
+        <div class="pos-col-head">
+          <div>
+            <span class="hv-eyebrow">THỰC ĐƠN NHÀ HÀNG</span>
+            <h2 class="pos-col-title">Thêm món vào đơn</h2>
+          </div>
+          <label class="pos-instant-toggle">
+            <input type="checkbox" id="pos-instant-serve">
+            <span>Phục vụ ngay</span>
+          </label>
+        </div>
+
+        <label class="hv-search">
+          <span aria-hidden="true">⌕</span>
+          <input type="search" id="pos-menu-search" name="posMenuSearch" placeholder="Tìm tên món (không dấu)…" autocomplete="off" aria-label="Tìm món trong POS">
+        </label>
+
+        <div class="hv-chips pos-menu-cats" id="pos-menu-cats" role="group" aria-label="Nhóm thực đơn">
+          <button type="button" class="hv-chip is-active" data-mcat="Tất cả" aria-pressed="true">Tất cả</button>
+          <button type="button" class="hv-chip" data-mcat="Phở & Bún" aria-pressed="false">Phở &amp; Bún</button>
+          <button type="button" class="hv-chip" data-mcat="Cơm & Bánh" aria-pressed="false">Cơm &amp; Bánh</button>
+          <button type="button" class="hv-chip" data-mcat="Khai vị & Món nhậu" aria-pressed="false">Khai vị &amp; Món nhậu</button>
+          <button type="button" class="hv-chip" data-mcat="Đồ uống & Tráng miệng" aria-pressed="false">Đồ uống &amp; Tráng miệng</button>
+        </div>
+
+        <div id="pos-menu-grid" class="pos-menu-grid"></div>
+      </section>
+
+      <!-- Column 3: Active Bill & Checkout -->
+      <section class="pos-col pos-bill-col hv-card" id="pos-bill-panel" aria-label="Chi tiết hoá đơn hiện tại">
+        <div id="pos-bill-empty" class="hv-empty">
+          <strong class="pos-empty-title">Chọn bàn hoặc Tạo đơn mang về</strong>
+          <p>Nhấp vào bàn trên sơ đồ bên trái để xem chi tiết món, chỉnh sửa số lượng, giảm giá hoặc thanh toán.</p>
+        </div>
+
+        <div id="pos-bill-active" class="pos-bill-active" hidden>
+          <header class="pos-bill-head">
+            <div class="pos-bill-title-wrap">
+              <div class="pos-bill-heading">
+                <h2 id="bill-title">Bàn —</h2>
+                <span id="bill-status-badge" class="hv-badge hv-badge-empty">Trống</span>
+              </div>
+              <p id="bill-submeta" class="hv-muted">—</p>
+            </div>
+          </header>
+
+          <!-- Reservation check-in banner when table has confirmed reservation -->
+          <div id="pos-table-rsv-box" class="pos-rsv-banner" hidden></div>
+
+          <!-- Table / Order operations -->
+          <div id="pos-order-ops" class="pos-order-ops" hidden>
+            <button type="button" id="btn-move-table" class="hv-btn hv-btn-sm hv-btn-outline">Chuyển bàn</button>
+            <button type="button" id="btn-merge-table" class="hv-btn hv-btn-sm hv-btn-outline">Gộp bàn</button>
+            <button type="button" id="btn-split-bill" class="hv-btn hv-btn-sm hv-btn-outline">Tách hoá đơn</button>
+            <button type="button" id="btn-cancel-order" class="hv-btn hv-btn-sm hv-btn-danger">Huỷ đơn</button>
+          </div>
+
+          <ul id="pos-bill-lines" class="pos-bill-lines"></ul>
+          <div id="pos-lines-empty" class="pos-lines-empty hv-muted" hidden>
+            Chưa có món nào trong đơn. Chọn món ở cột Thực đơn để mở đơn ngay.
+          </div>
+
+          <!-- Pricing & Adjustments (strictly separated containers for discount vs service vs VAT) -->
+          <div id="pos-pricing-box" class="pos-pricing-box" hidden>
+            <div class="pos-price-row">
+              <span>Tạm tính (<span id="bill-item-count" class="hv-num">0</span> món)</span>
+              <strong id="bill-subtotal" class="hv-price">0đ</strong>
+            </div>
+
+            <div class="pos-discount-group" id="pos-discount-group">
+              <div class="pos-price-row">
+                <label class="pos-price-label" for="discount-value">Giảm giá</label>
+                <strong id="bill-discount-amt" class="hv-price pos-discount-amt">-0đ</strong>
+              </div>
+              <div class="pos-discount-controls">
+                <select id="discount-type" name="discount_type" class="hv-select pos-mini-select" aria-label="Loại giảm giá">
+                  <option value="percent">%</option>
+                  <option value="amount">VNĐ</option>
+                </select>
+                <input type="number" id="discount-value" name="discount_value" class="hv-input pos-mini-input" min="0" step="1" value="0" aria-label="Giảm giá">
+                <button type="button" id="btn-apply-discount" class="hv-btn hv-btn-sm hv-btn-outline">Áp dụng</button>
+              </div>
+            </div>
+
+            <div class="pos-service-group" id="pos-service-group">
+              <div class="pos-price-row">
+                <label for="service-rate">Phí phục vụ</label>
+                <div class="pos-inline-rate">
+                  <select id="service-rate" name="service_rate" class="hv-select pos-rate-select" aria-label="Phí phục vụ">
+                    <option value="0">0%</option>
+                    <option value="5">5%</option>
+                  </select>
+                  <span id="bill-service-amt" class="hv-price">0đ</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="pos-vat-group" id="pos-vat-group">
+              <div class="pos-price-row">
+                <label for="vat-rate">Thuế VAT</label>
+                <div class="pos-inline-rate">
+                  <select id="vat-rate" name="vat_rate" class="hv-select pos-rate-select" aria-label="Thuế VAT">
+                    <option value="0">0%</option>
+                    <option value="8">8%</option>
+                    <option value="10">10%</option>
+                  </select>
+                  <span id="bill-vat-amt" class="hv-price">0đ</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="pos-grand-row">
+              <span>Tổng thanh toán</span>
+              <strong id="bill-grand-total" class="hv-price">0đ</strong>
+            </div>
+
+            <button type="button" id="btn-open-checkout" class="hv-btn hv-btn-lg hv-btn-gold pos-pay-btn">
+              Thanh toán
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Dialog: Void Item (Huỷ món) -->
+  <dialog id="dlg-void" class="hv-dialog hv-no-print" closedby="any">
+    <form id="form-void" method="dialog">
+      <div class="hv-dialog-head">
+        <h2>Huỷ món khỏi hoá đơn</h2>
+        <button type="button" class="hv-round-btn" data-close-dlg="dlg-void" aria-label="Đóng">✕</button>
+      </div>
+      <div class="hv-dialog-body">
+        <p id="void-item-label" class="hv-muted"></p>
+        <div class="hv-field">
+          <label class="hv-label" for="void-reason">Lý do huỷ món</label>
+          <input type="text" id="void-reason" name="cancel_reason" class="hv-input" placeholder="Ví dụ: Khách đổi ý, hết nguyên liệu…" autocomplete="off">
+        </div>
+      </div>
+      <div class="hv-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-void">Đóng</button>
+        <button type="submit" class="hv-btn hv-btn-danger">Xác nhận</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog: Move Table (Chuyển bàn) -->
+  <dialog id="dlg-move" class="hv-dialog hv-no-print" closedby="any">
+    <form id="form-move" method="dialog">
+      <div class="hv-dialog-head">
+        <h2>Chuyển sang bàn trống</h2>
+        <button type="button" class="hv-round-btn" data-close-dlg="dlg-move" aria-label="Đóng">✕</button>
+      </div>
+      <div class="hv-dialog-body">
+        <div class="hv-field">
+          <label class="hv-label" for="move-target-select">Chọn bàn đích</label>
+          <select id="move-target-select" name="target_table_code" class="hv-select"></select>
+        </div>
+        <div id="move-target-chips" class="hv-chips"></div>
+      </div>
+      <div class="hv-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-move">Đóng</button>
+        <button type="submit" class="hv-btn hv-btn-gold">Xác nhận</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog: Merge Table (Gộp bàn) -->
+  <dialog id="dlg-merge" class="hv-dialog hv-no-print" closedby="any">
+    <form id="form-merge" method="dialog">
+      <div class="hv-dialog-head">
+        <h2>Gộp đơn vào bàn đang mở</h2>
+        <button type="button" class="hv-round-btn" data-close-dlg="dlg-merge" aria-label="Đóng">✕</button>
+      </div>
+      <div class="hv-dialog-body">
+        <div class="hv-field">
+          <label class="hv-label" for="merge-target-select">Chọn bàn nhận gộp</label>
+          <select id="merge-target-select" name="target_table_code" class="hv-select"></select>
+        </div>
+        <div id="merge-target-chips" class="hv-chips"></div>
+      </div>
+      <div class="hv-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-merge">Đóng</button>
+        <button type="submit" class="hv-btn hv-btn-gold">Xác nhận</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog: Cancel Entire Order (Huỷ đơn) -->
+  <dialog id="dlg-cancel-order" class="hv-dialog hv-no-print" closedby="any">
+    <form id="form-cancel-order" method="dialog">
+      <div class="hv-dialog-head">
+        <h2>Xác nhận huỷ toàn bộ đơn</h2>
+        <button type="button" class="hv-round-btn" data-close-dlg="dlg-cancel-order" aria-label="Đóng">✕</button>
+      </div>
+      <div class="hv-dialog-body">
+        <p class="hv-muted">Toàn bộ món trong đơn sẽ bị huỷ và bàn sẽ trở về trạng thái Trống.</p>
+        <div class="hv-field">
+          <label class="hv-label" for="cancel-order-reason">Lý do huỷ đơn</label>
+          <input type="text" id="cancel-order-reason" name="reason" class="hv-input" placeholder="Khách rời quán / tạo nhầm đơn…" autocomplete="off">
+        </div>
+      </div>
+      <div class="hv-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-cancel-order">Quay lại</button>
+        <button type="submit" class="hv-btn hv-btn-danger">Xác nhận</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog: Split Bill (Tách hoá đơn) -->
+  <dialog id="dlg-split" class="hv-dialog is-wide hv-no-print" closedby="any">
+    <form id="form-split" method="dialog">
+      <div class="hv-dialog-head">
+        <h2>Tách hoá đơn thanh toán riêng</h2>
+        <button type="button" class="hv-round-btn" data-close-dlg="dlg-split" aria-label="Đóng">✕</button>
+      </div>
+      <div class="hv-dialog-body">
+        <p class="hv-muted">Chọn món và số lượng khách muốn thanh toán trước. Phần còn lại vẫn giữ mở trên bàn.</p>
+        <div class="hv-table-wrap">
+          <table class="hv-table">
+            <thead>
+              <tr>
+                <th>Món ăn</th>
+                <th>SL gốc</th>
+                <th>SL tách</th>
+                <th class="is-right">Đơn giá</th>
+              </tr>
+            </thead>
+            <tbody id="split-items-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="hv-field">
+          <span class="hv-label">Phương thức thanh toán phần tách</span>
+          <div class="hv-chips" id="split-method-chips">
+            <button type="button" class="hv-chip is-active" data-split-method="cash" data-method="cash">Tiền mặt</button>
+            <button type="button" class="hv-chip" data-split-method="transfer" data-method="transfer">Chuyển khoản</button>
+            <button type="button" class="hv-chip" data-split-method="card" data-method="card">Thẻ ngân hàng</button>
+          </div>
+        </div>
+
+        <div class="pos-grand-row">
+          <span>Tạm tính phần tách (kèm thuế/phí tỷ lệ)</span>
+          <strong id="split-preview-total" class="hv-price">0đ</strong>
+        </div>
+      </div>
+      <div class="hv-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-split">Đóng</button>
+        <button type="submit" class="hv-btn hv-btn-gold">Thanh toán phần tách</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog: Checkout (Thanh toán) -->
+  <dialog id="dlg-checkout" class="hv-dialog hv-no-print" closedby="any">
+    <form id="form-checkout" method="dialog">
+      <div class="hv-dialog-head">
+        <h2>Thanh toán hoá đơn</h2>
+        <button type="button" class="hv-round-btn" data-close-dlg="dlg-checkout" aria-label="Đóng">✕</button>
+      </div>
+      <div class="hv-dialog-body">
+        <div class="pos-grand-row">
+          <span>Khách cần thanh toán</span>
+          <strong id="checkout-grand-total" class="hv-price">0đ</strong>
+        </div>
+
+        <div class="hv-field">
+          <span class="hv-label">Phương thức thanh toán</span>
+          <div class="hv-chips" id="checkout-method-chips">
+            <button type="button" class="hv-chip is-active" data-pay-method="cash" data-method="cash">Tiền mặt</button>
+            <button type="button" class="hv-chip" data-pay-method="transfer" data-method="transfer">Chuyển khoản</button>
+            <button type="button" class="hv-chip" data-pay-method="card" data-method="card">Thẻ ngân hàng</button>
+          </div>
+        </div>
+
+        <div id="checkout-cash-box" class="pos-cash-box">
+          <div class="hv-field">
+            <label class="hv-label" for="cash-tendered">Tiền khách đưa</label>
+            <input type="number" id="cash-tendered" name="cash_tendered" class="hv-input" min="0" step="1" aria-label="Tiền khách đưa">
+          </div>
+          <div class="hv-chips" id="cash-denom-chips">
+            <button type="button" class="hv-chip" data-denom="exact">Đúng số tiền</button>
+            <button type="button" class="hv-chip" data-denom="100000">100.000đ</button>
+            <button type="button" class="hv-chip" data-denom="200000">200.000đ</button>
+            <button type="button" class="hv-chip" data-denom="500000">500.000đ</button>
+            <button type="button" class="hv-chip" data-denom="1000000">1.000.000đ</button>
+          </div>
+          <div class="pos-price-row">
+            <span>Tiền thừa trả khách</span>
+            <strong id="checkout-change-due" class="hv-price">0đ</strong>
+          </div>
+        </div>
+
+        <div id="checkout-transfer-box" class="pos-transfer-box" hidden>
+          <p class="hv-muted">Quét mã QR chuyển khoản ngân hàng (tạo ngoại tuyến):</p>
+          <div id="checkout-qr-svg" class="pos-transfer-qr"></div>
+        </div>
+
+        <div id="checkout-unserved-box" class="pos-unserved-box" hidden>
+          <strong>Đơn vẫn còn món chưa xác nhận đã phục vụ!</strong>
+          <p>Vui lòng chọn cách xử lý các món còn đang ở Bếp / Hall trước khi chốt hoá đơn:</p>
+          <div class="pos-unserved-actions">
+            <button type="button" id="btn-unserved-serve-all" class="hv-btn hv-btn-green">Đánh dấu đã phục vụ tất cả</button>
+            <button type="button" id="btn-unserved-cancel" class="hv-btn hv-btn-danger">Huỷ món chưa phục vụ</button>
+          </div>
+        </div>
+      </div>
+      <div class="hv-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-checkout">Quay lại</button>
+        <button type="submit" id="btn-confirm-checkout" class="hv-btn hv-btn-gold">Xác nhận thanh toán</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog: Reservations Management & Check-In -->
+  <dialog id="dlg-reservations" class="hv-dialog is-wide hv-no-print" closedby="any">
+    <div class="hv-dialog-head">
+      <h2>Danh sách khách đặt bàn trước</h2>
+      <button type="button" class="hv-round-btn" data-close-dlg="dlg-reservations" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body">
+      <div id="pos-rsv-list" class="pos-rsv-list"></div>
+    </div>
+    <div class="hv-dialog-foot">
+      <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-reservations">Đóng</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Recent Paid Invoices History -->
+  <dialog id="dlg-history" class="hv-dialog is-wide hv-no-print" closedby="any">
+    <div class="hv-dialog-head">
+      <h2>Hoá đơn đã thanh toán hôm nay</h2>
+      <button type="button" class="hv-round-btn" data-close-dlg="dlg-history" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body">
+      <div id="pos-history-list" class="hv-table-wrap"></div>
+    </div>
+    <div class="hv-dialog-foot">
+      <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-history">Đóng</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Receipt Preview -->
+  <dialog id="dlg-receipt" class="hv-dialog hv-no-print" closedby="any">
+    <div class="hv-dialog-head">
+      <h2>Hoá đơn thanh toán</h2>
+      <button type="button" class="hv-round-btn" id="btn-close-receipt-x" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body">
+      <div id="receipt-screen-preview" class="pos-receipt-paper receipt" data-print="receipt"></div>
+    </div>
+    <div class="hv-dialog-foot">
+      <button type="button" id="btn-download-receipt" class="hv-btn hv-btn-outline">Tải hoá đơn</button>
+      <button type="button" id="btn-print-receipt" class="hv-btn hv-btn-gold">In hoá đơn</button>
+      <button type="button" id="btn-close-receipt" class="hv-btn hv-btn-outline">Đóng</button>
+    </div>
+  </dialog>
+
+  <!-- Top-level Printable Receipt Area (isolated in @media print) -->
+  <section id="invoice-print-area" class="pos-print-only receipt invoice-print" data-print="receipt" aria-label="Bản in hoá đơn thanh toán"></section>
+
+  <script src="/shared/qr.js"></script>
+  <script src="/shared/client.js"></script>
+  <script src="/pos.js"></script>
+</body>
+</html>

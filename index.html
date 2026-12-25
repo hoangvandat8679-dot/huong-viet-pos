@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hương Việt — Món Việt từ sáng đến khuya</title>
+<meta name="description" content="Hương Việt — nhà hàng món Việt nổi tiếng: Phở Bò, Bún Chả, Bánh Mì, Gỏi Cuốn, Cơm Tấm. Mở cửa 10:00 – 23:00. Đặt bàn trực tuyến trong vài giây.">
+<meta name="theme-color" content="#e9e4da">
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Be+Vietnam+Pro:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ HEADER ============ -->
+<header class="site-header" id="header">
+  <a href="#top" class="logo" id="logo">HƯƠNG VIỆT</a>
+  <div class="clock-chip" aria-label="Giờ trong câu chuyện">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+      <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      <line id="mini-hour" x1="12" y1="12" x2="12" y2="7.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+      <line id="mini-min" x1="12" y1="12" x2="12" y2="5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+    </svg>
+    <span id="story-time">10:00</span>
+  </div>
+  <nav class="main-nav" aria-label="Điều hướng chính">
+    <a href="#menu" id="nav-menu">Thực đơn</a>
+    <a href="#dishes" id="nav-story">Món nổi tiếng</a>
+    <a href="#space" id="nav-space">Không gian</a>
+    <a href="#evening" id="nav-evening">Buổi tối</a>
+    <a href="#footer" id="nav-find">Tìm chúng tôi</a>
+    <a href="#goi-mon" id="nav-order" class="nav-order">Gọi món tại bàn</a>
+  </nav>
+  <a href="#booking" class="btn btn-book" id="header-book">Đặt bàn<span class="count" id="header-count"></span></a>
+</header>
+
+<div class="scroll-bar" aria-hidden="true"><i id="scroll-bar"></i></div>
+
+<main id="top">
+
+  <!-- ============ 1. HERO ============ -->
+  <section class="hero" id="hero" data-theme="day">
+    <div class="sticky">
+      <div class="hero-word" id="hero-word" aria-hidden="true">HƯƠNG VIỆT</div>
+      <!-- the tray is built from the very same dish photos used in the plates, menu, sheet and order page -->
+      <div class="hero-tray" id="hero-tray" role="img" aria-label="Mâm món Việt: phở bò, bún chả, bánh mì, gỏi cuốn, cơm tấm">
+        <img class="ht-goi" data-img="goi_cuon" alt="" draggable="false">
+        <img class="ht-mi" data-img="banh_mi" alt="" draggable="false">
+        <img class="ht-cha" data-img="bun_cha" alt="" draggable="false">
+        <img class="ht-tam" data-img="com_tam" alt="" draggable="false">
+        <img class="ht-pho" data-img="pho_bo" alt="" draggable="false" fetchpriority="high">
+      </div>
+      <div class="hero-copy">
+        <div class="stage show" id="hero-a">
+          <h1>Món Việt, từ sáng<br>đến tận khuya.</h1>
+          <p>Bếp ba miền giữa lòng phố cổ. Mở cửa mỗi ngày từ 10:00 đến 23:00.</p>
+          <div class="row">
+            <a href="#booking" class="btn btn-dark" id="hero-book">Đặt bàn</a>
+            <a href="#menu" class="link-under" id="hero-menu">Xem thực đơn</a>
+          </div>
+        </div>
+        <div class="stage" id="hero-b">
+          <h2>Phở, bún, nước chấm.<br>Bạn chọn.</h2>
+          <p>Nước mắm chua ngọt, tương đậu phộng, sa tế và xì dầu — thêm rổ rau thơm hái mỗi sáng.</p>
+        </div>
+      </div>
+      <a href="#dishes" class="scroll-pill" id="scroll-pill"><span></span>Cuộn xuống</a>
+    </div>
+  </section>
+
+  <!-- ============ 2. DISH SLIDES ============ -->
+  <section class="dishes" id="dishes" data-theme="day">
+    <div class="sticky">
+      <div class="dish-copy" id="dish-copy" aria-live="polite">
+        <p class="eyebrow" id="dish-region">Hà Nội</p>
+        <h2 id="dish-name">Phở Bò</h2>
+        <p class="dish-meta"><span id="dish-portion">1 tô lớn</span><strong id="dish-price">65.000đ</strong></p>
+        <p class="dish-desc" id="dish-desc"></p>
+        <button class="add-btn" id="dish-add"><span class="plus">+</span><span class="label">Thêm vào đặt bàn</span></button>
+      </div>
+      <div class="plates" id="plates"></div>
+      <div class="dish-index" id="dish-index"></div>
+    </div>
+  </section>
+
+  <!-- ============ 3. EVENING ============ -->
+  <section class="evening" id="evening" data-theme="night">
+    <div class="sticky">
+      <div class="evening-media" id="evening-media">
+        <img data-img="lantern_night" alt="Mâm cơm Việt buổi tối: cá kho tộ, canh chua, rau muống xào tỏi, cơm trắng, đèn lồng Hội An phía sau" loading="lazy">
+      </div>
+      <div class="evening-copy">
+        <div class="stage" id="eve-a">
+          <h2>Chiều buông,<br>đèn lồng thắp sáng.</h2>
+          <p>Sinh nhật, bữa cơm gia đình, hẹn hò cho hai người. Hãy cho chúng tôi biết khi đặt bàn.</p>
+        </div>
+        <div class="stage" id="eve-b">
+          <h2>Mở cửa đến<br>11 giờ đêm.</h2>
+          <div class="row">
+            <a href="#booking" class="btn btn-gold" id="eve-book">Đặt bàn</a>
+            <a href="#" class="link-under" id="eve-grab">Giao qua GrabFood</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 4. MENU ============ -->
+  <section class="menu" id="menu" data-theme="night">
+    <div class="wrap">
+      <h2 class="section-title">Thực đơn</h2>
+      <p class="section-sub">Chạm vào món để xem ảnh, chọn số suất và thêm vào đặt bàn.</p>
+      <div class="tabs" role="tablist" id="menu-tabs"></div>
+      <div class="menu-grid" id="menu-grid"></div>
+    </div>
+    <div class="follower" id="follower" aria-hidden="true"><img alt=""></div>
+  </section>
+
+  <!-- ============ 5. SPACE ============ -->
+  <section class="space" id="space" data-theme="night">
+    <div class="wrap space-inner">
+      <div class="space-copy">
+        <p class="eyebrow">Không gian</p>
+        <h2 id="space-title">Hay ngồi dưới<br>gốc đa.</h2>
+        <p id="space-desc">Sân vườn lát gạch đỏ, mái ngói rêu phong và cây đa trăm tuổi treo đầy đèn lồng. Nhận nhóm đến 40 khách.</p>
+        <div class="seg" role="radiogroup" aria-label="Chọn chỗ ngồi" id="space-seg">
+          <button role="radio" aria-checked="true" data-where="garden" id="space-garden">Sân vườn</button>
+          <button role="radio" aria-checked="false" data-where="indoor" id="space-indoor">Trong nhà</button>
+        </div>
+      </div>
+      <div class="space-media">
+        <img data-img="garden_seating" alt="Sân vườn nhà hàng với cây đa và đèn lồng" class="on" data-where="garden" loading="lazy">
+        <img data-img="indoor_seating" alt="Phòng ăn trong nhà phong cách Đông Dương" data-where="indoor" loading="lazy">
+        <span class="media-caption" id="space-caption">Sân vườn · 40 chỗ</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 6. BOOKING ============ -->
+  <section class="booking" id="booking" data-theme="night">
+    <div class="wrap">
+      <div class="booking-card">
+        <div class="clock-panel">
+          <div class="clock-sticky">
+          <div class="dial-wrap">
+            <svg class="dial" id="dial" viewBox="0 0 400 400" role="slider" tabindex="0" aria-label="Kéo kim để chọn giờ" aria-valuemin="600" aria-valuemax="1350" aria-valuenow="1140" aria-valuetext="19:00">
+              <defs>
+                <radialGradient id="wood" cx="50%" cy="40%" r="60%">
+                  <stop offset="0" stop-color="#6b3d22"/><stop offset=".7" stop-color="#4a2814"/><stop offset="1" stop-color="#2e180b"/>
+                </radialGradient>
+                <radialGradient id="face" cx="50%" cy="45%" r="55%">
+                  <stop offset="0" stop-color="#f4ead9"/><stop offset="1" stop-color="#dccbb0"/>
+                </radialGradient>
+                <linearGradient id="handGrad" x1="0" x2="1">
+                  <stop offset="0" stop-color="#3a1f0f"/><stop offset=".5" stop-color="#6e3d1f"/><stop offset="1" stop-color="#3a1f0f"/>
+                </linearGradient>
+                <filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="10" stdDeviation="10" flood-opacity=".45"/></filter>
+                <filter id="handShadow" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="6" dy="10" stdDeviation="5" flood-opacity=".4"/></filter>
+              </defs>
+              <circle cx="200" cy="200" r="190" fill="url(#wood)" filter="url(#soft)"/>
+              <circle cx="200" cy="200" r="132" fill="url(#face)"/>
+              <circle cx="200" cy="200" r="132" fill="none" stroke="rgba(0,0,0,.25)" stroke-width="3"/>
+              <g id="ticks"></g>
+              <g id="numerals"></g>
+              <path id="open-arc" fill="none" stroke="#f0b443" stroke-width="5" stroke-linecap="round" opacity=".85"/>
+              <text x="200" y="268" text-anchor="middle" class="dial-brand">HƯƠNG VIỆT</text>
+              <g id="hand" filter="url(#handShadow)">
+                <path d="M200 200 L193 190 L196 72 L200 58 L204 72 L207 190 Z" fill="url(#handGrad)"/>
+                <circle cx="200" cy="66" r="7" fill="#f0b443" class="hand-tip"/>
+              </g>
+              <circle cx="200" cy="200" r="20" fill="#5a3019"/>
+              <circle cx="200" cy="200" r="12" fill="#8a5330"/>
+              <circle cx="196" cy="195" r="4" fill="rgba(255,255,255,.35)"/>
+            </svg>
+          </div>
+          <p class="dial-hint">Xoay kim để chọn giờ</p>
+          </div>
+        </div>
+
+        <form class="booking-form" id="booking-form" novalidate>
+          <h2>Giữ cho bạn một bàn</h2>
+          <div class="time-row">
+            <button type="button" class="round" id="time-minus" aria-label="Lùi 15 phút">−</button>
+            <output id="time-out">19:00</output>
+            <button type="button" class="round" id="time-plus" aria-label="Thêm 15 phút">+</button>
+            <p class="time-note">Xoay kim đồng hồ,<br>hoặc dùng nút.</p>
+          </div>
+
+          <fieldset>
+            <legend>Ngày</legend>
+            <div class="chips" id="day-chips"></div>
+          </fieldset>
+
+          <div class="two">
+            <fieldset>
+              <legend>Số khách</legend>
+              <div class="stepper">
+                <button type="button" class="round" id="guest-minus" aria-label="Bớt khách">−</button>
+                <output id="guest-out">2</output>
+                <button type="button" class="round" id="guest-plus" aria-label="Thêm khách">+</button>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Chỗ ngồi</legend>
+              <div class="chips" id="where-chips">
+                <button type="button" class="chip on" data-where="garden" id="where-garden">Sân vườn</button>
+                <button type="button" class="chip" data-where="indoor" id="where-indoor">Trong nhà</button>
+              </div>
+            </fieldset>
+          </div>
+
+          <div class="two">
+            <label class="field">Tên của bạn<input id="f-name" name="name" autocomplete="name" required></label>
+            <label class="field">Số điện thoại<input id="f-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" pattern="[0-9 +]{9,13}" required></label>
+          </div>
+
+          <fieldset>
+            <legend>Dịp đặc biệt (nếu có)</legend>
+            <div class="chips" id="occasion-chips">
+              <button type="button" class="chip" id="occ-birthday">Sinh nhật</button>
+              <button type="button" class="chip" id="occ-family">Gia đình</button>
+              <button type="button" class="chip" id="occ-date">Hẹn hò</button>
+              <button type="button" class="chip" id="occ-office">Công ty</button>
+            </div>
+          </fieldset>
+
+          <label class="field">Bạn muốn dặn gì thêm?<textarea id="f-note" rows="2" placeholder="Ví dụ: không hành, có ghế trẻ em…"></textarea></label>
+
+          <div class="picked">
+            <p class="legend">Món đã chọn</p>
+            <ul id="picked-list"></ul>
+            <p class="picked-empty" id="picked-empty">Chưa có món nào — chạm vào món ở thực đơn để thêm.</p>
+          </div>
+
+          <div class="form-foot">
+            <p class="total">Tạm tính <strong id="total">0đ</strong></p>
+            <button class="btn btn-gold" type="submit" id="submit-book">Đặt bàn lúc <span id="submit-time">19:00</span> →</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ============ FOOTER ============ -->
+<footer class="site-footer" id="footer">
+  <div class="wrap foot-grid">
+    <div>
+      <p class="logo">HƯƠNG VIỆT</p>
+      <p>Món Việt ba miền, nấu mỗi ngày.</p>
+    </div>
+    <div><p class="legend">Địa chỉ</p><p>Phố cổ, Hoàn Kiếm, Hà Nội</p></div>
+    <div><p class="legend">Giờ mở cửa</p><p>10:00 – 23:00, cả tuần</p></div>
+    <div><p class="legend">Liên hệ</p><p>0900 000 000 · xin-chao@huongviet.vn</p><p><a href="#goi-mon" id="foot-order" class="link-under">Gọi món tại bàn →</a></p></div>
+  </div>
+  <div class="wrap foot-ops" aria-label="Phân hệ vận hành nhà hàng">
+    <span>Vận hành nội bộ:</span>
+    <a href="/kitchen">Bếp (KDS)</a>
+    <a href="/hall">Phục vụ (Hall)</a>
+    <a href="/pos">Thu ngân (POS)</a>
+    <a href="/admin">Quản trị (Admin)</a>
+  </div>
+  <p class="wrap copy">© 2026 Hương Việt. Hệ thống đặt bàn &amp; vận hành nhà hàng thời gian thực.</p>
+</footer>
+
+<!-- mobile bottom bar -->
+<nav class="mobile-bar" aria-label="Tác vụ nhanh">
+  <a href="#menu" id="mb-menu">Thực đơn</a>
+  <a href="#booking" class="btn btn-gold" id="mb-book">Đặt bàn<span class="count" id="mb-count"></span></a>
+  <a href="#goi-mon" id="mb-order">Gọi món</a>
+</nav>
+
+<dialog id="confirm" class="confirm" closedby="any" aria-labelledby="confirm-title">
+  <p class="eyebrow">Đã giữ bàn</p>
+  <h3 id="confirm-title">Hẹn gặp bạn!</h3>
+  <p id="confirm-body"></p>
+  <form method="dialog" class="confirm-actions"><button class="btn btn-gold" id="confirm-close">Tuyệt vời</button><a href="#goi-mon" class="link-under" id="confirm-order">Đã đến quán? Gọi món tại bàn</a></form>
+</dialog>
+
+
+<!-- ============ DISH DETAIL SHEET ============ -->
+<dialog id="dish-sheet" class="sheet" closedby="any" aria-labelledby="ds-name">
+  <button class="sheet-close" id="ds-close" aria-label="Đóng">✕</button>
+  <div class="ds-media" id="ds-media"><img id="ds-img" alt=""></div>
+  <div class="ds-body">
+    <p class="eyebrow" id="ds-cat"></p>
+    <h3 id="ds-name"></h3>
+    <p class="ds-meta"><span id="ds-portion"></span><strong id="ds-price"></strong></p>
+    <p class="ds-desc" id="ds-desc"></p>
+    <div class="ds-qty">
+      <span class="legend">Số suất</span>
+      <div class="stepper big">
+        <button type="button" class="round" id="ds-minus" aria-label="Bớt một suất">−</button>
+        <output id="ds-qty">1</output>
+        <button type="button" class="round" id="ds-plus" aria-label="Thêm một suất">+</button>
+      </div>
+    </div>
+    <div class="ds-actions">
+      <button type="button" class="link-under ds-remove" id="ds-remove" hidden>Bỏ món này</button>
+      <button type="button" class="btn btn-gold ds-confirm" id="ds-confirm">Xác nhận · <span id="ds-total"></span></button>
+    </div>
+  </div>
+</dialog>
+
+<!-- ============ IN-RESTAURANT ORDERING ============ -->
+<section class="order-view" id="order-view" hidden aria-label="Gọi món tại bàn">
+  <header class="ov-top">
+    <button class="ov-back" id="ov-back">← <span>Trang chủ</span></button>
+    <div class="ov-title"><p class="eyebrow">Hương Việt</p><h2>Gọi món tại bàn</h2></div>
+    <button class="table-chip" id="ov-table" aria-label="Đổi số bàn">Bàn <b id="ov-table-no">—</b></button>
+  </header>
+  <div class="ov-body">
+    <div class="ov-main">
+      <div class="ov-tools">
+        <label class="ov-search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" id="ov-search" placeholder="Tìm món: phở, bún, cà phê…" aria-label="Tìm món"></label>
+        <div class="ov-cats" id="ov-cats" role="tablist"></div>
+      </div>
+      <div class="ov-grid" id="ov-grid"></div>
+      <p class="ov-none" id="ov-none" hidden>Không tìm thấy món nào.</p>
+    </div>
+    <aside class="ov-cart" id="ov-cart" aria-label="Giỏ món của bàn">
+      <div class="ov-cart-head">
+        <h3>Món đang chọn</h3>
+        <button class="sheet-close ov-cart-close" id="ov-cart-close" aria-label="Thu gọn">✕</button>
+      </div>
+      <ul class="ov-lines" id="ov-lines"></ul>
+      <p class="picked-empty" id="ov-empty">Chưa chọn món nào. Bấm “+” ở món bạn muốn gọi.</p>
+      <label class="field ov-note">Ghi chú cho bếp<textarea id="ov-note" rows="2" placeholder="Ví dụ: phở ít bánh, không hành…"></textarea></label>
+      <div class="ov-sum"><span>Tạm tính</span><strong id="ov-total">0đ</strong></div>
+      <button class="btn btn-gold ov-send" id="ov-send" disabled>Gửi bếp</button>
+      <div class="ov-rounds" id="ov-rounds" hidden>
+        <h3>Đã gửi bếp</h3>
+        <div id="ov-round-list"></div>
+        <div class="ov-bill"><span>Tổng hoá đơn</span><strong id="ov-bill">0đ</strong></div>
+        <div class="ov-service">
+          <button class="chip" id="ov-call">🔔 Gọi nhân viên</button>
+          <button class="chip" id="ov-pay">💳 Yêu cầu thanh toán</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+  <div class="ov-bar" id="ov-bar">
+    <span><b id="ov-bar-count">0 món</b> · <span id="ov-bar-total">0đ</span></span>
+    <button class="btn btn-gold" id="ov-bar-open">Xem giỏ</button>
+  </div>
+  <div class="ov-picker" id="ov-picker" hidden>
+    <div class="ov-picker-card">
+      <p class="eyebrow">Chào mừng đến Hương Việt</p>
+      <h3>Bạn đang ngồi bàn số mấy?</h3>
+      <p class="ov-picker-hint">Số bàn in trên mã QR đặt ở giữa bàn.</p>
+      <div class="ov-tables" id="ov-tables"></div>
+    </div>
+  </div>
+</section>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
