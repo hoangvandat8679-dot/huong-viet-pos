@@ -745,24 +745,276 @@ $$("#eve-grab").forEach((a) => a.addEventListener("click", (e) => { e.preventDef
 renderPicked();
 
 /* =========================================================
-   Dish detail sheet — photo, portions −/+, confirm
-   (shared by the booking menu and the in-restaurant order page)
+   Dish detail & customization sheet — photo, preferences, paid/free toppings, −/+, confirm
+   (shared by the booking menu and the in-restaurant QR table ordering page)
    ========================================================= */
 const sheet = $("#dish-sheet");
+const serviceSheet = $("#service-sheet");
 let sheetCtx = null;
-const cartFor = (mode) => (mode === "order" ? orderCart : picked);
-function openSheet(id, mode) {
+
+// Composite cart line model for in-restaurant ordering (orderCart):
+// Map<lineKey, { lineKey, itemId, qty, modifiers: [{id,label,price,kind}], customNote }>
+const orderCart = new Map();
+const pickedMeta = new Map();
+
+if (!window.HVModifiers) {
+  const ALL_MODIFIERS = [
+    { id: "no-hanh", label: "Không hành", price: 0, kind: "pref", excl: ["nhieu-hanh"] },
+    { id: "no-hanh-tay", label: "Không hành tây", price: 0, kind: "pref" },
+    { id: "nhieu-hanh", label: "Thêm nhiều hành", price: 0, kind: "pref", excl: ["no-hanh"] },
+    { id: "no-rau-thom", label: "Không rau thơm / ngò", price: 0, kind: "pref" },
+    { id: "no-tuong-ot", label: "Không tương ớt / không cay", price: 0, kind: "pref", excl: ["them-cay"] },
+    { id: "them-cay", label: "Thêm ớt cay", price: 0, kind: "pref", excl: ["no-tuong-ot"] },
+    { id: "no-gia", label: "Không giá trụng", price: 0, kind: "pref" },
+    { id: "it-banh", label: "Ít bánh phở / ít bún", price: 0, kind: "pref" },
+    { id: "nuoc-trong", label: "Nước trong (ít béo)", price: 0, kind: "pref", excl: ["nuoc-beo"] },
+    { id: "nuoc-beo", label: "Nước béo ngậy", price: 0, kind: "pref", excl: ["nuoc-trong"] },
+    { id: "no-do-chua", label: "Không đồ chua / dưa góp", price: 0, kind: "pref" },
+    { id: "doi-nuoc-mam", label: "Đổi mắm tôm sang nước mắm", price: 0, kind: "pref" },
+    { id: "nuoc-cham-rieng", label: "Nước chấm để riêng", price: 0, kind: "pref" },
+    { id: "no-mo-hanh", label: "Không mỡ hành", price: 0, kind: "pref", excl: ["them-mo-hanh"] },
+    { id: "them-mo-hanh", label: "Thêm nhiều mỡ hành", price: 0, kind: "pref", excl: ["no-mo-hanh"] },
+    { id: "it-com", label: "Ít cơm", price: 0, kind: "pref" },
+    { id: "trung-chin-ky", label: "Trứng chín kỹ", price: 0, kind: "pref" },
+    { id: "no-pate-bo", label: "Không pate / sốt bơ", price: 0, kind: "pref" },
+    { id: "no-dau-phong", label: "Không đậu phộng (lạc)", price: 0, kind: "pref" },
+    { id: "it-da", label: "Ít đá", price: 0, kind: "pref", excl: ["khong-da", "da-rieng"] },
+    { id: "da-rieng", label: "Đá để riêng", price: 0, kind: "pref", excl: ["it-da", "khong-da"] },
+    { id: "khong-da", label: "Không đá", price: 0, kind: "pref", excl: ["it-da", "da-rieng"] },
+    { id: "it-ngot", label: "Ít ngọt", price: 0, kind: "pref", excl: ["khong-duong"] },
+    { id: "khong-duong", label: "Không đường", price: 0, kind: "pref", excl: ["it-ngot"] },
+    { id: "top-rau-gia-free", label: "Thêm rau sống & giá trụng", price: 0, kind: "topping" },
+    { id: "top-chanh-ot-free", label: "Thêm chanh tươi & ớt cắt", price: 0, kind: "topping" },
+    { id: "top-quay-gion", label: "Quẩy giòn nóng (3 chiếc)", price: 10000, kind: "topping" },
+    { id: "top-trung-chan", label: "Trứng gà ta chần", price: 10000, kind: "topping" },
+    { id: "top-them-pho-bun", label: "Thêm bánh phở / bún tươi", price: 10000, kind: "topping" },
+    { id: "top-tiet-hot-ga", label: "Chén tiết hột gà", price: 12000, kind: "topping" },
+    { id: "top-them-thit-bo", label: "Thêm thịt bò (tái / nạm)", price: 25000, kind: "topping" },
+    { id: "top-rau-song-free", label: "Thêm rổ rau sống tươi", price: 0, kind: "topping" },
+    { id: "top-dau-mo-ran", label: "Thêm đậu mơ rán giòn", price: 12000, kind: "topping" },
+    { id: "top-nem-ran", label: "Nem cua bể rán (1 chiếc)", price: 18000, kind: "topping" },
+    { id: "top-them-cha-thit", label: "Thêm phần chả / thịt nướng", price: 25000, kind: "topping" },
+    { id: "top-canh-free", label: "Thêm chén canh nóng", price: 0, kind: "topping" },
+    { id: "top-trung-opla", label: "Trứng ốp la lòng đào", price: 10000, kind: "topping" },
+    { id: "top-com-them", label: "Thêm chén cơm nóng", price: 10000, kind: "topping" },
+    { id: "top-bi-thinh", label: "Bì thính trộn", price: 12000, kind: "topping" },
+    { id: "top-cha-trung", label: "Chả trứng hấp", price: 15000, kind: "topping" },
+    { id: "top-suon-nuong", label: "Sườn nướng mật ong thêm", price: 30000, kind: "topping" },
+    { id: "top-do-chua-free", label: "Thêm rau cuốn & đồ chua", price: 0, kind: "topping" },
+    { id: "top-banh-mi-gion", label: "Thêm ổ bánh mì giòn", price: 8000, kind: "topping" },
+    { id: "top-pate-gan", label: "Thêm pate gan nhà làm", price: 12000, kind: "topping" },
+    { id: "top-cha-lua", label: "Thêm chả lụa / giò lụa", price: 15000, kind: "topping" },
+    { id: "top-rau-cuon-free", label: "Thêm rau thơm & dưa leo", price: 0, kind: "topping" },
+    { id: "top-banh-trang", label: "Thêm bánh tráng cuốn & bún", price: 8000, kind: "topping" },
+    { id: "top-banh-da-vung", label: "Bánh đa vừng nướng giòn", price: 12000, kind: "topping" },
+    { id: "top-tac-chanh-free", label: "Thêm lát chanh / tắc tươi", price: 0, kind: "topping" },
+    { id: "top-tran-chau-dua", label: "Trân châu dừa giòn", price: 8000, kind: "topping" },
+    { id: "top-hanh-nhan", label: "Hạnh nhân lát rang bơ", price: 8000, kind: "topping" },
+    { id: "top-thach-khuc-bach", label: "Thêm thạch / khúc bạch", price: 10000, kind: "topping" },
+    { id: "top-kem-cot-dua", label: "Thêm kem cốt dừa béo", price: 10000, kind: "topping" },
+  ];
+  const BY_ID = new Map(ALL_MODIFIERS.map((m) => [m.id, m]));
+  const pick = (ids) => ids.map((id) => BY_ID.get(id)).filter(Boolean);
+  const normalizeModifiers = (rawList) => {
+    if (!Array.isArray(rawList) || !rawList.length) return [];
+    const seen = new Set(), out = [];
+    for (const entry of rawList) {
+      const rawId = typeof entry === "string" ? entry.trim() : String(entry?.id || "").trim();
+      if (!rawId || seen.has(rawId)) continue;
+      const c = BY_ID.get(rawId);
+      if (c) { seen.add(c.id); out.push({ id: c.id, label: c.label, price: c.price, kind: c.kind }); }
+    }
+    return out;
+  };
+  window.HVModifiers = {
+    ALL_MODIFIERS,
+    getModifierById: (id) => BY_ID.get(String(id || "").trim()) || null,
+    normalizeModifiers,
+    calcExtraPrice: (mods) => normalizeModifiers(mods).reduce((s, m) => s + (Number(m.price) || 0), 0),
+    formatVndShort: (n) => (Math.round(Number(n) || 0) <= 0 ? "Miễn phí" : "+" + Math.round(Number(n)).toLocaleString("vi-VN") + "đ"),
+    formatNoteWithModifiers: (mods, customNote) => {
+      const list = normalizeModifiers(mods);
+      const prefs = list.filter((m) => m.kind === "pref").map((m) => m.label);
+      const tops = list.filter((m) => m.kind === "topping").map((m) => (m.price > 0 ? `+ ${m.label} (+${Math.round(m.price / 1000)}k)` : `+ ${m.label}`));
+      const cn = String(customNote || "").trim();
+      return [prefs.join(", "), tops.join(", "), cn].filter(Boolean).join(" | ");
+    },
+    getDishProfile: (dish) => {
+      const id = String(dish?.id || "").toLowerCase();
+      const cat = String(dish?.cat || "").toLowerCase();
+      const tab = String(dish?.tab || "").toLowerCase();
+      if (tab.includes("uống") || tab.includes("tráng miệng") || cat.includes("cà phê") || cat.includes("chè")) {
+        const isDes = cat.includes("chè") || cat.includes("ngọt") || id.includes("che-") || id.includes("flan") || id.includes("sua-chua");
+        return {
+          prefTitle: isDes ? "Tùy chọn khẩu vị" : "Tùy chọn đá & độ ngọt",
+          toppingTitle: "Thêm Topping (Miễn phí / Tính phí)",
+          prefs: pick(isDes ? ["it-da", "khong-da", "it-ngot"] : ["it-da", "da-rieng", "khong-da", "it-ngot", "khong-duong"]),
+          toppings: pick(isDes ? ["top-tran-chau-dua", "top-hanh-nhan", "top-thach-khuc-bach", "top-kem-cot-dua"] : ["top-tac-chanh-free", "top-tran-chau-dua", "top-thach-khuc-bach", "top-kem-cot-dua"]),
+        };
+      }
+      if (id === "pho-cuon" || id === "pho-xao") {
+        return {
+          prefTitle: "Tùy chọn khẩu vị",
+          toppingTitle: "Thêm Topping & Ăn kèm",
+          prefs: pick(["no-hanh", "nhieu-hanh", "no-rau-thom", "no-tuong-ot", "them-cay", "nuoc-cham-rieng"]),
+          toppings: pick(["top-rau-song-free", "top-nem-ran", "top-them-thit-bo"]),
+        };
+      }
+      if (cat.includes("phở") || id.startsWith("pho-")) {
+        return {
+          prefTitle: "Tùy chọn khẩu vị",
+          toppingTitle: "Thêm Topping & Ăn kèm",
+          prefs: pick(["no-hanh", "no-hanh-tay", "nhieu-hanh", "no-rau-thom", "no-gia", "no-tuong-ot", "them-cay", "it-banh", "nuoc-trong", "nuoc-beo"]),
+          toppings: pick(["top-rau-gia-free", "top-chanh-ot-free", "top-quay-gion", "top-trung-chan", "top-them-pho-bun", "top-tiet-hot-ga", "top-them-thit-bo"]),
+        };
+      }
+      if (cat.includes("bún") || id.startsWith("bun-") || tab.includes("phở & bún")) {
+        const isSoup = id === "bun-bo-hue" || id === "bun-rieu";
+        return {
+          prefTitle: "Tùy chọn khẩu vị",
+          toppingTitle: "Thêm Topping & Ăn kèm",
+          prefs: pick(isSoup ? ["no-hanh", "nhieu-hanh", "no-rau-thom", "no-gia", "no-tuong-ot", "them-cay", "it-banh", "nuoc-trong"] : ["no-hanh", "nhieu-hanh", "no-rau-thom", "no-tuong-ot", "them-cay", "no-do-chua", ...(id === "bun-dau" ? ["doi-nuoc-mam"] : []), "nuoc-cham-rieng"]),
+          toppings: pick(isSoup ? ["top-rau-gia-free", "top-chanh-ot-free", "top-quay-gion", "top-trung-chan", "top-them-pho-bun", "top-them-thit-bo"] : ["top-rau-song-free", "top-them-pho-bun", "top-dau-mo-ran", "top-nem-ran", "top-them-cha-thit"]),
+        };
+      }
+      if (cat.includes("cơm") || id.startsWith("com-")) {
+        return {
+          prefTitle: "Tùy chọn khẩu vị",
+          toppingTitle: "Thêm Topping & Ăn kèm",
+          prefs: pick(["no-mo-hanh", "them-mo-hanh", "no-tuong-ot", "them-cay", "no-do-chua", "it-com", "trung-chin-ky", "nuoc-cham-rieng"]),
+          toppings: pick(["top-canh-free", "top-trung-opla", "top-com-them", "top-bi-thinh", "top-cha-trung", "top-suon-nuong"]),
+        };
+      }
+      if (cat.includes("bánh") || id.startsWith("banh-") || tab.includes("cơm & bánh")) {
+        return {
+          prefTitle: "Tùy chọn khẩu vị",
+          toppingTitle: "Thêm Topping & Ăn kèm",
+          prefs: pick(["no-hanh", "nhieu-hanh", "no-rau-thom", "no-tuong-ot", "them-cay", "no-do-chua", "no-pate-bo", "nuoc-cham-rieng"]),
+          toppings: pick(["top-do-chua-free", "top-banh-mi-gion", "top-trung-opla", "top-pate-gan", "top-cha-lua"]),
+        };
+      }
+      return {
+        prefTitle: "Tùy chọn khẩu vị",
+        toppingTitle: "Thêm Topping & Ăn kèm",
+        prefs: pick(["no-hanh", "nhieu-hanh", "no-rau-thom", "no-tuong-ot", "them-cay", "no-dau-phong", "nuoc-cham-rieng"]),
+        toppings: pick(["top-rau-cuon-free", "top-chanh-ot-free", "top-banh-trang", "top-banh-da-vung"]),
+      };
+    },
+  };
+}
+
+function getModsApi() {
+  return window.HVModifiers || {
+    getDishProfile: () => ({ prefTitle: "Tùy chọn khẩu vị", toppingTitle: "Topping", prefs: [], toppings: [] }),
+    normalizeModifiers: () => [],
+    calcExtraPrice: () => 0,
+    formatVndShort: (n) => (n > 0 ? `+${vnd(n)}` : "Miễn phí"),
+    formatNoteWithModifiers: (_m, c) => String(c || "").trim(),
+    getModifierById: () => null,
+  };
+}
+
+function makeLineKey(itemId, modIds, customNote) {
+  const sortedMods = [...(modIds || [])].map(String).filter(Boolean).sort();
+  const cleanNote = String(customNote || "").trim();
+  if (!sortedMods.length && !cleanNote) return String(itemId);
+  return `${itemId}::${sortedMods.join(",")}::${cleanNote}`;
+}
+
+function dishOrderQty(itemId) {
+  let sum = 0;
+  for (const entry of orderCart.values()) {
+    if (entry.itemId === itemId) sum += entry.qty;
+  }
+  return sum;
+}
+
+function dishOrderModsHint(itemId) {
+  const parts = [];
+  for (const entry of orderCart.values()) {
+    if (entry.itemId !== itemId) continue;
+    const summary = getModsApi().formatNoteWithModifiers(entry.modifiers, entry.customNote);
+    if (summary) parts.push(entry.qty > 1 ? `${entry.qty}× (${summary})` : summary);
+  }
+  return parts.join(" • ");
+}
+
+function orderCartCount() {
+  let sum = 0;
+  for (const entry of orderCart.values()) sum += entry.qty;
+  return sum;
+}
+
+function orderCartTotal() {
+  const M = getModsApi();
+  let sum = 0;
+  for (const entry of orderCart.values()) {
+    const it = getItem(entry.itemId);
+    if (!it) continue;
+    const unit = (Number(it.price) || 0) + M.calcExtraPrice(entry.modifiers);
+    sum += unit * entry.qty;
+  }
+  return sum;
+}
+
+function openSheet(id, mode, editLineKey = null) {
   const it = getItem(id);
   if (!it) return;
   const avail = isAvail(it);
-  const had = cartFor(mode).get(id) || 0;
+  const M = getModsApi();
+  const profile = M.getDishProfile(it);
+
+  let initQty = 1;
+  let had = 0;
+  let initModIds = new Set();
+  let initNote = "";
+  let targetKey = editLineKey;
+
+  if (mode === "order") {
+    if (targetKey && orderCart.has(targetKey)) {
+      const existing = orderCart.get(targetKey);
+      had = existing.qty;
+      initQty = existing.qty;
+      initModIds = new Set((existing.modifiers || []).map((m) => m.id));
+      initNote = existing.customNote || "";
+    } else {
+      // If there's exactly 1 line for this dish in orderCart and user tapped dish to edit
+      const matching = [...orderCart.values()].filter((e) => e.itemId === id);
+      if (!targetKey && matching.length === 1 && !matching[0].modifiers.length && !matching[0].customNote) {
+        targetKey = matching[0].lineKey;
+        had = matching[0].qty;
+        initQty = matching[0].qty;
+      }
+    }
+  } else {
+    had = picked.get(id) || 0;
+    initQty = had || 1;
+    const meta = pickedMeta.get(id);
+    if (meta) {
+      initModIds = new Set((meta.modifiers || []).map((m) => m.id));
+      initNote = meta.customNote || "";
+    }
+  }
+
   if (!avail && !had) {
     toast("Món này tạm hết — vui lòng chọn món khác");
     return;
   }
-  sheetCtx = { id, mode, qty: had || 1, had };
+
+  sheetCtx = {
+    id,
+    mode,
+    qty: initQty,
+    had,
+    editLineKey: targetKey,
+    selectedMods: initModIds,
+    customNote: initNote,
+    profile,
+  };
+
   const img = $("#ds-img");
-  img.src = imgSrc(it.key); img.alt = it.name;
+  img.src = imgSrc(it.key);
+  img.alt = it.name;
   $("#ds-media").classList.toggle("cut", Boolean(it.cut));
   $("#ds-cat").textContent = `${it.tab} · ${it.cat}`;
   $("#ds-name").textContent = it.name;
@@ -770,47 +1022,188 @@ function openSheet(id, mode) {
   $("#ds-price").textContent = vnd(it.price);
   $("#ds-desc").textContent = it.desc;
   $("#ds-remove").hidden = !had;
+  if ($("#ds-item-note")) $("#ds-item-note").value = initNote;
+
+  renderSheetOptions();
   updateSheet();
   follower.classList.remove("on");
   if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
 }
+
+function renderSheetOptions() {
+  if (!sheetCtx) return;
+  const { profile, selectedMods } = sheetCtx;
+  const M = getModsApi();
+
+  const prefsSec = $("#ds-prefs-sec");
+  const prefsWrap = $("#ds-prefs");
+  if (prefsSec && prefsWrap) {
+    const prefs = profile.prefs || [];
+    prefsSec.hidden = prefs.length === 0;
+    if ($("#ds-prefs-title")) $("#ds-prefs-title").textContent = profile.prefTitle || "Tùy chọn khẩu vị";
+    prefsWrap.innerHTML = prefs
+      .map((p) => {
+        const on = selectedMods.has(p.id);
+        return `<button type="button" class="ds-pref-chip${on ? " on" : ""}" data-mod-id="${esc(p.id)}" aria-pressed="${on}">${on ? "✓ " : ""}${esc(p.label)}</button>`;
+      })
+      .join("");
+  }
+
+  const topSec = $("#ds-toppings-sec");
+  const topWrap = $("#ds-toppings");
+  if (topSec && topWrap) {
+    const tops = profile.toppings || [];
+    topSec.hidden = tops.length === 0;
+    if ($("#ds-toppings-title")) $("#ds-toppings-title").textContent = profile.toppingTitle || "Thêm Topping & Ăn kèm";
+    topWrap.innerHTML = tops
+      .map((t) => {
+        const on = selectedMods.has(t.id);
+        const free = (Number(t.price) || 0) <= 0;
+        return `<button type="button" class="ds-top-btn${on ? " on" : ""}" data-mod-id="${esc(t.id)}" aria-pressed="${on}">
+          <span class="ds-top-left"><i class="ds-top-check" aria-hidden="true">${on ? "✓" : ""}</i><span>${esc(t.label)}</span></span>
+          <span class="ds-top-price${free ? " is-free" : ""}">${esc(M.formatVndShort(t.price))}</span>
+        </button>`;
+      })
+      .join("");
+  }
+}
+
+function toggleSheetModifier(modId) {
+  if (!sheetCtx || !modId) return;
+  const M = getModsApi();
+  const def = M.getModifierById(modId);
+  if (!def) return;
+  if (sheetCtx.selectedMods.has(modId)) {
+    sheetCtx.selectedMods.delete(modId);
+  } else {
+    if (Array.isArray(def.excl)) {
+      for (const ex of def.excl) sheetCtx.selectedMods.delete(ex);
+    }
+    sheetCtx.selectedMods.add(modId);
+  }
+  renderSheetOptions();
+  updateSheet();
+}
+
+$("#ds-prefs")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-mod-id]");
+  if (btn) toggleSheetModifier(btn.getAttribute("data-mod-id"));
+});
+$("#ds-toppings")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-mod-id]");
+  if (btn) toggleSheetModifier(btn.getAttribute("data-mod-id"));
+});
+$("#ds-item-note")?.addEventListener("input", (e) => {
+  if (sheetCtx) sheetCtx.customNote = e.target.value;
+});
+
 function updateSheet() {
   if (!sheetCtx) return;
-  const { id, qty, had, mode } = sheetCtx;
+  const { id, qty, had, mode, selectedMods } = sheetCtx;
   const it = getItem(id);
   const avail = isAvail(it);
+  const M = getModsApi();
+  const extra = M.calcExtraPrice([...selectedMods]);
+  const unitPrice = (it?.price || 0) + extra;
+
   $("#ds-qty").textContent = qty;
-  $("#ds-total").textContent = vnd((it?.price || 0) * qty);
+  $("#ds-total").textContent = vnd(unitPrice * qty);
   $("#ds-minus").disabled = qty <= 1;
   $("#ds-plus").disabled = !avail || qty >= 30;
   $("#ds-confirm").disabled = !avail;
-  $("#ds-confirm").firstChild.textContent = !avail ? "Tạm hết · " : had ? "Cập nhật · " : mode === "order" ? "Thêm vào giỏ · " : "Xác nhận · ";
+  $("#ds-confirm").firstChild.textContent = !avail
+    ? "Tạm hết · "
+    : had
+    ? "Cập nhật · "
+    : mode === "order"
+    ? "Thêm vào giỏ · "
+    : "Xác nhận · ";
 }
-function afterCartChange(mode) { mode === "order" ? renderOrder() : renderPicked(); }
-$("#ds-minus").onclick = () => { if (!sheetCtx) return; sheetCtx.qty = Math.max(1, sheetCtx.qty - 1); updateSheet(); };
-$("#ds-plus").onclick = () => { if (!sheetCtx || !isAvail(getItem(sheetCtx.id))) return; sheetCtx.qty = Math.min(30, sheetCtx.qty + 1); updateSheet(); };
+
+function afterCartChange(mode) {
+  mode === "order" ? renderOrder() : renderPicked();
+}
+
+$("#ds-minus").onclick = () => {
+  if (!sheetCtx) return;
+  sheetCtx.qty = Math.max(1, sheetCtx.qty - 1);
+  updateSheet();
+};
+$("#ds-plus").onclick = () => {
+  if (!sheetCtx || !isAvail(getItem(sheetCtx.id))) return;
+  sheetCtx.qty = Math.min(30, sheetCtx.qty + 1);
+  updateSheet();
+};
 $("#ds-confirm").onclick = () => {
   if (!sheetCtx) return;
-  const { id, qty, mode, had } = sheetCtx;
+  const { id, qty, mode, had, editLineKey, selectedMods } = sheetCtx;
+  const customNote = ($("#ds-item-note") ? $("#ds-item-note").value : sheetCtx.customNote || "").trim();
   const it = getItem(id);
-  if (!isAvail(it)) { toast("Món này vừa hết hàng"); return; }
-  setQty(cartFor(mode), id, qty);
+  if (!isAvail(it)) {
+    toast("Món này vừa hết hàng");
+    return;
+  }
+  const M = getModsApi();
+  const modifiers = M.normalizeModifiers([...selectedMods]);
+
+  if (mode === "order") {
+    const newKey = makeLineKey(id, modifiers.map((m) => m.id), customNote);
+    if (editLineKey && editLineKey !== newKey) {
+      orderCart.delete(editLineKey);
+    }
+    const prevSameKey = orderCart.get(newKey);
+    const nextQty = prevSameKey && editLineKey !== newKey ? Math.min(30, prevSameKey.qty + qty) : qty;
+    orderCart.set(newKey, {
+      lineKey: newKey,
+      itemId: id,
+      qty: nextQty,
+      modifiers,
+      customNote,
+    });
+  } else {
+    setQty(picked, id, qty);
+    if (modifiers.length || customNote) {
+      pickedMeta.set(id, { modifiers, customNote });
+    } else {
+      pickedMeta.delete(id);
+    }
+  }
+
   sheet.close();
-  toast(had ? `Đã cập nhật ${it.name}: ${qty} suất` : `Đã thêm ${qty} suất ${it.name}`);
+  const modSummary = M.formatNoteWithModifiers(modifiers, customNote);
+  toast(
+    had
+      ? `Đã cập nhật ${it.name}: ${qty} suất${modSummary ? ` (${modSummary})` : ""}`
+      : `Đã thêm ${qty} suất ${it.name}${modSummary ? ` (${modSummary})` : ""}`
+  );
   afterCartChange(mode);
 };
+
 $("#ds-remove").onclick = () => {
   if (!sheetCtx) return;
-  const { id, mode } = sheetCtx;
+  const { id, mode, editLineKey } = sheetCtx;
   const it = getItem(id);
-  setQty(cartFor(mode), id, 0);
+  if (mode === "order") {
+    if (editLineKey) orderCart.delete(editLineKey);
+    else {
+      for (const k of [...orderCart.keys()]) {
+        if (orderCart.get(k)?.itemId === id) orderCart.delete(k);
+      }
+    }
+  } else {
+    setQty(picked, id, 0);
+    pickedMeta.delete(id);
+  }
   sheet.close();
   toast(`Đã bỏ ${it ? it.name : id}`);
   afterCartChange(mode);
 };
 $("#ds-close").onclick = () => sheet.close();
+$("#sv-close")?.addEventListener("click", () => serviceSheet?.close());
+
 if (!("closedBy" in HTMLDialogElement.prototype)) {
-  [sheet, $("#confirm")].forEach((dlg) => {
+  [sheet, $("#confirm"), serviceSheet].forEach((dlg) => {
     if (!dlg) return;
     dlg.addEventListener("click", (e) => {
       if (e.target !== dlg) return;
@@ -824,9 +1217,9 @@ if (!("closedBy" in HTMLDialogElement.prototype)) {
 /* =========================================================
    In-restaurant ordering ("Gọi món tại bàn") — #goi-mon & /order?ban=
    ========================================================= */
-const orderCart = new Map();
 const offlineRounds = [];
 let activeOrder = null;
+let activeCartTab = "cart"; // "cart" | "history"
 let liveTables = Array.from({ length: 24 }, (_, i) => ({
   id: i + 1,
   code: pad2(i + 1),
@@ -847,7 +1240,13 @@ const ITEM_STAGE_LABEL = {
 
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
-  set(k, v) { try { if (v === null || v === undefined || v === "") localStorage.removeItem(k); else localStorage.setItem(k, v); } catch {} },
+  set(k) {},
+};
+store.set = function (k, v) {
+  try {
+    if (v === null || v === undefined || v === "") localStorage.removeItem(k);
+    else localStorage.setItem(k, v);
+  } catch {}
 };
 let table = store.get("hv-table");
 let ovCat = "Tất cả", ovQuery = "";
@@ -898,56 +1297,114 @@ function renderGrid() {
   );
   grid.innerHTML = list.map((it) => {
     const avail = isAvail(it);
-    const inCart = orderCart.has(it.id);
+    const totalQ = dishOrderQty(it.id);
+    const modsHint = dishOrderModsHint(it.id);
     return `
-    <article class="ov-card${avail ? "" : " sold-out"}${inCart ? " in" : ""}" data-id="${esc(it.id)}">
-      <button class="ov-photo${it.cut ? " cut" : ""}" aria-label="Xem ${esc(it.name)}">
+    <article class="ov-card${avail ? "" : " sold-out"}${totalQ > 0 ? " in" : ""}" data-id="${esc(it.id)}">
+      <button class="ov-photo${it.cut ? " cut" : ""}" aria-label="Xem &amp; tùy chọn ${esc(it.name)}">
         ${avail ? "" : '<span class="ov-sold-badge">Hết món</span>'}
         <img src="${imgSrc(it.key)}" alt="${esc(it.name)}" loading="lazy">
       </button>
       <div class="ov-info">
         <h4>${esc(it.name)}</h4>
         <p>${esc(it.portion)}</p>
-        <div class="ov-row"><strong>${vnd(it.price)}</strong><div class="ov-step">${stepHTML(orderCart.get(it.id) || 0, it, true)}</div></div>
+        ${avail ? `<button type="button" class="ov-cust-btn" data-customize="${esc(it.id)}">Tùy chọn · Topping</button>` : ""}
+        ${modsHint ? `<div class="ov-card-mods">${esc(modsHint)}</div>` : ""}
+        <div class="ov-row"><strong>${vnd(it.price)}</strong><div class="ov-step">${stepHTML(totalQ, it, true)}</div></div>
       </div>
     </article>`;
   }).join("");
   $("#ov-none").hidden = list.length > 0;
 }
 
-function bump(id, d) {
-  const it = getItem(id);
-  if (d > 0 && !isAvail(it)) {
+function bumpCardDish(itemId, delta) {
+  const it = getItem(itemId);
+  if (delta > 0 && !isAvail(it)) {
     toast("Món này tạm hết hàng");
     return;
   }
-  const next = Math.min(30, Math.max(0, (orderCart.get(id) || 0) + d));
-  setQty(orderCart, id, next);
+  const plainKey = String(itemId);
+  if (delta > 0) {
+    const cur = orderCart.get(plainKey);
+    const nextQ = Math.min(30, (cur ? cur.qty : 0) + delta);
+    orderCart.set(plainKey, {
+      lineKey: plainKey,
+      itemId,
+      qty: nextQ,
+      modifiers: cur ? cur.modifiers : [],
+      customNote: cur ? cur.customNote : "",
+    });
+  } else {
+    if (orderCart.has(plainKey)) {
+      const cur = orderCart.get(plainKey);
+      if (cur.qty + delta > 0) {
+        cur.qty += delta;
+      } else {
+        orderCart.delete(plainKey);
+      }
+    } else {
+      const matching = [...orderCart.values()].filter((e) => e.itemId === itemId);
+      if (matching.length > 0) {
+        const lastLine = matching[matching.length - 1];
+        if (lastLine.qty + delta > 0) lastLine.qty += delta;
+        else orderCart.delete(lastLine.lineKey);
+      }
+    }
+  }
+  renderOrder();
+}
+
+function bumpCartLine(lineKey, delta) {
+  const entry = orderCart.get(lineKey);
+  if (!entry) return;
+  const it = getItem(entry.itemId);
+  if (delta > 0 && !isAvail(it)) {
+    toast("Món này tạm hết hàng");
+    return;
+  }
+  const next = Math.min(30, entry.qty + delta);
+  if (next > 0) entry.qty = next;
+  else orderCart.delete(lineKey);
   renderOrder();
 }
 
 grid.addEventListener("click", (e) => {
-  const card = e.target.closest(".ov-card"); if (!card) return;
+  const card = e.target.closest(".ov-card");
+  if (!card) return;
   const act = e.target.closest("[data-act]");
   if (act) {
     if (act.disabled) return;
-    bump(card.dataset.id, act.dataset.act === "+" ? 1 : -1);
-  } else if (e.target.closest(".ov-photo, h4")) {
+    bumpCardDish(card.dataset.id, act.dataset.act === "+" ? 1 : -1);
+  } else if (e.target.closest(".ov-photo, h4, [data-customize]")) {
     openSheet(card.dataset.id, "order");
   }
 });
+
 $("#ov-lines").addEventListener("click", (e) => {
-  const li = e.target.closest("li"); const act = e.target.closest("[data-act]");
-  if (li && act) {
+  const li = e.target.closest("li");
+  if (!li) return;
+  const lKey = li.dataset.lineKey;
+  const itemId = li.dataset.id;
+  const act = e.target.closest("[data-act]");
+  if (act) {
     if (act.disabled) return;
-    bump(li.dataset.id, act.dataset.act === "+" ? 1 : -1);
-  } else if (li && e.target.closest("img, b")) {
-    openSheet(li.dataset.id, "order");
+    bumpCartLine(lKey, act.dataset.act === "+" ? 1 : -1);
+  } else if (e.target.closest("img, b, .ln-mods, .ln-edit")) {
+    openSheet(itemId, "order", lKey);
   }
 });
 
 const currentRoundsCount = () =>
   isBackendMode ? (activeOrder?.rounds?.length || 0) : offlineRounds.length;
+
+const currentSentItemsCount = () => {
+  if (isBackendMode) {
+    return (activeOrder?.items || [])
+      .filter((i) => i.status !== "cancelled")
+      .reduce((s, i) => s + (Number(i.qty) || 0), 0);
+  }
+  return offlineRounds.reduce((s, r) => s + r.items.reduce((a, it) => a + it.qty, 0), 0);
+};
 
 const billTotal = () => {
   if (isBackendMode) {
@@ -958,33 +1415,110 @@ const billTotal = () => {
       .filter((i) => i.status !== "cancelled")
       .reduce((s, i) => s + Number(i.unit_price || 0) * Number(i.qty || 0), 0);
   }
-  return offlineRounds.reduce((s, r) => s + r.items.reduce((a, [id, q]) => a + (getItem(id)?.price || 0) * q, 0), 0);
+  return offlineRounds.reduce((s, r) => s + r.items.reduce((a, it) => a + it.unitPrice * it.qty, 0), 0);
 };
 
+function setCartDrawerTab(tabName) {
+  activeCartTab = tabName === "history" ? "history" : "cart";
+  const isHist = activeCartTab === "history";
+  $("#ov-tab-cart")?.classList.toggle("on", !isHist);
+  $("#ov-tab-hist")?.classList.toggle("on", isHist);
+  if ($("#ov-pane-cart")) $("#ov-pane-cart").hidden = isHist;
+  if ($("#ov-rounds")) {
+    if (isHist) {
+      $("#ov-rounds").hidden = false;
+      requestAnimationFrame(() => {
+        $("#ov-rounds")?.scrollIntoView({ block: "nearest", behavior: "instant" });
+      });
+    } else {
+      // In cart tab, also show rounds summary underneath on desktop or if rounds exist
+      $("#ov-rounds").hidden = currentRoundsCount() === 0;
+    }
+  }
+}
+
+$("#ov-tab-cart")?.addEventListener("click", () => setCartDrawerTab("cart"));
+$("#ov-tab-hist")?.addEventListener("click", () => setCartDrawerTab("history"));
+
+function openCartDrawer(tabName = "cart") {
+  setCartDrawerTab(tabName);
+  $("#ov-cart").classList.add("open");
+}
+
 function renderOrder() {
+  const M = getModsApi();
   $$(".ov-card", grid).forEach((c) => {
     const id = c.dataset.id;
     const it = getItem(id);
     const avail = isAvail(it);
+    const q = dishOrderQty(id);
+    const hint = dishOrderModsHint(id);
     c.classList.toggle("sold-out", !avail);
-    c.classList.toggle("in", orderCart.has(id));
-    c.querySelector(".ov-step").innerHTML = stepHTML(orderCart.get(id) || 0, it, true);
+    c.classList.toggle("in", q > 0);
+    c.querySelector(".ov-step").innerHTML = stepHTML(q, it, true);
+    let hintEl = c.querySelector(".ov-card-mods");
+    if (hint) {
+      if (!hintEl) {
+        hintEl = document.createElement("div");
+        hintEl.className = "ov-card-mods";
+        c.querySelector(".ov-info").insertBefore(hintEl, c.querySelector(".ov-row"));
+      }
+      hintEl.textContent = hint;
+    } else if (hintEl) {
+      hintEl.remove();
+    }
   });
-  const n = basketCount(orderCart), total = basketTotal(orderCart);
+
+  const n = orderCartCount();
+  const total = orderCartTotal();
   const rCount = currentRoundsCount();
-  $("#ov-lines").innerHTML = [...orderCart].map(([id, q]) => {
-    const it = getItem(id);
+  const sentDishes = currentSentItemsCount();
+  const sentBill = billTotal();
+
+  $("#ov-lines").innerHTML = [...orderCart.values()].map((entry) => {
+    const it = getItem(entry.itemId);
     if (!it) return "";
     const avail = isAvail(it);
-    return `<li data-id="${esc(id)}" class="${avail ? "" : "sold-out-line"}"><img src="${imgSrc(it.key)}" alt="" class="${it.cut ? "cut" : ""}"><div class="ln"><b>${esc(it.name)}${avail ? "" : '<em class="so-inline">Hết món</em>'}</b><span>${vnd(it.price * q)}</span></div><div class="ov-step">${stepHTML(q, it, false)}</div></li>`;
+    const unit = (Number(it.price) || 0) + M.calcExtraPrice(entry.modifiers);
+    const modSummary = M.formatNoteWithModifiers(entry.modifiers, entry.customNote);
+    return `<li data-id="${esc(entry.itemId)}" data-line-key="${esc(entry.lineKey)}" class="${avail ? "" : "sold-out-line"}">
+      <img src="${imgSrc(it.key)}" alt="" class="${it.cut ? "cut" : ""}">
+      <div class="ln">
+        <b>${esc(it.name)}${avail ? "" : '<em class="so-inline">Hết món</em>'}</b>
+        ${modSummary ? `<div class="ln-mods">${esc(modSummary)}</div>` : ""}
+        <span>${vnd(unit * entry.qty)}${entry.qty > 1 ? ` (${vnd(unit)}/suất)` : ""}</span>
+        <button type="button" class="ln-edit">Tùy chọn / Topping</button>
+      </div>
+      <div class="ov-step">${stepHTML(entry.qty, it, false)}</div>
+    </li>`;
   }).join("");
+
   $("#ov-empty").hidden = n > 0;
   $("#ov-total").textContent = vnd(total);
   $("#ov-send").disabled = n === 0 || sendingOrder;
   $("#ov-send").textContent = sendingOrder ? "Đang gửi bếp…" : n ? `Gửi bếp · ${n} món` : "Gửi bếp";
-  $("#ov-bar-count").textContent = n ? `${n} món` : rCount ? `${rCount} lượt` : "Chưa chọn";
-  $("#ov-bar-total").textContent = vnd(n ? total : billTotal());
-  $("#ov-bar").classList.toggle("show", n > 0 || rCount > 0);
+
+  // Update top quick-action badges & drawer tab counters
+  if ($("#ov-cart-badge")) $("#ov-cart-badge").textContent = String(n);
+  if ($("#ov-hist-badge")) $("#ov-hist-badge").textContent = rCount ? `${rCount} lượt` : "0";
+  if ($("#ov-tab-cart-cnt")) $("#ov-tab-cart-cnt").textContent = String(n);
+  if ($("#ov-tab-hist-cnt")) $("#ov-tab-hist-cnt").textContent = String(sentDishes || rCount);
+
+  // Always-visible mobile bottom summary bar (concise text so 320px never truncates)
+  if (n > 0) {
+    $("#ov-bar-count").textContent = `${n} món`;
+    $("#ov-bar-total").textContent = vnd(total);
+    $("#ov-bar-open").textContent = "Xem giỏ";
+  } else if (rCount > 0) {
+    $("#ov-bar-count").textContent = `Đã gọi ${rCount} lượt`;
+    $("#ov-bar-total").textContent = vnd(sentBill);
+    $("#ov-bar-open").textContent = "Tổng đơn";
+  } else {
+    $("#ov-bar-count").textContent = "0 món";
+    $("#ov-bar-total").textContent = "0đ";
+    $("#ov-bar-open").textContent = "Giỏ món";
+  }
+  $("#ov-bar").classList.add("show");
 }
 
 function fmtIsoClock(iso) {
@@ -995,21 +1529,27 @@ function fmtIsoClock(iso) {
 }
 
 function renderRounds() {
+  const M = getModsApi();
   if (!isBackendMode) {
-    $("#ov-rounds").hidden = offlineRounds.length === 0;
+    const hasOffline = offlineRounds.length > 0;
+    $("#ov-rounds").hidden = activeCartTab !== "history" && !hasOffline;
+    if ($("#ov-rounds-empty")) $("#ov-rounds-empty").hidden = hasOffline;
     $("#ov-round-list").innerHTML = offlineRounds.slice().reverse().map((r) => `
       <div class="round-card">
         <div class="rc-head"><b>Lượt ${r.no}</b><span>${esc(r.time)}</span><em class="st st-${r.status}">${STATUS[r.status]}</em></div>
         <div class="rc-steps">${STATUS.map((_, i) => `<i class="${i <= r.status ? "on" : ""}"></i>`).join("")}</div>
-        <p>${r.items.map(([id, q]) => `${q}× ${esc(getItem(id)?.name || id)}`).join(" · ")}</p>
-        ${r.note ? `<p class="rc-note">Ghi chú: ${esc(r.note)}</p>` : ""}
+        <ul class="rc-items">${r.items.map((it) => `<li class="rc-item"><div class="rc-item-row"><span>${it.qty}× ${esc(it.name)}</span><small>${vnd(it.unitPrice * it.qty)}</small></div>${it.modSummary ? `<div class="rc-item-mods">${esc(it.modSummary)}</div>` : ""}</li>`).join("")}</ul>
+        ${r.note ? `<p class="rc-note">Ghi chú chung: ${esc(r.note)}</p>` : ""}
       </div>`).join("");
     $("#ov-bill").textContent = vnd(billTotal());
     return;
   }
 
   const rList = activeOrder?.rounds || [];
-  $("#ov-rounds").hidden = rList.length === 0;
+  const hasRounds = rList.length > 0;
+  $("#ov-rounds").hidden = activeCartTab !== "history" && !hasRounds;
+  if ($("#ov-rounds-empty")) $("#ov-rounds-empty").hidden = hasRounds;
+
   $("#ov-round-list").innerHTML = rList.slice().reverse().map((r) => {
     const stage = typeof r.status_stage === "number" ? r.status_stage : 0;
     const allCancelled = stage < 0;
@@ -1017,9 +1557,15 @@ function renderRounds() {
     const stageCls = allCancelled ? "st-cancel" : `st-${clamp(stage, 0, 3)}`;
     const linesHtml = (r.items || []).map((it) => {
       const itemLabel = ITEM_STAGE_LABEL[it.status] || it.status;
+      const mods = Array.isArray(it.modifiers) && it.modifiers.length
+        ? M.formatNoteWithModifiers(it.modifiers, it.custom_note)
+        : (it.note && it.note !== r.round_note ? it.note : "");
       return `<li class="rc-item${it.status === "cancelled" ? " is-cancelled" : ""}">
-        <span>${Number(it.qty)}× ${esc(it.dish_name)}${it.note && it.note !== r.round_note ? ` <i>(${esc(it.note)})</i>` : ""}</span>
-        <small>${esc(itemLabel)}</small>
+        <div class="rc-item-row">
+          <span>${Number(it.qty)}× ${esc(it.dish_name)}</span>
+          <small>${esc(itemLabel)}</small>
+        </div>
+        ${mods ? `<div class="rc-item-mods">↳ ${esc(mods)}</div>` : ""}
       </li>`;
     }).join("");
     const noteStr = r.round_note || "";
@@ -1028,7 +1574,7 @@ function renderRounds() {
         <div class="rc-head"><b>Lượt ${r.round_no}</b><span>${esc(fmtIsoClock(r.ordered_at))}</span><em class="st ${stageCls}">${esc(stageText)}</em></div>
         <div class="rc-steps">${STATUS.map((_, i) => `<i class="${!allCancelled && i <= stage ? "on" : ""}"></i>`).join("")}</div>
         <ul class="rc-items">${linesHtml}</ul>
-        ${noteStr ? `<p class="rc-note">Ghi chú: ${esc(noteStr)}</p>` : ""}
+        ${noteStr ? `<p class="rc-note">Ghi chú lượt: ${esc(noteStr)}</p>` : ""}
       </div>`;
   }).join("");
   $("#ov-bill").textContent = vnd(billTotal());
@@ -1040,13 +1586,26 @@ $("#ov-send").onclick = async () => {
   if (!orderCart.size || sendingOrder) return;
 
   const noteVal = $("#ov-note").value.trim();
+  const M = getModsApi();
 
   if (!isBackendMode) {
     const now = new Date();
-    const r = { no: offlineRounds.length + 1, items: [...orderCart], note: noteVal, time: `${pad2(now.getHours())}:${pad2(now.getMinutes())}`, status: 0 };
+    const itemsSnap = [...orderCart.values()].map((e) => {
+      const it = getItem(e.itemId);
+      return {
+        itemId: e.itemId,
+        name: it?.name || e.itemId,
+        qty: e.qty,
+        unitPrice: (it?.price || 0) + M.calcExtraPrice(e.modifiers),
+        modSummary: M.formatNoteWithModifiers(e.modifiers, e.customNote),
+      };
+    });
+    const r = { no: offlineRounds.length + 1, items: itemsSnap, note: noteVal, time: `${pad2(now.getHours())}:${pad2(now.getMinutes())}`, status: 0 };
     offlineRounds.push(r);
-    orderCart.clear(); $("#ov-note").value = "";
-    renderOrder(); renderRounds();
+    orderCart.clear();
+    $("#ov-note").value = "";
+    renderOrder();
+    renderRounds();
     toast(`Đã gửi bếp lượt ${r.no} cho bàn ${table}`);
     return;
   }
@@ -1054,20 +1613,32 @@ $("#ov-send").onclick = async () => {
   sendingOrder = true;
   renderOrder();
   try {
+    const payloadItems = [...orderCart.values()].map((entry) => {
+      const modIds = (entry.modifiers || []).map((m) => m.id);
+      const itemNote = M.formatNoteWithModifiers(entry.modifiers, entry.customNote);
+      return {
+        item_id: entry.itemId,
+        qty: entry.qty,
+        modifiers: modIds,
+        custom_note: entry.customNote || "",
+        note: itemNote || noteVal,
+      };
+    });
     const resp = await apiJson("/api/orders", {
       method: "POST",
       body: {
         table_code: table,
         source: "qr",
         round_note: noteVal,
-        items: [...orderCart].map(([item_id, qty]) => ({ item_id, qty, note: noteVal })),
+        items: payloadItems,
       },
     });
     activeOrder = resp.order || activeOrder;
-    const roundNo = resp.roundNo || activeOrder?.current_round || 1;
+    const roundNo = resp.roundNo || resp.round_no || activeOrder?.current_round || 1;
     orderCart.clear();
     $("#ov-note").value = "";
     sendingOrder = false;
+    setCartDrawerTab("history");
     renderOrder();
     renderRounds();
     toast(`Đã gửi bếp lượt ${roundNo} cho bàn ${table}`);
@@ -1085,11 +1656,15 @@ $("#ov-send").onclick = async () => {
 };
 
 let alertCooldown = 0;
-async function sendTableAlert(type) {
+async function sendTableAlert(type, customMessage = "") {
   if (!table) { showPicker(); return; }
+  const cleanMsg = String(customMessage || "").trim();
   if (!isBackendMode) {
-    if (type === "call_waiter") toast(`Đã báo nhân viên tới bàn ${table}`);
-    else toast(offlineRounds.length ? `Yêu cầu thanh toán ${vnd(billTotal())} — nhân viên sẽ mang hoá đơn tới` : "Bàn chưa gọi món nào");
+    if (type === "call_waiter") {
+      toast(cleanMsg ? `Đã gửi yêu cầu bàn ${table}: ${cleanMsg}` : `Đã báo nhân viên tới bàn ${table}`);
+    } else {
+      toast(offlineRounds.length ? `Yêu cầu thanh toán ${vnd(billTotal())} — nhân viên sẽ mang hoá đơn tới` : "Bàn chưa gọi món nào");
+    }
     return;
   }
   const now = Date.now();
@@ -1098,10 +1673,10 @@ async function sendTableAlert(type) {
   try {
     await apiJson("/api/alerts", {
       method: "POST",
-      body: { table_code: table, type },
+      body: { table_code: table, type, message: cleanMsg },
     });
     if (type === "call_waiter") {
-      toast(`Đã báo nhân viên tới bàn ${table}`);
+      toast(cleanMsg ? `Đã báo phục vụ (Bàn ${table}): ${cleanMsg}` : `Đã báo nhân viên tới bàn ${table}`);
     } else {
       toast(`Yêu cầu thanh toán ${vnd(billTotal())} — nhân viên sẽ mang hoá đơn tới`);
     }
@@ -1110,11 +1685,42 @@ async function sendTableAlert(type) {
   }
 }
 
+function openServiceDialog() {
+  if (!table) { showPicker(); return; }
+  if (!serviceSheet) {
+    sendTableAlert("call_waiter");
+    return;
+  }
+  if ($("#sv-table-label")) $("#sv-table-label").textContent = `· Bàn ${table}`;
+  if ($("#sv-custom-input")) $("#sv-custom-input").value = "";
+  if (!serviceSheet.open) serviceSheet.showModal();
+}
+
+$("#sv-presets")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-sv-type]");
+  if (!btn) return;
+  const tp = btn.getAttribute("data-sv-type") || "call_waiter";
+  const msg = btn.getAttribute("data-sv-msg") || "";
+  serviceSheet?.close();
+  sendTableAlert(tp, msg);
+});
+
+$("#sv-custom-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const msg = ($("#sv-custom-input")?.value || "").trim() || "Khách gọi nhân viên hỗ trợ tại bàn";
+  serviceSheet?.close();
+  sendTableAlert("call_waiter", msg);
+});
+
 $("#ov-call").onclick = () => sendTableAlert("call_waiter");
 $("#ov-pay").onclick = () => sendTableAlert("request_bill");
+$("#ov-quick-call")?.addEventListener("click", openServiceDialog);
+$("#ov-quick-history")?.addEventListener("click", () => openCartDrawer("history"));
+$("#ov-quick-cart")?.addEventListener("click", () => openCartDrawer("cart"));
+$("#ov-bar-hist")?.addEventListener("click", () => openCartDrawer("history"));
 
 // mobile cart sheet
-$("#ov-bar-open").onclick = () => $("#ov-cart").classList.add("open");
+$("#ov-bar-open").onclick = () => openCartDrawer(orderCartCount() === 0 && currentRoundsCount() > 0 ? "history" : "cart");
 $("#ov-cart-close").onclick = () => $("#ov-cart").classList.remove("open");
 
 // table picker (#table-1..#table-24 for numeric codes, #table-VIP-1 for custom codes)

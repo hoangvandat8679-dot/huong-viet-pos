@@ -180,7 +180,7 @@
       }
 
       const curOrigin = String(window.location.origin || '').replace(/\/+$/, '');
-      if (curOrigin && !seen.has(curOrigin)) {
+      if (curOrigin && /^https?:\/\//i.test(curOrigin) && !seen.has(curOrigin)) {
         seen.add(curOrigin);
         candidates.push({ url: curOrigin, label: `Trình duyệt hiện tại: ${curOrigin}` });
       }

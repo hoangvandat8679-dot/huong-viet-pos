@@ -200,7 +200,9 @@
 
     const itemsHtml = items
       .map((item) => {
-        const note = getItemNote(item, order);
+        const custHtml = HV.renderItemCustomizationHtml
+          ? HV.renderItemCustomizationHtml(item, order)
+          : '';
         const isCut = Boolean(Number(item.is_cutout));
         const stBadge =
           item.status === 'cooking'
@@ -226,7 +228,7 @@
                 <span class="kds-portion">${esc(item.portion || '1 phần')} · SL: ${Number(item.qty) || 1}</span>
               </div>
             </div>
-            ${note ? `<div class="hv-note-callout">Ghi chú: ${esc(note)}</div>` : ''}
+            ${custHtml}
             <div class="kds-item-actions">
               ${cookBtn}
               <button type="button" class="hv-btn hv-btn-green" data-item-act="ready" data-item-id="${item.id}">Ra món</button>
@@ -272,7 +274,9 @@
 
     const rowsHtml = agg.entries
       .map(({ item, order, roundNo }) => {
-        const note = getItemNote(item, order);
+        const custHtml = HV.renderItemCustomizationHtml
+          ? HV.renderItemCustomizationHtml(item, order)
+          : '';
         const stBadge =
           item.status === 'cooking'
             ? '<span class="hv-badge hv-badge-cooking">Đang nấu</span>'
@@ -287,7 +291,7 @@
               </div>
               ${stBadge}
             </div>
-            ${note ? `<div class="hv-note-callout">Ghi chú: ${esc(note)}</div>` : ''}
+            ${custHtml}
             <div class="kds-item-actions">
               ${
                 item.status === 'pending'

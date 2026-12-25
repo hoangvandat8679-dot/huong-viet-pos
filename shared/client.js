@@ -848,6 +848,58 @@
     reserved: 'Đã đặt trước',
   });
 
+  function extractModifiers(item) {
+    if (!item) return [];
+    if (Array.isArray(item.modifiers)) return item.modifiers;
+    if (typeof item.modifiers_json === 'string' && item.modifiers_json.trim().startsWith('[')) {
+      try {
+        const parsed = JSON.parse(item.modifiers_json);
+        if (Array.isArray(parsed)) return parsed;
+      } catch (_) {}
+    }
+    return [];
+  }
+
+  function renderItemCustomizationHtml(item, order) {
+    if (!item) return '';
+    const mods = extractModifiers(item);
+    const roundOrOrderNote = String(item.round_note || (order && order.note) || '').trim();
+
+    if (mods.length > 0) {
+      const pills = mods
+        .map((m) => {
+          const label = String(m.label || '').trim();
+          if (!label) return '';
+          const price = Number(m.price) || 0;
+          if (m.kind === 'topping') {
+            const pTag = price > 0 ? ` (+${Math.round(price / 1000)}k)` : ' (Miễn phí)';
+            return `<span class="hv-mod-pill is-top">➕ ${escapeHtml(label + pTag)}</span>`;
+          }
+          const isExcl = /^(không|ít|đổi)\b/i.test(label);
+          const icon = isExcl ? '🚫 ' : '✨ ';
+          return `<span class="hv-mod-pill ${isExcl ? 'is-excl' : 'is-pref'}">${icon}${escapeHtml(label)}</span>`;
+        })
+        .filter(Boolean)
+        .join('');
+
+      const customNote = String(item.custom_note || '').trim();
+      const extraNotes = [customNote, roundOrOrderNote && roundOrOrderNote !== customNote ? roundOrOrderNote : '']
+        .filter(Boolean)
+        .join(' · ');
+
+      return (
+        (pills ? `<div class="hv-mods-wrap">${pills}</div>` : '') +
+        (extraNotes ? `<div class="hv-note-callout">📝 Ghi chú: ${escapeHtml(extraNotes)}</div>` : '')
+      );
+    }
+
+    const n1 = String(item.note || '').trim();
+    const combined = n1 && roundOrOrderNote && n1 !== roundOrOrderNote
+      ? `${n1} (${roundOrOrderNote})`
+      : n1 || roundOrOrderNote;
+    return combined ? `<div class="hv-note-callout">Ghi chú: ${escapeHtml(combined)}</div>` : '';
+  }
+
   const PAYMENT_LABELS = Object.freeze({
     cash: 'Tiền mặt',
     transfer: 'Chuyển khoản',
@@ -872,6 +924,8 @@
     fold,
     imgSrc,
     escapeHtml,
+    extractModifiers,
+    renderItemCustomizationHtml,
     setTimezone,
     syncServerTime,
     formatTime,

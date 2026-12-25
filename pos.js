@@ -481,6 +481,10 @@
             ? 'hv-badge-cooking'
             : 'hv-badge-pending';
 
+        const custHtml = HV.renderItemCustomizationHtml
+          ? HV.renderItemCustomizationHtml(item, ord)
+          : (item.note ? `<span class="hv-muted">Ghi chú: ${esc(item.note)}</span>` : '');
+
         return `
           <li class="pos-line" data-line-id="${item.id}">
             <div class="pos-line-top">
@@ -491,7 +495,7 @@
                   <span>${HV.vnd(item.unit_price)} × ${qty}</span>
                   <span>· Lượt ${Number(item.round_no) || 1}</span>
                 </div>
-                ${item.note ? `<span class="hv-muted">Ghi chú: ${esc(item.note)}</span>` : ''}
+                ${custHtml}
               </div>
               <span class="pos-line-total">${HV.vnd(lineTotal)}</span>
             </div>

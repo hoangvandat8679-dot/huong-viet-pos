@@ -381,20 +381,21 @@ function createAppServer(options = {}) {
         }
       }
 
-      // 5. /shared/qr.js -> serves lib/qr.js (universal Node + window.HVQR browser bundle)
-      if (pathname === '/shared/qr.js') {
-        const primaryQrPath = path.join(rootDir, 'lib', 'qr.js');
-        let ok = await serveDiskFile(req, res, primaryQrPath, {
+      // 5. /shared/qr.js & /shared/modifiers.js -> universal Node + Browser UMD bundles
+      if (pathname === '/shared/qr.js' || pathname === '/shared/modifiers.js') {
+        const libName = pathname === '/shared/qr.js' ? 'qr.js' : 'modifiers.js';
+        const primaryLibPath = path.join(rootDir, 'lib', libName);
+        let ok = await serveDiskFile(req, res, primaryLibPath, {
           contentTypeOverride: 'application/javascript; charset=utf-8',
           forceNoCache: true,
         });
         if (!ok && rootDir !== DEFAULT_ROOT) {
-          ok = await serveDiskFile(req, res, path.join(DEFAULT_ROOT, 'lib', 'qr.js'), {
+          ok = await serveDiskFile(req, res, path.join(DEFAULT_ROOT, 'lib', libName), {
             contentTypeOverride: 'application/javascript; charset=utf-8',
             forceNoCache: true,
           });
         }
-        if (!ok) sendPlainError(res, 404, 'Không tìm thấy /shared/qr.js');
+        if (!ok) sendPlainError(res, 404, `Không tìm thấy ${pathname}`);
         return;
       }
 

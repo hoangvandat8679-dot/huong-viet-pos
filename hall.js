@@ -235,7 +235,9 @@
             .map((item) => {
               const qty = Math.max(1, Number(item.qty) || 1);
               const isCut = Boolean(Number(item.is_cutout));
-              const note = getItemNote(item, order);
+              const custHtml = HV.renderItemCustomizationHtml
+                ? HV.renderItemCustomizationHtml(item, order)
+                : '';
               const waitIso = item.ready_at || item.ordered_at;
               const waitSecs = HV.elapsedSeconds(waitIso);
               const slaLvl = HV.slaLevel(waitSecs, 180, 420);
@@ -266,7 +268,7 @@
                       </div>
                     </div>
                   </div>
-                  ${note ? `<div class="hv-note-callout">Ghi chú: ${esc(note)}</div>` : ''}
+                  ${custHtml}
                   <button type="button" class="hv-btn hv-btn-green hall-serve-btn" data-serve-item="${item.id}">
                     Xác nhận đã đáp món cho khách
                   </button>
