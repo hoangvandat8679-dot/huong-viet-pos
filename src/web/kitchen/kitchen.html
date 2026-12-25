@@ -39,6 +39,10 @@
         <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
         <span>Làm mới</span>
       </button>
+      <button type="button" id="kds-shortcuts-btn" class="hv-btn hv-btn-sm hv-btn-outline hv-btn-kbd" aria-label="Xem phím tắt bếp">
+        <span class="hv-kbd">?</span>
+        <span>Phím tắt</span>
+      </button>
       <span id="ws-status" class="hv-ws-badge is-connecting" data-hv-ws-status>Đang kết nối…</span>
     </div>
   </header>
@@ -114,6 +118,28 @@
       <div id="kds-ready-list" class="kds-ready-list"></div>
     </section>
   </main>
+
+  <!-- Toast-style KDS Bump Bar Shortcut Legend -->
+  <dialog id="dlg-kds-shortcuts" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-kds-sc-title">
+    <div class="hv-dialog-head">
+      <h2 id="dlg-kds-sc-title">Phím tắt Bếp (Bump Bar)</h2>
+      <button type="button" class="hv-round-btn" data-close-kds-dlg="dlg-kds-shortcuts" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body">
+      <ul class="hv-shortcut-list">
+        <li class="hv-shortcut-row"><span>Bắt đầu nấu / Ra hết phiếu thứ N trên màn hình</span><kbd class="hv-kbd">1 – 9</kbd></li>
+        <li class="hv-shortcut-row"><span>Làm mới hàng đợi bếp</span><kbd class="hv-kbd">R</kbd></li>
+        <li class="hv-shortcut-row"><span>Tìm kiếm nhanh bàn / tên món</span><kbd class="hv-kbd">F</kbd></li>
+        <li class="hv-shortcut-row"><span>Đổi chế độ Theo phiếu / Gộp theo món</span><kbd class="hv-kbd">V</kbd></li>
+        <li class="hv-shortcut-row"><span>Bật / tắt âm báo đơn mới</span><kbd class="hv-kbd">A</kbd></li>
+        <li class="hv-shortcut-row"><span>Mở / đóng bảng phím tắt này</span><kbd class="hv-kbd">?</kbd></li>
+      </ul>
+      <p class="hv-muted" style="font-size:0.78rem;">Phím tắt tự động tạm ngưng khi đang gõ trong ô tìm kiếm.</p>
+    </div>
+    <div class="hv-dialog-foot">
+      <button type="button" class="hv-btn hv-btn-gold" data-close-kds-dlg="dlg-kds-shortcuts">Đã hiểu</button>
+    </div>
+  </dialog>
 
   <script src="/shared/client.js"></script>
   <script src="/kitchen.js"></script>

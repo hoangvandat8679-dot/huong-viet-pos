@@ -1355,6 +1355,117 @@ dialog::backdrop {
   font-weight: 800;
 }
 
+/* ---------------- Allergen & Dietary Safety Badges ---------------- */
+.hv-allergens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.hv-alg {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  border: 1px solid #cbd5e1;
+  background: #f1f5f9;
+  color: #334155;
+  white-space: nowrap;
+}
+
+.hv-alg-peanut,
+.hv-alg-shellfish {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+
+.hv-alg-spicy {
+  background: #fff7ed;
+  border-color: #fdba74;
+  color: #c2410c;
+}
+
+.hv-alg-fish_sauce,
+.hv-alg-gluten,
+.hv-alg-dairy,
+.hv-alg-egg {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
+.hv-alg-vegetarian {
+  background: #f0fdf4;
+  border-color: #86efac;
+  color: #15803d;
+}
+
+/* ---------------- Keyboard Shortcut Cap & Legend Modal ---------------- */
+.hv-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-bottom-width: 2px;
+  color: #0f172a;
+  font-family: var(--hv-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.hv-kbd-hint {
+  display: none;
+}
+
+@media (min-width: 900px) {
+  .hv-kbd-hint {
+    display: inline-flex;
+  }
+}
+
+.hv-shortcut-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hv-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--hv-line);
+  font-size: 0.84rem;
+  color: var(--hv-ink-2);
+}
+
+.hv-btn-kbd {
+  display: inline-flex;
+}
+
+@media (max-width: 900px) {
+  .hv-btn-kbd {
+    display: none !important;
+  }
+}
+
 /* ---------------- Responsive & Print Base Helpers ---------------- */
 @media (max-width: 1340px) {
   .hv-topbar {

@@ -1417,3 +1417,216 @@ dialog#dlg-dish {
   .print-qr-hint { font-size: 7.5pt; font-weight: 600; color: #000 !important; }
   .print-receipt-wrap { max-width: 80mm; margin: 0 auto; background: #fff !important; color: #000 !important; }
 }
+
+/* ==========================================================================
+   Wave-4: Allergen Tags, BOM Recipe Costing, Audit Trail & System Health
+   ========================================================================== */
+.adm-allergen-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.adm-alg-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hv-line-strong);
+  background: #f8fafc;
+  color: var(--hv-ink-2);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.adm-alg-opt:has(input:checked) {
+  background: var(--hv-amber-soft);
+  border-color: var(--hv-amber-border);
+  color: var(--hv-amber-text);
+}
+
+.adm-alg-opt.is-veg:has(input:checked) {
+  background: var(--hv-green-soft);
+  border-color: var(--hv-green-border);
+  color: var(--hv-green-text);
+}
+
+.adm-alg-opt input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--hv-primary);
+  margin: 0;
+}
+
+.adm-alg-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.adm-alg-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  background: var(--hv-amber-soft);
+  color: var(--hv-amber-text);
+  border: 1px solid var(--hv-amber-border);
+  white-space: nowrap;
+}
+
+.adm-alg-pill.is-spicy { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+.adm-alg-pill.is-veg { background: var(--hv-green-soft); color: var(--hv-green-text); border-color: var(--hv-green-border); }
+.adm-alg-pill.is-mild { background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
+
+/* BOM Recipe Costing Layout */
+.adm-bom-layout {
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.adm-bom-picker-card,
+.adm-bom-editor-card {
+  border: 1px solid var(--hv-line);
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 14px;
+  min-width: 0;
+}
+
+.adm-bom-dish-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 460px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.adm-bom-dish-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--hv-ink-2);
+  border: 1px solid transparent;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.adm-bom-dish-btn:hover { background: #f1f5f9; color: var(--hv-ink); }
+.adm-bom-dish-btn.is-active {
+  background: var(--hv-primary-soft);
+  border-color: var(--hv-border-teal);
+  color: var(--hv-primary);
+  font-weight: 700;
+}
+
+.adm-bom-dish-meta {
+  flex: 0 0 auto;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: var(--hv-muted);
+}
+.adm-bom-dish-meta.has-recipe {
+  background: var(--hv-green-soft);
+  color: var(--hv-green-text);
+  border: 1px solid var(--hv-green-border);
+}
+
+.adm-bom-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.adm-bom-ing-select {
+  min-width: 180px;
+  max-width: 260px;
+}
+
+.adm-bom-qty-input {
+  width: 88px;
+  text-align: right;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--hv-line-strong);
+  background: #fff;
+  font-size: 0.83rem;
+  font-weight: 600;
+}
+
+.adm-bom-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hv-line);
+}
+
+/* System Health & Backup */
+.adm-health-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.adm-health-item {
+  background: #f8fafc;
+  border: 1px solid var(--hv-line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.adm-health-item span {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--hv-muted);
+}
+
+.adm-health-item strong {
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--hv-ink);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 960px) {
+  .adm-bom-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .adm-bom-dish-list {
+    max-height: 200px;
+  }
+}
+
+@media (max-width: 640px) {
+  .adm-bom-kpis {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

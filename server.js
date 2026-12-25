@@ -10,11 +10,11 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 
-const { createDatabase } = require('./lib/db');
-const { createWsHub } = require('./lib/ws');
-const { createApiHandler, detectLanIps } = require('./lib/api');
-const qr = require('./lib/qr');
-const xlsx = require('./lib/xlsx');
+const { createDatabase } = require('./src/server/db');
+const { createWsHub } = require('./src/server/ws');
+const { createApiHandler, detectLanIps } = require('./src/server/api');
+const qr = require('./src/server/qr');
+const xlsx = require('./src/server/xlsx');
 
 const DEFAULT_ROOT = __dirname;
 
@@ -59,19 +59,41 @@ const NO_CACHE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.webman
 
 // Clean HTML screen routes: checked dynamically on disk per request (never cached at boot)
 const CLEAN_HTML_ROUTES = Object.freeze({
-  '/': { file: 'index.html', title: 'Hương Việt', role: 'Trang chủ & Đặt bàn', required: true },
-  '/order': { file: 'index.html', title: 'Gọi món tại bàn', role: 'QR Table Ordering', required: true },
-  '/kitchen': { file: 'kitchen.html', title: 'Màn hình Bếp (Kitchen KDS)', role: 'Bếp · KDS' },
-  '/bep': { file: 'kitchen.html', title: 'Màn hình Bếp (Kitchen KDS)', role: 'Bếp · KDS' },
-  '/hall': { file: 'hall.html', title: 'Màn hình Phục vụ (Hall Runner)', role: 'Phục vụ · Hall' },
-  '/pos': { file: 'pos.html', title: 'Màn hình Thu ngân & Thanh toán (POS)', role: 'Thu ngân · POS' },
-  '/thanh-toan': { file: 'pos.html', title: 'Màn hình Thu ngân & Thanh toán (POS)', role: 'Thu ngân · POS' },
-  '/admin': { file: 'admin.html', title: 'Trang Quản trị Hệ thống (Admin)', role: 'Quản trị · Admin' },
-  '/quan-tri': { file: 'admin.html', title: 'Trang Quản trị Hệ thống (Admin)', role: 'Quản trị · Admin' },
+  '/': { file: 'src/web/storefront/index.html', title: 'Hương Việt', role: 'Trang chủ & Đặt bàn', required: true },
+  '/order': { file: 'src/web/storefront/index.html', title: 'Gọi món tại bàn', role: 'QR Table Ordering', required: true },
+  '/kitchen': { file: 'src/web/kitchen/kitchen.html', title: 'Màn hình Bếp (Kitchen KDS)', role: 'Bếp · KDS' },
+  '/bep': { file: 'src/web/kitchen/kitchen.html', title: 'Màn hình Bếp (Kitchen KDS)', role: 'Bếp · KDS' },
+  '/hall': { file: 'src/web/hall/hall.html', title: 'Màn hình Phục vụ (Hall Runner)', role: 'Phục vụ · Hall' },
+  '/pos': { file: 'src/web/pos/pos.html', title: 'Màn hình Thu ngân & Thanh toán (POS)', role: 'Thu ngân · POS' },
+  '/thanh-toan': { file: 'src/web/pos/pos.html', title: 'Màn hình Thu ngân & Thanh toán (POS)', role: 'Thu ngân · POS' },
+  '/admin': { file: 'src/web/admin/admin.html', title: 'Trang Quản trị Hệ thống (Admin)', role: 'Quản trị · Admin' },
+  '/quan-tri': { file: 'src/web/admin/admin.html', title: 'Trang Quản trị Hệ thống (Admin)', role: 'Quản trị · Admin' },
 });
 
-// Sensitive backend paths inside rootDir that must NEVER be served statically
-const BLOCKED_TOP_DIRS = new Set(['data', 'lib', 'node_modules', 'tests', 'tools']);
+// Public URL -> internal source path mapping (preserves zero-regression URLs after src/ refactor)
+const CLEAN_ASSET_ROUTES = Object.freeze({
+  '/style.css': 'src/web/storefront/style.css',
+  '/app.js': 'src/web/storefront/app.js',
+  '/kitchen.css': 'src/web/kitchen/kitchen.css',
+  '/kitchen.js': 'src/web/kitchen/kitchen.js',
+  '/hall.css': 'src/web/hall/hall.css',
+  '/hall.js': 'src/web/hall/hall.js',
+  '/pos.css': 'src/web/pos/pos.css',
+  '/pos.js': 'src/web/pos/pos.js',
+  '/admin.css': 'src/web/admin/admin.css',
+  '/admin.js': 'src/web/admin/admin.js',
+  '/shared/ops.css': 'src/web/shared/ops.css',
+  '/shared/client.js': 'src/web/shared/client.js',
+});
+
+// Universal Node + Browser UMD bundles exposed under /shared/*
+const SHARED_SERVER_MODULES = Object.freeze({
+  '/shared/qr.js': 'src/server/qr.js',
+  '/shared/modifiers.js': 'src/server/modifiers.js',
+});
+
+// Sensitive backend/internal paths inside rootDir that must NEVER be served statically
+const BLOCKED_TOP_DIRS = new Set(['data', 'docs', 'lib', 'node_modules', 'public', 'scripts', 'src', 'tests', 'tools']);
 const BLOCKED_ROOT_FILES = new Set([
   'server.js',
   'package.json',
@@ -79,8 +101,9 @@ const BLOCKED_ROOT_FILES = new Set([
   'build.py',
   'readme.md',
   'project.md',
+  'security.md',
 ]);
-const BLOCKED_FILE_RE = /\.(db|sqlite|sqlite3)([-.].*)?$|\.(py|log|md|sql|tmp)$/i;
+const BLOCKED_FILE_RE = /\.(db|sqlite|sqlite3)([-.].*)?$|\.(py|log|md|sql|tmp|yml|yaml)$/i;
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -382,20 +405,32 @@ function createAppServer(options = {}) {
       }
 
       // 5. /shared/qr.js & /shared/modifiers.js -> universal Node + Browser UMD bundles
-      if (pathname === '/shared/qr.js' || pathname === '/shared/modifiers.js') {
-        const libName = pathname === '/shared/qr.js' ? 'qr.js' : 'modifiers.js';
-        const primaryLibPath = path.join(rootDir, 'lib', libName);
+      if (Object.prototype.hasOwnProperty.call(SHARED_SERVER_MODULES, pathname)) {
+        const relModule = SHARED_SERVER_MODULES[pathname];
+        const primaryLibPath = path.join(rootDir, relModule);
         let ok = await serveDiskFile(req, res, primaryLibPath, {
           contentTypeOverride: 'application/javascript; charset=utf-8',
           forceNoCache: true,
         });
         if (!ok && rootDir !== DEFAULT_ROOT) {
-          ok = await serveDiskFile(req, res, path.join(DEFAULT_ROOT, 'lib', libName), {
+          ok = await serveDiskFile(req, res, path.join(DEFAULT_ROOT, relModule), {
             contentTypeOverride: 'application/javascript; charset=utf-8',
             forceNoCache: true,
           });
         }
         if (!ok) sendPlainError(res, 404, `Không tìm thấy ${pathname}`);
+        return;
+      }
+
+      // 5b. Mapped CSS/JS screen & shared assets (preserves root URLs like /admin.js, /shared/ops.css)
+      if (Object.prototype.hasOwnProperty.call(CLEAN_ASSET_ROUTES, pathname)) {
+        const relAsset = CLEAN_ASSET_ROUTES[pathname];
+        const primaryAssetPath = path.join(rootDir, relAsset);
+        let ok = await serveDiskFile(req, res, primaryAssetPath);
+        if (!ok && rootDir !== DEFAULT_ROOT && pathname.startsWith('/shared/')) {
+          ok = await serveDiskFile(req, res, path.join(DEFAULT_ROOT, relAsset));
+        }
+        if (!ok) sendPlainError(res, 404, 'Not Found');
         return;
       }
 
@@ -445,6 +480,53 @@ function createAppServer(options = {}) {
         return;
       }
 
+      // 7a. /images/* -> public/images/* (strict realpath containment check)
+      if (relPosix === 'images' || relPosix.startsWith('images/')) {
+        const imagesRel = relPosix.slice('images/'.length);
+        if (!imagesRel) {
+          sendPlainError(res, 403, 'Forbidden');
+          return;
+        }
+        const imagesDir = path.resolve(rootDir, 'public', 'images');
+        let realImagesDir;
+        try {
+          realImagesDir = await fsp.realpath(imagesDir);
+        } catch (_) {
+          sendPlainError(res, 404, 'Not Found');
+          return;
+        }
+        const imgCandidate = path.resolve(imagesDir, imagesRel);
+        if (
+          imgCandidate === imagesDir ||
+          !imgCandidate.startsWith(imagesDir + path.sep)
+        ) {
+          sendPlainError(res, 403, 'Forbidden');
+          return;
+        }
+        let realImgCandidate;
+        try {
+          realImgCandidate = await fsp.realpath(imgCandidate);
+        } catch (err) {
+          if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+            sendPlainError(res, 404, 'Not Found');
+            return;
+          }
+          sendPlainError(res, 403, 'Forbidden');
+          return;
+        }
+        if (
+          realImgCandidate === realImagesDir ||
+          !realImgCandidate.startsWith(realImagesDir + path.sep)
+        ) {
+          sendPlainError(res, 403, 'Forbidden');
+          return;
+        }
+        const imgServed = await serveDiskFile(req, res, realImgCandidate);
+        if (!imgServed) sendPlainError(res, 404, 'Not Found');
+        return;
+      }
+
+      // 7b. Reject direct browsing of /public/* or unexpected root static files
       const candidatePath = path.resolve(rootDir, relPosix);
       if (
         candidatePath === rootDir ||
@@ -460,14 +542,6 @@ function createAppServer(options = {}) {
         realCandidate = await fsp.realpath(candidatePath);
       } catch (err) {
         if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
-          // If rootDir was overridden in a test and /shared/* was requested, allow fallback to DEFAULT_ROOT/shared/*
-          if (rootDir !== DEFAULT_ROOT && relPosix.startsWith('shared/')) {
-            const fallbackShared = path.resolve(DEFAULT_ROOT, relPosix);
-            if (fallbackShared.startsWith(DEFAULT_ROOT + path.sep)) {
-              const okShared = await serveDiskFile(req, res, fallbackShared);
-              if (okShared) return;
-            }
-          }
           sendPlainError(res, 404, 'Not Found');
           return;
         }

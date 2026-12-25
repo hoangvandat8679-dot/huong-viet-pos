@@ -1034,6 +1034,7 @@ function openSheet(id, mode, editLineKey = null) {
   $("#ds-portion").textContent = it.portion;
   $("#ds-price").textContent = vnd(it.price);
   $("#ds-desc").textContent = it.desc;
+  renderSheetAllergens(it);
   $("#ds-remove").hidden = !had;
   if ($("#ds-remove-row")) $("#ds-remove-row").hidden = !had;
   if ($("#ds-item-note")) $("#ds-item-note").value = initNote;
@@ -1048,6 +1049,40 @@ function openSheet(id, mode, editLineKey = null) {
   if (bodyEl) bodyEl.scrollTop = 0;
   sheet.scrollTop = 0;
   animateDsOpen();
+}
+
+const ALLERGEN_META = {
+  spicy: { label: "Cay", tone: "is-spicy", icon: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>' },
+  peanut: { label: "Đậu phộng", tone: "is-warn", icon: '<circle cx="9.5" cy="9.5" r="4"/><circle cx="14.5" cy="14.5" r="4"/>' },
+  shellfish: { label: "Hải sản", tone: "is-warn", icon: '<path d="M12 3c4.5 0 8 3 8 7.5 0 3-2 6-5 8.5H9c-3-2.5-5-5.5-5-8.5C4 6 7.5 3 12 3Z"/><path d="M12 19V3M8 18.5 6 7.5M16 18.5l2-11"/>' },
+  fish_sauce: { label: "Nước mắm", tone: "is-info", icon: '<path d="M12 2.7l5.66 5.66a8 8 0 1 1-11.31 0z"/>' },
+  gluten: { label: "Gluten", tone: "is-warn", icon: '<path d="M12 22V6"/><path d="M12 13c-3 0-5-2-5-5 3 0 5 2 5 5Z"/><path d="M12 13c3 0 5-2 5-5-3 0-5 2-5 5Z"/><path d="M12 18c-3 0-5-2-5-5 3 0 5 2 5 5Z"/><path d="M12 18c3 0 5-2 5-5-3 0-5 2-5 5Z"/>' },
+  dairy: { label: "Sữa", tone: "is-warn", icon: '<path d="M8 2h8l1 5v13a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V7l1-5Z"/><path d="M7 11h10"/>' },
+  egg: { label: "Trứng", tone: "is-warn", icon: '<path d="M12 2C8 2 5 8 5 13a7 7 0 0 0 14 0c0-5-3-11-7-11Z"/>' },
+  vegetarian: { label: "Chay", tone: "is-veg", icon: '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>' },
+};
+
+function normalizeAllergens(raw) {
+  if (!Array.isArray(raw) || !raw.length) return [];
+  const seen = new Set(), out = [];
+  for (const entry of raw) {
+    const k = String(typeof entry === "string" ? entry : entry?.id || entry?.key || "").trim().toLowerCase();
+    if (!k || seen.has(k) || !ALLERGEN_META[k]) continue;
+    seen.add(k);
+    out.push(k);
+  }
+  return out;
+}
+
+function renderSheetAllergens(it) {
+  const wrap = $("#ds-allergens");
+  if (!wrap) return;
+  const list = normalizeAllergens(it?.allergens);
+  wrap.hidden = list.length === 0;
+  wrap.innerHTML = list.map((key) => {
+    const m = ALLERGEN_META[key];
+    return `<span class="ds-alg-pill ${m.tone}" role="listitem" title="${esc(m.label)}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${m.icon}</svg>${esc(m.label)}</span>`;
+  }).join("");
 }
 
 const DS_ICONS = {
@@ -2168,6 +2203,7 @@ function applyServerCatalog(rawMenu) {
       desc: m.description ?? DESC[m.id] ?? "",
       key,
       image_url: imageUrl,
+      allergens: normalizeAllergens(typeof m.allergens === "string" ? (() => { try { return JSON.parse(m.allergens); } catch { return []; } })() : m.allergens),
       cut,
       available: avail,
       active: act,
@@ -2230,6 +2266,7 @@ function applyServerCatalog(rawMenu) {
       if ($("#ds-portion")) $("#ds-portion").textContent = curItem.portion;
       if ($("#ds-price")) $("#ds-price").textContent = vnd(curItem.price);
       if ($("#ds-desc")) $("#ds-desc").textContent = curItem.desc;
+      renderSheetAllergens(curItem);
     }
     updateSheet();
   }

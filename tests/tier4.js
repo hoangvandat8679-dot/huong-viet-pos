@@ -286,10 +286,15 @@ const tests = [
       assert.ok(activeSteps >= 4, `Expected all 4 .rc-steps progress bars active, got ${activeSteps}`);
 
       await customerPage.$eval('#ov-pay', (el) => el.click());
-      await waitForText(posPage, ['25', 'Chờ thanh toán']);
+      // Use POS status chip "Chờ TT" so Bàn 25 is visible immediately even with floor pagination
+      await posPage.click('#pos-status-chips [data-status="payment_requested"]');
+      await sleep(200);
+      await waitForText(posPage, ['25', 'Chờ TT'], { selector: '#pos-floor-grid' });
 
       // 8. POS (/pos) edits bill (+ Phở gà ta, Cà phê trứng +1, 10% discount), Cash checkout & @media print
-      await clickByText(posPage, ['Bàn 25', '25']);
+      await clickByText(posPage, ['Bàn 25', '25'], { containerAnchors: ['pos-floor-grid'] }).catch(() =>
+        clickByText(posPage, ['Bàn 25', '25'])
+      );
       await waitForText(posPage, ['Bún chả Hà Nội', 'Cà phê trứng']);
 
       await addDishInPosUi(posPage, 'Phở gà ta');
@@ -843,10 +848,20 @@ const tests = [
       await custPage.$eval('#ov-send', (el) => el.click());
       await custPage.waitForSelector('#ov-round-list .round-card', { timeout: 6000 });
 
-      // Attempt to delete occupied VIP-1 in Admin UI -> blocked
+      // Attempt to delete occupied VIP-1 in Admin UI via ⋯ menu + safety checkbox -> blocked (409)
       await adminMon.allowStatuses([409], async () => {
-        await clickByText(adminPage, ['Xoá bàn', 'Xoá'], { containerAnchors: ['VIP-1'] });
-        await confirmModalIfOpen(adminPage);
+        await adminPage.evaluate(() => {
+          const cards = [...document.querySelectorAll('.adm-qr-card')];
+          const card = cards.find((el) => (el.innerText || '').includes('VIP-1') && el.querySelector('button[data-act="more-table"]'));
+          if (!card) throw new Error('Could not find VIP-1 more-table button');
+          card.querySelector('button[data-act="more-table"]').click();
+        });
+        await sleep(120);
+        await clickByText(adminPage, ['Xoá bàn…', 'Xoá bàn'], { selector: '#adm-more-menu button' });
+        await adminPage.waitForSelector('#confirm-safety-chk', { visible: true, timeout: 4000 });
+        assert.strictEqual(await adminPage.$eval('#btn-confirm-ok', (b) => b.disabled), true, '#btn-confirm-ok must start disabled');
+        await adminPage.$eval('#confirm-safety-chk', (el) => el.click());
+        await adminPage.$eval('#btn-confirm-ok', (el) => el.click());
         await sleep(300);
       });
       const midTables = assertJsonOk(await ctx.request('GET', '/api/tables'), 200).tables;
@@ -855,21 +870,33 @@ const tests = [
         'Occupied VIP-1 must not be deleted while unpaid order is open'
       );
 
-      // Cancel open order via POS UI (or REST if POS cancel is confirmed)
+      // Cancel open order via POS UI (filter Có khách so VIP-1 is immediately visible even with pagination)
       const { page: posPage, monitor: posMon } = await ctx.newPage({
         context: bCtx,
         width: 1440,
         height: 900,
       });
       await posPage.goto(`${ctx.baseUrl}/pos`, { waitUntil: 'networkidle0', timeout: 15000 });
+      await posPage.click('#pos-status-chips [data-status="occupied"]');
+      await sleep(200);
       await clickByText(posPage, ['Phòng VIP 1', 'VIP-1']);
       await clickByText(posPage, ['Huỷ đơn', 'Huỷ bàn', 'Xoá đơn']);
       await confirmModalIfOpen(posPage, ['Xác nhận', 'Huỷ đơn', 'Đồng ý', 'OK']);
       await sleep(350);
 
-      // Delete now-empty VIP-1 in Admin UI
-      await clickByText(adminPage, ['Xoá bàn', 'Xoá'], { containerAnchors: ['VIP-1'] });
-      await confirmModalIfOpen(adminPage);
+      // Delete now-empty VIP-1 in Admin UI via ⋯ menu + #confirm-safety-chk
+      await adminPage.evaluate(() => {
+        const cards = [...document.querySelectorAll('.adm-qr-card')];
+        const card = cards.find((el) => (el.innerText || '').includes('VIP-1') && el.querySelector('button[data-act="more-table"]'));
+        if (!card) throw new Error('Could not find VIP-1 more-table button');
+        card.querySelector('button[data-act="more-table"]').click();
+      });
+      await sleep(120);
+      await clickByText(adminPage, ['Xoá bàn…', 'Xoá bàn'], { selector: '#adm-more-menu button' });
+      await adminPage.waitForSelector('#confirm-safety-chk', { visible: true, timeout: 4000 });
+      assert.strictEqual(await adminPage.$eval('#btn-confirm-ok', (b) => b.disabled), true, '#btn-confirm-ok must start disabled');
+      await adminPage.$eval('#confirm-safety-chk', (el) => el.click());
+      await adminPage.$eval('#btn-confirm-ok', (el) => el.click());
       await sleep(350);
 
       const afterTables = assertJsonOk(await ctx.request('GET', '/api/tables'), 200).tables;
@@ -1662,11 +1689,19 @@ const tests = [
       assert.strictEqual(Number(extractOrderItems(s10Check.order)[0].unit_price), 20000);
       assertJsonOk(await ctx.request('PATCH', '/api/admin/menu/tra-chanh', { price: 20000 }), 200);
 
-      // Soft-delete Chè sen nhãn lồng in Admin UI
-      await clickByText(adminPage, ['Xoá món', 'Ẩn món', 'Xoá', 'Ẩn'], {
-        containerAnchors: ['Chè sen nhãn lồng'],
+      // Soft-delete Chè sen nhãn lồng in Admin UI via ⋯ menu + #confirm-safety-chk
+      await adminPage.evaluate(() => {
+        const rows = [...document.querySelectorAll('#adm-menu-tbody tr, tr')];
+        const row = rows.find((el) => (el.innerText || '').includes('Chè sen nhãn lồng') && el.querySelector('button[data-act="more-dish"]'));
+        if (!row) throw new Error('Could not find Chè sen nhãn lồng more-dish button');
+        row.querySelector('button[data-act="more-dish"]').click();
       });
-      await confirmModalIfOpen(adminPage);
+      await sleep(120);
+      await clickByText(adminPage, ['Xoá món khỏi menu…', 'Xoá món'], { selector: '#adm-more-menu button' });
+      await adminPage.waitForSelector('#confirm-safety-chk', { visible: true, timeout: 4000 });
+      assert.strictEqual(await adminPage.$eval('#btn-confirm-ok', (b) => b.disabled), true, '#btn-confirm-ok must start disabled');
+      await adminPage.$eval('#confirm-safety-chk', (el) => el.click());
+      await adminPage.$eval('#btn-confirm-ok', (el) => el.click());
       await custPage.waitForFunction(
         () => !(document.getElementById('ov-grid')?.innerText || '').includes('Chè sen nhãn lồng'),
         { timeout: 6000 }

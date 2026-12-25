@@ -1,13 +1,15 @@
 {
   "name": "huong-viet-restaurant",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Hệ thống quản lý nhà hàng Hương Việt Full-Stack (QR Order, Kitchen KDS, Hall Runner, Cashier POS, Admin Dashboard)",
+  "description": "Hệ thống quản lý nhà hàng Hương Việt Full-Stack v2.0 (QR Order, Kitchen KDS, Hall Runner, Cashier POS, Admin Back-Office & BOM)",
   "main": "server.js",
   "type": "commonjs",
   "scripts": {
     "start": "node --no-warnings server.js",
-    "test": "node --no-warnings tests/run-e2e.js"
+    "test": "node --no-warnings tests/run-e2e.js",
+    "check": "node scripts/check-syntax.js",
+    "build:landing": "python3 build.py"
   },
   "engines": {
     "node": ">=22.5.0"

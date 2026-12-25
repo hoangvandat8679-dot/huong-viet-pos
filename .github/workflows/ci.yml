@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Syntax, Security & API Smoke (Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check syntax, HTML safety & CSS braces
+        run: npm run check
+
+      - name: Run HTTP route, traversal guard & Wave-4 API smoke test
+        run: |
+          node --no-warnings -e "
+          const http = require('node:http');
+          const assert = require('node:assert/strict');
+          const { createAppServer } = require('./server');
+          (async () => {
+            const app = createAppServer({ dbPath: ':memory:', port: 0, quiet: true });
+            const port = await app.listen(0, '127.0.0.1');
+            const req = (path) => new Promise((resolve, reject) => {
+              http.get({ host: '127.0.0.1', port, path }, (res) => {
+                let body = '';
+                res.on('data', (c) => (body += c));
+                res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+              }).on('error', reject);
+            });
+            try {
+              const okPaths = [
+                '/', '/order', '/kitchen', '/bep', '/hall', '/pos', '/thanh-toan', '/admin', '/quan-tri',
+                '/style.css', '/app.js', '/kitchen.css', '/kitchen.js', '/hall.css', '/hall.js',
+                '/pos.css', '/pos.js', '/admin.css', '/admin.js',
+                '/shared/ops.css', '/shared/client.js', '/shared/qr.js', '/shared/modifiers.js',
+                '/images/pho_bo.webp', '/images/menu/pho-ga.webp',
+                '/api/health', '/api/bootstrap', '/api/menu', '/api/admin/recipes', '/api/admin/audit-logs', '/api/admin/backup'
+              ];
+              for (const p of okPaths) {
+                const r = await req(p);
+                assert.equal(r.status, 200, 'Expected 200 for ' + p + ', got ' + r.status);
+              }
+              const health = JSON.parse((await req('/api/health')).body);
+              assert.equal(health.ok, true);
+              assert.equal(health.version, '2.0.0');
+
+              const forbidden = [
+                '/src/server/db.js', '/src/web/admin/admin.html', '/public/images/pho_bo.webp',
+                '/images/../../server.js', '/server.js', '/package.json', '/SECURITY.md', '/docs/ARCHITECTURE.md'
+              ];
+              for (const p of forbidden) {
+                const r = await req(p);
+                assert.equal(r.status, 403, 'Expected 403 for ' + p + ', got ' + r.status);
+              }
+              console.log('CI SMOKE PASSED:', okPaths.length, 'OK routes,', forbidden.length, 'blocked probes');
+            } finally {
+              await app.close();
+            }
+          })().catch((err) => { console.error(err); process.exit(1); });
+          "
+
+      - name: Verify standalone offline landing build (build.py)
+        run: |
+          python3 build.py /tmp/huong-viet-landing.html
+          test -s /tmp/huong-viet-landing.html
+          rm -f /tmp/huong-viet-landing.html

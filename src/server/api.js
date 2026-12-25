@@ -1,7 +1,7 @@
 'use strict';
 
 /* ==========================================================================
-   Hương Việt — Complete 37-Endpoint REST API Router (lib/api.js)
+   Hương Việt — Complete REST API Router (src/server/api.js)
    Atomic transactions · Post-commit WebSocket broadcasts · Integer-VND math
    ========================================================================== */
 
@@ -249,6 +249,77 @@ function resolveModifiersWithOverrides(db, rawList) {
     return { ...m, price };
   });
   return { modifiers: resolved, extra_price };
+}
+
+function safeRecordAudit(db, entry, nowIso = new Date().toISOString()) {
+  try {
+    if (typeof db.insertAuditLog === 'function') {
+      db.insertAuditLog(entry, nowIso);
+    }
+  } catch (_) {}
+}
+
+function buildRecipeCostReport(dish, recipeRows = []) {
+  const price = Math.max(0, Math.round(Number(dish && dish.price) || 0));
+  let bomRaw = 0;
+  const lines = (recipeRows || []).map((r) => {
+    const qty = Math.round(Number(r.qty_per_portion || 0) * 10000) / 10000;
+    const unitCost = Math.max(0, Math.round(Number(r.unit_cost || 0)));
+    const lineCost = Math.round(qty * unitCost);
+    bomRaw += lineCost;
+    return {
+      ingredient_id: Number(r.ingredient_id),
+      ingredient_name: String(r.ingredient_name || ''),
+      unit: String(r.unit || ''),
+      unit_cost: unitCost,
+      stock_qty: Math.round(Number(r.stock_qty || 0) * 100) / 100,
+      qty_per_portion: qty,
+      line_cost: lineCost,
+    };
+  });
+  const bom_cost = Math.round(bomRaw);
+  const food_cost_pct = price > 0 ? Math.round((bom_cost / price) * 1000) / 10 : 0;
+  return { lines, bom_cost, food_cost_pct };
+}
+
+function deductBomForInvoiceItems(db, invoiceLines = [], invoiceCode = '', nowIso = new Date().toISOString()) {
+  if (typeof db.listRecipesForDish !== 'function' || typeof db.updateIngredient !== 'function') {
+    return;
+  }
+  const usageByIng = new Map();
+  for (let i = 0; i < invoiceLines.length; i++) {
+    const line = invoiceLines[i];
+    if (!line || !line.item_id) continue;
+    const qty = Number(line.qty) || 0;
+    if (qty <= 0) continue;
+    const rec = db.listRecipesForDish(line.item_id);
+    for (let j = 0; j < rec.length; j++) {
+      const r = rec[j];
+      const delta = Number(r.qty_per_portion || 0) * qty;
+      if (delta > 0) {
+        usageByIng.set(r.ingredient_id, (usageByIng.get(r.ingredient_id) || 0) + delta);
+      }
+    }
+  }
+  for (const [ingId, totalUsed] of usageByIng.entries()) {
+    const existing = db.getIngredientById(ingId);
+    if (!existing) continue;
+    const roundedUsed = Math.round(totalUsed * 1000) / 1000;
+    const nextStock = Math.max(0, Math.round((existing.stock_qty - roundedUsed) * 100) / 100);
+    const actualDelta = Math.round((nextStock - existing.stock_qty) * 100) / 100;
+    if (actualDelta !== 0) {
+      db.updateIngredient(ingId, { stock_qty: nextStock }, nowIso);
+      db.insertInventoryLog(
+        {
+          ingredient_id: ingId,
+          delta_qty: actualDelta,
+          reason: 'usage',
+          note: `Xuất tự động HĐ #${invoiceCode}`,
+        },
+        nowIso
+      );
+    }
+  }
 }
 
 function readJsonBody(req, maxBytes = 1048576) {
@@ -856,7 +927,17 @@ function createApiHandler(options = {}) {
         }
 
         const nowIso = new Date().toISOString();
-        const settings = db.tx(() => db.updateSettings(patch, nowIso));
+        const settings = db.tx(() => {
+          const upd = db.updateSettings(patch, nowIso);
+          safeRecordAudit(db, {
+            actor: 'Quản lý',
+            action: 'settings.update',
+            entity_type: 'settings',
+            entity_id: 'store',
+            detail: `Cập nhật cài đặt (${Object.keys(patch).join(', ') || 'không đổi'})`,
+          }, nowIso);
+          return upd;
+        });
         const network = buildNetworkInfo({ settings, port: getPort(), req });
 
         broadcastEvents([
@@ -930,7 +1011,17 @@ function createApiHandler(options = {}) {
         }
 
         const nowIso = new Date().toISOString();
-        const rawUpdated = db.tx(() => db.updateSettings(patch, nowIso));
+        const rawUpdated = db.tx(() => {
+          const upd = db.updateSettings(patch, nowIso);
+          safeRecordAudit(db, {
+            actor: 'Quản lý',
+            action: 'settings.update',
+            entity_type: 'settings',
+            entity_id: 'store',
+            detail: `Cập nhật cài đặt quán (${Object.keys(patch).join(', ') || 'không đổi'})`,
+          }, nowIso);
+          return upd;
+        });
         const settings = formatStoreSettings(rawUpdated);
         const network = buildNetworkInfo({ settings, port: getPort(), req });
         broadcastEvents([
@@ -1217,6 +1308,13 @@ function createApiHandler(options = {}) {
           }
           const prevResvId = existing.active_reservation_id;
           db.deleteTable(existing.id);
+          safeRecordAudit(db, {
+            actor: 'Quản lý',
+            action: 'table.delete',
+            entity_type: 'table',
+            entity_id: String(existing.id),
+            detail: `Xoá ${existing.name} (mã ${existing.code})`,
+          }, new Date().toISOString());
           return {
             deletedId: existing.id,
             allTables: db.getTablesWithSummary(),
@@ -1323,6 +1421,8 @@ function createApiHandler(options = {}) {
         const image_key = String(body.image_key || 'pho_bo').trim() || 'pho_bo';
         const image_url =
           body.image_url !== undefined ? validateMenuImageUrl(body.image_url) : null;
+        const allergens =
+          body.allergens !== undefined ? Modifiers.normalizeAllergens(body.allergens) : [];
         const is_cutout = body.is_cutout ? 1 : 0;
         const available = body.available === undefined ? 1 : body.available ? 1 : 0;
         const nowIso = new Date().toISOString();
@@ -1349,6 +1449,7 @@ function createApiHandler(options = {}) {
                   description,
                   image_key,
                   image_url,
+                  allergens,
                   is_cutout,
                   available,
                   active: 1,
@@ -1369,6 +1470,7 @@ function createApiHandler(options = {}) {
                   description,
                   image_key,
                   image_url,
+                  allergens,
                   is_cutout,
                   available,
                   active: 1,
@@ -1394,6 +1496,7 @@ function createApiHandler(options = {}) {
                 description,
                 image_key,
                 image_url,
+                allergens,
                 is_cutout,
                 available,
                 active: 1,
@@ -1402,6 +1505,14 @@ function createApiHandler(options = {}) {
               nowIso
             );
           }
+
+          safeRecordAudit(db, {
+            actor: 'Quản lý',
+            action: 'dish.create',
+            entity_type: 'menu_item',
+            entity_id: createdOrReactivated.id,
+            detail: `Thêm món "${createdOrReactivated.name}" (${createdOrReactivated.price.toLocaleString('vi-VN')}đ)`,
+          }, nowIso);
 
           return {
             item: createdOrReactivated,
@@ -1492,6 +1603,9 @@ function createApiHandler(options = {}) {
             if (validatedImageUrl !== undefined) {
               patch.image_url = validatedImageUrl;
             }
+            if (body.allergens !== undefined) {
+              patch.allergens = Modifiers.normalizeAllergens(body.allergens);
+            }
             if (body.is_cutout !== undefined) {
               patch.is_cutout = body.is_cutout ? 1 : 0;
             }
@@ -1509,6 +1623,16 @@ function createApiHandler(options = {}) {
             }
 
             const item = db.updateMenuItem(dishId, patch, nowIso);
+            const isRestore = existing.active === 0 && item.active === 1;
+            safeRecordAudit(db, {
+              actor: 'Quản lý',
+              action: isRestore ? 'dish.restore' : 'dish.update',
+              entity_type: 'menu_item',
+              entity_id: item.id,
+              detail: isRestore
+                ? `Khôi phục món "${item.name}"`
+                : `Cập nhật món "${item.name}" (${Object.keys(patch).join(', ') || 'không đổi'})`,
+            }, nowIso);
             return {
               updated: item,
               items: db.listMenuItems({ includeInactive: false }),
@@ -1533,6 +1657,13 @@ function createApiHandler(options = {}) {
             throw new ApiError(404, 'MENU_ITEM_NOT_FOUND', 'Không tìm thấy món ăn trong thực đơn');
           }
           const item = db.softDeleteMenuItem(dishId, nowIso);
+          safeRecordAudit(db, {
+            actor: 'Quản lý',
+            action: 'dish.delete',
+            entity_type: 'menu_item',
+            entity_id: item.id,
+            detail: `Xoá mềm món "${item.name}"`,
+          }, nowIso);
           return {
             updated: item,
             items: db.listMenuItems({ includeInactive: false }),
@@ -1781,6 +1912,7 @@ function createApiHandler(options = {}) {
               portion: dish.portion,
               image_key: dish.image_key,
               image_url: dish.image_url ?? null,
+              allergens: dish.allergens || [],
               is_cutout: dish.is_cutout,
               tab: dish.tab,
               cat: dish.cat,
@@ -1951,6 +2083,7 @@ function createApiHandler(options = {}) {
                 portion: dish.portion,
                 image_key: dish.image_key,
                 image_url: dish.image_url ?? null,
+              allergens: dish.allergens || [],
                 is_cutout: dish.is_cutout,
                 tab: dish.tab,
                 cat: dish.cat,
@@ -2612,6 +2745,7 @@ function createApiHandler(options = {}) {
                 portion: line.portion,
                 image_key: line.image_key,
                 image_url: line.image_url ?? null,
+                allergens: line.allergens || [],
                 is_cutout: line.is_cutout,
                 tab: line.tab,
                 cat: line.cat,
@@ -3039,6 +3173,8 @@ function createApiHandler(options = {}) {
             invoiceLines
           );
 
+          deductBomForInvoiceItems(db, invoiceLines, invoice.invoice_code, clock.iso);
+
           let resIds = [];
           let tblSummary = null;
           if (order.table_id != null) {
@@ -3182,6 +3318,14 @@ function createApiHandler(options = {}) {
                 );
               }
             }
+
+            safeRecordAudit(db, {
+              actor: 'Thu ngân',
+              action: 'order.cancel',
+              entity_type: 'order',
+              entity_id: String(order.id),
+              detail: `Huỷ đơn ${order.order_code} (${order.table_name || 'Mang về'}) — ${reason}`,
+            }, nowIso);
 
             return {
               cancelledOrder: db.getHydratedOrder(order.id),
@@ -3367,6 +3511,15 @@ function createApiHandler(options = {}) {
 
           const updated = db.updateOrderItem(item.id, patch);
           db.updateOrder(order.id, { updated_at: nowIso });
+          if (updated.status === 'cancelled' && prevStatus !== 'cancelled') {
+            safeRecordAudit(db, {
+              actor: 'Thu ngân',
+              action: 'order.void_item',
+              entity_type: 'order_item',
+              entity_id: String(item.id),
+              detail: `Huỷ món "${item.dish_name}" ×${item.qty} (${order.table_name || 'Mang về'}) — ${updated.cancel_reason || 'Không rõ lý do'}`,
+            }, nowIso);
+          }
           const hydrated = db.getHydratedOrder(order.id);
           if (patch.qty !== undefined && patch.qty > item.qty) {
             assertOrderTotalsWithinBounds(hydrated.totals);
@@ -4153,6 +4306,7 @@ function createApiHandler(options = {}) {
                 portion: dish.portion,
                 image_key: dish.image_key,
                 image_url: dish.image_url ?? null,
+              allergens: dish.allergens || [],
                 is_cutout: dish.is_cutout,
                 tab: dish.tab,
                 cat: dish.cat,
@@ -4632,6 +4786,13 @@ function createApiHandler(options = {}) {
             },
             nowIso
           );
+          safeRecordAudit(db, {
+            actor: 'Quản lý',
+            action: 'inventory.adjust',
+            entity_type: 'ingredient',
+            entity_id: String(ingId),
+            detail: `${reason === 'import' ? 'Nhập kho' : reason === 'usage' ? 'Xuất bếp' : reason === 'waste' ? 'Hao hụt' : 'Kiểm kê'} ${existing.name} (${actualDelta > 0 ? '+' : ''}${actualDelta} ${existing.unit})`,
+          }, nowIso);
           return { item: updated, log: createdLog };
         });
         broadcastEvents([{ type: 'inventory:updated', payload: { action: 'adjusted', item, log } }]);
@@ -4975,7 +5136,7 @@ function createApiHandler(options = {}) {
         const shift = db.tx(() => {
           const { current } = db.listShifts();
           if (current) throw new ApiError(409, 'SHIFT_ALREADY_OPEN', 'Đang có ca thu ngân mở — vui lòng chốt ca hiện tại trước khi mở ca mới');
-          return db.insertShift({
+          const created = db.insertShift({
             cashier_name,
             shift_label,
             opening_cash: Math.round(openingCash),
@@ -4984,6 +5145,14 @@ function createApiHandler(options = {}) {
             note,
             opened_at: new Date().toISOString(),
           });
+          safeRecordAudit(db, {
+            actor: cashier_name,
+            action: 'shift.open',
+            entity_type: 'shift',
+            entity_id: String(created.id),
+            detail: `Mở ${shift_label} — Tiền đầu ca ${Math.round(openingCash).toLocaleString('vi-VN')}đ`,
+          }, created.opened_at);
+          return created;
         });
         const liveSummary = db.computeShiftLiveSummary(shift);
         broadcastEvents([{ type: 'shifts:updated', payload: { action: 'opened', shift, liveSummary } }]);
@@ -5006,11 +5175,19 @@ function createApiHandler(options = {}) {
           if (!target || target.status !== 'open') {
             throw new ApiError(404, 'NO_OPEN_SHIFT', 'Không có ca thu ngân đang mở để chốt');
           }
-          return db.closeShift(target.id, {
+          const closed = db.closeShift(target.id, {
             counted_cash: Math.round(countedCash),
             note: String(body.note || '').trim(),
             closed_at: new Date().toISOString(),
           });
+          safeRecordAudit(db, {
+            actor: closed.cashier_name || 'Thu ngân',
+            action: 'shift.close',
+            entity_type: 'shift',
+            entity_id: String(closed.id),
+            detail: `Chốt ${closed.shift_label} — Thực đếm ${Math.round(countedCash).toLocaleString('vi-VN')}đ (chênh lệch ${closed.variance > 0 ? '+' : ''}${Number(closed.variance || 0).toLocaleString('vi-VN')}đ)`,
+          }, closed.closed_at);
+          return closed;
         });
         broadcastEvents([{ type: 'shifts:updated', payload: { action: 'closed', shift: closedShift } }]);
         sendJson(res, 200, { ok: true, shift: closedShift });
@@ -5079,6 +5256,185 @@ function createApiHandler(options = {}) {
         };
         broadcastEvents([{ type: 'modifiers:updated', payload: { action: 'updated', item } }]);
         sendJson(res, 200, { ok: true, item });
+        return true;
+      }
+
+      /* ====================================================================
+         GROUP H: WAVE-4 BOM RECIPES, AUDIT LOGS, HEALTH & BACKUP
+         ==================================================================== */
+
+      // GET /api/admin/recipes
+      if (pathname === '/api/admin/recipes' && method === 'GET') {
+        const dishesRaw = db.listMenuItems({ includeInactive: false });
+        const recipesByDish = {};
+        const dishes = dishesRaw.map((dish) => {
+          const recRows = db.listRecipesForDish(dish.id);
+          const rep = buildRecipeCostReport(dish, recRows);
+          recipesByDish[dish.id] = {
+            dish_id: dish.id,
+            dish_name: dish.name,
+            price: dish.price,
+            cost_price: dish.cost_price,
+            bom_cost: rep.bom_cost,
+            food_cost_pct: rep.food_cost_pct,
+            lines: rep.lines,
+          };
+          return {
+            id: dish.id,
+            name: dish.name,
+            tab: dish.tab,
+            cat: dish.cat,
+            price: dish.price,
+            cost_price: dish.cost_price,
+            bom_cost: rep.bom_cost,
+            food_cost_pct: rep.food_cost_pct,
+            lines: rep.lines,
+          };
+        });
+        sendJson(res, 200, { ok: true, recipesByDish, dishes });
+        return true;
+      }
+
+      // GET /api/admin/recipes/:dishId & PUT /api/admin/recipes/:dishId
+      m = /^\/api\/admin\/recipes\/([^/]+)$/.exec(pathname);
+      if (m && (method === 'GET' || method === 'PUT')) {
+        let dishId;
+        try {
+          dishId = decodeURIComponent(m[1]).trim();
+        } catch (_) {
+          throw new ApiError(400, 'INVALID_MENU_ID', 'Mã món không hợp lệ');
+        }
+        if (method === 'GET') {
+          const dish = db.getMenuItemById(dishId);
+          if (!dish) throw new ApiError(404, 'MENU_ITEM_NOT_FOUND', 'Không tìm thấy món ăn');
+          const rep = buildRecipeCostReport(dish, db.listRecipesForDish(dishId));
+          sendJson(res, 200, {
+            ok: true,
+            dishId,
+            dish,
+            lines: rep.lines,
+            bom_cost: rep.bom_cost,
+            food_cost_pct: rep.food_cost_pct,
+          });
+          return true;
+        }
+        const body = await readJsonBody(req);
+        if (!Array.isArray(body.lines)) {
+          throw new ApiError(400, 'INVALID_RECIPE', 'Danh sách nguyên liệu công thức phải là mảng');
+        }
+        const nowIso = new Date().toISOString();
+        const result = db.tx(() => {
+          const dish = db.getMenuItemById(dishId);
+          if (!dish) throw new ApiError(404, 'MENU_ITEM_NOT_FOUND', 'Không tìm thấy món ăn');
+          const dedup = new Map();
+          for (let i = 0; i < body.lines.length; i++) {
+            const entry = body.lines[i];
+            const ingId = Number(entry && entry.ingredient_id);
+            const qty = toFiniteNumber(entry && entry.qty_per_portion);
+            if (!Number.isSafeInteger(ingId) || ingId < 1 || !Number.isFinite(qty) || qty <= 0) {
+              throw new ApiError(400, 'INVALID_RECIPE_LINE', 'Nguyên liệu hoặc định lượng công thức không hợp lệ (số lượng phải > 0)');
+            }
+            if (!db.getIngredientById(ingId)) {
+              throw new ApiError(404, 'INGREDIENT_NOT_FOUND', `Không tìm thấy nguyên liệu ID ${ingId}`);
+            }
+            dedup.set(ingId, Math.round(((dedup.get(ingId) || 0) + qty) * 10000) / 10000);
+          }
+          const normalizedLines = Array.from(dedup.entries()).map(([ingredient_id, qty_per_portion]) => ({
+            ingredient_id,
+            qty_per_portion,
+          }));
+          const savedRows = db.replaceDishRecipe(dishId, normalizedLines);
+          const rep = buildRecipeCostReport(dish, savedRows);
+          let updatedDish = dish;
+          if (body.sync_cost_price === true) {
+            updatedDish = db.updateMenuItem(dishId, { cost_price: Math.round(rep.bom_cost) }, nowIso);
+          }
+          safeRecordAudit(db, {
+            actor: 'Quản lý',
+            action: 'recipe.update',
+            entity_type: 'recipe',
+            entity_id: dishId,
+            detail: `Cập nhật BOM "${dish.name}" (${normalizedLines.length} NL, giá vốn ${rep.bom_cost.toLocaleString('vi-VN')}đ)${body.sync_cost_price ? ' · đồng bộ giá vốn' : ''}`,
+          }, nowIso);
+          return { dish: updatedDish, rep };
+        });
+        broadcastEvents([
+          { type: 'recipes:updated', payload: { dishId, bom_cost: result.rep.bom_cost } },
+          ...(body.sync_cost_price
+            ? [{ type: 'menu:updated', payload: { action: 'updated', item: result.dish, items: db.listMenuItems({ includeInactive: false }) } }]
+            : []),
+        ]);
+        sendJson(res, 200, {
+          ok: true,
+          dishId,
+          dish: result.dish,
+          lines: result.rep.lines,
+          bom_cost: result.rep.bom_cost,
+          food_cost_pct: result.rep.food_cost_pct,
+        });
+        return true;
+      }
+
+      // GET /api/admin/audit-logs?limit=100&action=
+      if (pathname === '/api/admin/audit-logs' && method === 'GET') {
+        const limitRaw = url.searchParams.get('limit');
+        const limit = limitRaw !== null && limitRaw !== '' ? toFiniteNumber(limitRaw) : 100;
+        const action = String(url.searchParams.get('action') || '').trim();
+        const items = db.listAuditLogs({
+          limit: Number.isFinite(limit) ? limit : 100,
+          action,
+        });
+        sendJson(res, 200, { ok: true, items });
+        return true;
+      }
+
+      // GET /api/health
+      if (pathname === '/api/health' && method === 'GET') {
+        const dishes = db.listMenuItems({ includeInactive: false }).length;
+        const tables = db.listTablesRaw().length;
+        const openOrders = db.listHydratedOrders({ status: 'open' }).length;
+        const lowStock = db.listIngredients().summary.lowStockCount;
+        sendJson(res, 200, {
+          ok: true,
+          status: 'healthy',
+          service: 'huong-viet-pos',
+          version: '2.0.0',
+          storage: db.engine || 'sqlite',
+          uptimeSec: Math.floor(process.uptime()),
+          counts: { dishes, tables, openOrders, lowStock },
+        });
+        return true;
+      }
+
+      // GET /api/admin/backup
+      if (pathname === '/api/admin/backup' && method === 'GET') {
+        const clock = getBusinessClock(new Date());
+        const snapshot = {
+          exported_at: clock.iso,
+          service: 'huong-viet-pos',
+          version: '2.0.0',
+          storage: db.engine || 'sqlite',
+          settings: formatStoreSettings(db.getSettings()),
+          tables: db.listTablesRaw(),
+          menu_items: db.listMenuItems({ includeInactive: true }),
+          ingredients: db.listIngredients({ includeInactive: true }).items,
+          dish_recipes: db.listAllRecipeRows(),
+          staff: db.listStaff().items,
+          customers: db.listCustomers().items,
+          promotions: db.listPromotions({ activeOnly: false }),
+          shifts: db.listShifts().all,
+          audit_logs: db.listAuditLogs({ limit: 200 }),
+          invoices_count: db.queryAllInvoicesSummary().length,
+        };
+        const body = Buffer.from(JSON.stringify(snapshot, null, 2), 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': body.length,
+          'Content-Disposition': `attachment; filename="huong-viet-backup-${clock.business_date}.json"`,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(body);
         return true;
       }
 

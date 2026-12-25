@@ -1490,7 +1490,20 @@ const tests = [
       const { page, monitor } = await ctx.newPage({ width: 1440, height: 900 });
       await page.goto(`${ctx.baseUrl}/pos`, { waitUntil: 'networkidle0', timeout: 12000 });
 
-      await waitForText(page, ['01', '05', '24', '130']);
+      await waitForText(page, ['01', '05', '130']);
+
+      // Desktop POS floor plan paginates cleanly — navigate forward until Bàn 24 is visible
+      const pagerVisible = await page.$eval('#pos-floor-pager', (el) => !el.hidden);
+      assert.strictEqual(pagerVisible, true, 'POS desktop pager #pos-floor-pager should be visible');
+      for (let i = 0; i < 4; i++) {
+        const has24 = await page.$eval('#pos-floor-grid', (el) => (el.innerText || '').includes('24'));
+        if (has24) break;
+        const canNext = await page.$eval('#pos-floor-next', (el) => !el.disabled);
+        if (!canNext) break;
+        await page.click('#pos-floor-next');
+        await sleep(150);
+      }
+      await waitForText(page, ['24'], { selector: '#pos-floor-grid' });
 
       await clickByText(page, ['Phòng riêng']);
       await sleep(200);
@@ -1498,7 +1511,7 @@ const tests = [
 
       await clickByText(page, ['Tất cả']);
       await sleep(200);
-      await waitForText(page, ['01', '12', '24']);
+      await waitForText(page, ['01', '05']);
       monitor.assertClean('/pos floor grid');
     },
   },

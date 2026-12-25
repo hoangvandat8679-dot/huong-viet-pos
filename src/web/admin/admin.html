@@ -368,6 +368,7 @@
           <div class="adm-subtabs" role="tablist" aria-label="Phân mục Hóa đơn và Ca làm">
             <button type="button" role="tab" id="subtab-inv-ledger" class="adm-subtab is-active" data-inv-subtab="ledger" aria-selected="true" aria-controls="inv-pane-ledger">Sổ Hóa đơn</button>
             <button type="button" role="tab" id="subtab-inv-shifts" class="adm-subtab" data-inv-subtab="shifts" aria-selected="false" aria-controls="inv-pane-shifts">Ca thu ngân (Z-Report)</button>
+            <button type="button" role="tab" id="subtab-inv-audit" class="adm-subtab" data-inv-subtab="audit" aria-selected="false" aria-controls="inv-pane-audit">Nhật ký hoạt động</button>
           </div>
 
           <!-- Sub-tab: Sổ Hóa đơn -->
@@ -438,6 +439,39 @@
               </div>
             </div>
           </div>
+
+          <!-- Sub-tab: Nhật ký hoạt động (Audit Trail) -->
+          <div id="inv-pane-audit" class="adm-subpane" hidden>
+            <div class="adm-menu-filters">
+              <label class="hv-search adm-menu-search">
+                <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+                <input type="search" id="audit-search" placeholder="Tìm người thao tác, đối tượng, chi tiết…" autocomplete="off" aria-label="Tìm nhật ký hoạt động">
+              </label>
+              <div class="hv-chips" id="audit-action-chips" role="group" aria-label="Lọc loại thao tác">
+                <button type="button" class="hv-chip is-active" data-audit-cat="all" aria-pressed="true">Tất cả</button>
+                <button type="button" class="hv-chip" data-audit-cat="menu" aria-pressed="false">Món ăn</button>
+                <button type="button" class="hv-chip" data-audit-cat="stock" aria-pressed="false">Kho &amp; BOM</button>
+                <button type="button" class="hv-chip" data-audit-cat="order" aria-pressed="false">Đơn &amp; Bàn</button>
+                <button type="button" class="hv-chip" data-audit-cat="shift" aria-pressed="false">Ca làm</button>
+                <button type="button" class="hv-chip" data-audit-cat="settings" aria-pressed="false">Cài đặt</button>
+              </div>
+              <button type="button" id="btn-refresh-audit" class="hv-btn hv-btn-sm hv-btn-outline">Làm mới</button>
+            </div>
+            <div class="adm-table-wrap">
+              <table class="adm-data-table" aria-label="Nhật ký hoạt động hệ thống">
+                <thead>
+                  <tr>
+                    <th>Thời gian</th>
+                    <th>Người thực hiện</th>
+                    <th>Hành động</th>
+                    <th>Đối tượng</th>
+                    <th>Chi tiết thay đổi</th>
+                  </tr>
+                </thead>
+                <tbody id="audit-tbody"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -467,6 +501,7 @@
           <div class="adm-subtabs" role="tablist" aria-label="Phân mục Thực đơn">
             <button type="button" role="tab" id="subtab-menu-dishes" class="adm-subtab is-active" data-menu-subtab="dishes" aria-selected="true" aria-controls="menu-pane-dishes">Món ăn &amp; Ảnh</button>
             <button type="button" role="tab" id="subtab-menu-modifiers" class="adm-subtab" data-menu-subtab="modifiers" aria-selected="false" aria-controls="menu-pane-modifiers">Khẩu vị &amp; Topping</button>
+            <button type="button" role="tab" id="subtab-menu-bom" class="adm-subtab" data-menu-subtab="bom" aria-selected="false" aria-controls="menu-pane-bom">Công thức (BOM)</button>
           </div>
 
           <!-- Sub-tab: Món ăn & Ảnh -->
@@ -558,6 +593,72 @@
                 </thead>
                 <tbody id="adm-mod-tbody"></tbody>
               </table>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Công thức / Định lượng (BOM) -->
+          <div id="menu-pane-bom" class="adm-subpane" hidden>
+            <div class="adm-bom-layout">
+              <div class="adm-bom-picker-card">
+                <div class="adm-subpanel-head" style="margin-bottom:8px">
+                  <h3>Chọn món định lượng</h3>
+                  <span id="bom-recipe-count" class="adm-muted-sm hv-num">0 món có CT</span>
+                </div>
+                <label class="hv-search" style="margin-bottom:8px;width:100%">
+                  <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+                  <input type="search" id="bom-dish-search" placeholder="Tìm món để xem công thức…" autocomplete="off" aria-label="Tìm món xem công thức">
+                </label>
+                <div id="bom-dish-list" class="adm-bom-dish-list" role="listbox" aria-label="Danh sách món ăn"></div>
+              </div>
+
+              <div class="adm-bom-editor-card">
+                <div class="adm-net-head" style="margin-bottom:10px">
+                  <div>
+                    <span class="hv-eyebrow">ĐỊNH LƯỢNG NGUYÊN LIỆU / 1 PHẦN</span>
+                    <h3 id="bom-active-dish-title" style="margin:2px 0 0;font-size:1.12rem;color:var(--hv-ink)">Chọn một món bên trái</h3>
+                  </div>
+                  <button type="button" id="btn-bom-add-line" class="hv-btn hv-btn-sm hv-btn-outline">+ Thêm nguyên liệu</button>
+                </div>
+
+                <div class="adm-bom-kpis">
+                  <div class="adm-mini-stat">
+                    <span>Giá bán hiện tại</span>
+                    <strong id="bom-kpi-price" class="hv-num">0đ</strong>
+                  </div>
+                  <div class="adm-mini-stat">
+                    <span>Giá vốn công thức (BOM)</span>
+                    <strong id="bom-kpi-cost" class="hv-num">0đ</strong>
+                  </div>
+                  <div class="adm-mini-stat" id="bom-kpi-fc-card">
+                    <span>Tỷ lệ Food Cost %</span>
+                    <strong id="bom-kpi-fc" class="hv-num">—</strong>
+                  </div>
+                </div>
+
+                <div class="adm-table-wrap adm-table-compact">
+                  <table class="adm-data-table" aria-label="Chi tiết định lượng nguyên liệu">
+                    <thead>
+                      <tr>
+                        <th>Nguyên liệu</th>
+                        <th class="is-num">Định lượng / phần</th>
+                        <th>ĐVT</th>
+                        <th class="is-num">Đơn giá vốn</th>
+                        <th class="is-num">Thành tiền</th>
+                        <th class="is-end">Xoá</th>
+                      </tr>
+                    </thead>
+                    <tbody id="bom-lines-tbody"></tbody>
+                  </table>
+                </div>
+
+                <div class="adm-bom-footer">
+                  <label class="adm-safety-gate" for="bom-sync-cost-chk" style="padding:8px 12px;background:#fff">
+                    <input type="checkbox" id="bom-sync-cost-chk" checked>
+                    <span>Đồng bộ giá vốn công thức (BOM) vào <em>Giá vốn món</em> khi lưu</span>
+                  </label>
+                  <button type="button" id="btn-bom-save" class="hv-btn hv-btn-gold">Lưu công thức</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1049,6 +1150,41 @@
               <p class="adm-muted-sm">Mã QR được tạo offline theo chuẩn EMVCo/VietQRPayload. Khi thu ngân chọn Chuyển khoản trên POS, thông tin này hiển thị trực tiếp cho khách quét.</p>
             </aside>
           </div>
+
+          <div class="adm-subpanel adm-mt-14" id="settings-health-card">
+            <div class="adm-subpanel-head adm-invoices-head">
+              <div>
+                <h3>Sao lưu &amp; Hệ thống</h3>
+                <span class="adm-muted-sm">Giám sát trạng thái máy chủ, cơ sở dữ liệu và tải bản sao lưu toàn bộ dữ liệu (.json)</span>
+              </div>
+              <div class="adm-head-actions">
+                <button type="button" id="btn-refresh-health" class="hv-btn hv-btn-sm hv-btn-outline">Kiểm tra hệ thống</button>
+                <button type="button" id="btn-download-backup" class="hv-btn hv-btn-sm hv-btn-gold">Tải bản sao lưu (.json)</button>
+              </div>
+            </div>
+            <div class="adm-health-grid" id="health-metrics-grid">
+              <div class="adm-health-item">
+                <span>Trạng thái</span>
+                <strong id="health-status"><span class="adm-status-pill st-ok">Đang kiểm tra…</span></strong>
+              </div>
+              <div class="adm-health-item">
+                <span>Lưu trữ &amp; Phiên bản</span>
+                <strong id="health-storage" class="hv-num">—</strong>
+              </div>
+              <div class="adm-health-item">
+                <span>Thời gian hoạt động</span>
+                <strong id="health-uptime" class="hv-num">—</strong>
+              </div>
+              <div class="adm-health-item">
+                <span>Món ăn / Bàn</span>
+                <strong id="health-catalog" class="hv-num">—</strong>
+              </div>
+              <div class="adm-health-item">
+                <span>Đơn mở / Kho thấp</span>
+                <strong id="health-ops" class="hv-num">—</strong>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
     </main>
@@ -1198,6 +1334,20 @@
         <div class="adm-form-field">
           <label for="dish-description" class="hv-label">Mô tả</label>
           <textarea id="dish-description" name="description" class="hv-textarea" rows="2" maxlength="300" placeholder="Mô tả nguyên liệu và hương vị đặc trưng…"></textarea>
+        </div>
+
+        <div class="adm-form-field">
+          <span class="hv-label">Cảnh báo dị ứng &amp; khẩu vị ăn kiêng</span>
+          <div id="dish-allergens-grid" class="adm-allergen-picker" role="group" aria-label="Chọn cảnh báo dị ứng">
+            <label class="adm-alg-opt"><input type="checkbox" name="allergen" value="spicy"><span>Cay</span></label>
+            <label class="adm-alg-opt"><input type="checkbox" name="allergen" value="peanut"><span>Đậu phộng</span></label>
+            <label class="adm-alg-opt"><input type="checkbox" name="allergen" value="shellfish"><span>Hải sản / Tôm</span></label>
+            <label class="adm-alg-opt"><input type="checkbox" name="allergen" value="fish_sauce"><span>Nước mắm / Cá</span></label>
+            <label class="adm-alg-opt"><input type="checkbox" name="allergen" value="gluten"><span>Gluten</span></label>
+            <label class="adm-alg-opt"><input type="checkbox" name="allergen" value="dairy"><span>Sữa</span></label>
+            <label class="adm-alg-opt"><input type="checkbox" name="allergen" value="egg"><span>Trứng</span></label>
+            <label class="adm-alg-opt is-veg"><input type="checkbox" name="allergen" value="vegetarian"><span>Món chay</span></label>
+          </div>
         </div>
 
         <div id="dish-danger-zone" class="adm-danger-zone" hidden>

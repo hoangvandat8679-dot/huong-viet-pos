@@ -979,8 +979,9 @@
       const countAdded = state.stagedItems.reduce((a, s) => a + s.qty, 0);
       const targetLabel = getSelectionTargetLabel();
       state.stagedItems = [];
-      closeDialog(dom.dlgAddItem);
       await loadPosBootstrap();
+      state.busy = false;
+      closeDialog(dom.dlgAddItem);
       HV.toast(`Đã thêm ${countAdded} món vào ${targetLabel}`, 'success');
     } catch (err) {
       HV.toast(err.message || 'Không thể thêm món vào đơn', 'error');
@@ -1851,6 +1852,44 @@
 
   document.getElementById('btn-open-add-item')?.addEventListener('click', openAddItemModal);
   document.getElementById('btn-open-shift')?.addEventListener('click', openShiftModal);
+
+  const togglePosShortcuts = (forceOpen) => {
+    const dlg = document.getElementById('dlg-pos-shortcuts');
+    if (!dlg) return;
+    const shouldOpen = forceOpen !== undefined ? forceOpen : !dlg.open;
+    if (shouldOpen) openDialog(dlg);
+    else closeDialog(dlg);
+  };
+  document.getElementById('btn-pos-shortcuts')?.addEventListener('click', () => togglePosShortcuts(true));
+
+  const onPosKeydown = (e) => {
+    const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
+    const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
+    if (e.key === 'F2') {
+      e.preventDefault();
+      openAddItemModal();
+      return;
+    }
+    if (e.key === 'F4') {
+      e.preventDefault();
+      openShiftModal();
+      return;
+    }
+    if (e.key === 'F8') {
+      e.preventDefault();
+      if (state.activeOrder) openCheckoutModal();
+      else HV.toast('Vui lòng chọn bàn có đơn mở để thanh toán', 'warn');
+      return;
+    }
+    if (!isTyping && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === '?') {
+      e.preventDefault();
+      togglePosShortcuts();
+    }
+  };
+  window.addEventListener('keydown', onPosKeydown);
+  if (typeof window.__HV_REGISTER_DISPOSE__ === 'function') {
+    window.__HV_REGISTER_DISPOSE__(() => window.removeEventListener('keydown', onPosKeydown));
+  }
   dom.btnClearStaged?.addEventListener('click', () => {
     state.stagedItems = [];
     renderMenuCatalog();

@@ -192,7 +192,7 @@
     return { pendingQty, cookingQty, readyQty, tickets, dishes, readyItems };
   }
 
-  function renderTicketCard(ticket) {
+  function renderTicketCard(ticket, ticketIdx = -1) {
     const { order, roundNo, earliestOrderedAt, items } = ticket;
     const secs = HV.elapsedSeconds(earliestOrderedAt);
     const slaLvl = HV.slaLevel(secs, 300, 600);
@@ -204,13 +204,18 @@
     const hasPending = items.some((i) => i.status === 'pending');
     const tableAttr = order.order_type === 'takeaway' ? 'MV' : String(order.table_code || '');
     const zoneLabel = order.zone || (order.order_type === 'takeaway' ? 'Mang về' : 'Sân vườn');
+    const bumpNum = ticketIdx >= 0 && ticketIdx < 9 ? ticketIdx + 1 : 0;
+    const bumpKeyHtml = bumpNum ? `<kbd class="hv-kbd hv-kbd-hint" title="Nhấn phím ${bumpNum} để xử lý phiếu">${bumpNum}</kbd>` : '';
 
     const itemsHtml = items
       .map((item) => {
         const custHtml = HV.renderItemCustomizationHtml
           ? HV.renderItemCustomizationHtml(item, order, { excludeOrderNote: true })
           : '';
-        const isCut = Boolean(Number(item.is_cutout));
+        const algHtml = HV.renderAllergenBadgesHtml
+          ? HV.renderAllergenBadgesHtml(item.allergens, { compact: true })
+          : '';
+        const isCut = Boolean(Number(item.is_cutout)) && !item.image_url;
         const stBadge =
           item.status === 'cooking'
             ? '<span class="hv-badge hv-badge-cooking">Đang nấu</span>'
@@ -235,6 +240,7 @@
                   ${stBadge}
                 </div>
                 <span class="kds-portion">${esc(item.portion || '1 phần')} · SL: ${Number(item.qty) || 1}</span>
+                ${algHtml}
               </div>
             </div>
             ${custHtml}
@@ -268,6 +274,7 @@
         <header class="kds-ticket-head">
           <div class="kds-table-meta">
             <div class="kds-table-title">
+              ${bumpKeyHtml}
               <span class="kds-table-badge">${esc(formatTableHeading(order))}</span>
               <span class="kds-round-pill">Lượt ${roundNo}</span>
             </div>
@@ -427,7 +434,7 @@
       dom.grid.innerHTML =
         state.viewMode === 'dish'
           ? visible.map(renderAggDishCard).join('')
-          : visible.map(renderTicketCard).join('');
+          : visible.map((t, idx) => renderTicketCard(t, idx)).join('');
       if ((!hasAnimatedInitial || opts.animate) && HV.animateEnter) {
         hasAnimatedInitial = true;
         HV.animateEnter('.kds-ticket', { root: dom.grid, stagger: 36, duration: 280 });
@@ -603,7 +610,85 @@
     loadOpenOrders();
   });
 
+  const toggleKdsShortcuts = (forceOpen) => {
+    const dlg = document.getElementById('dlg-kds-shortcuts');
+    if (!dlg) return;
+    const shouldOpen = forceOpen !== undefined ? forceOpen : !dlg.open;
+    if (shouldOpen) {
+      if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
+      else dlg.setAttribute('open', '');
+    } else {
+      if (typeof dlg.close === 'function') { if (dlg.open) dlg.close(); }
+      else dlg.removeAttribute('open');
+    }
+  };
+
+  document.getElementById('kds-shortcuts-btn')?.addEventListener('click', () => toggleKdsShortcuts(true));
+
+  const onKdsKeydown = (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
+
+    const k = e.key;
+    if (k === '?') {
+      e.preventDefault();
+      toggleKdsShortcuts();
+      return;
+    }
+    if (k === 'r' || k === 'R') {
+      e.preventDefault();
+      loadOpenOrders();
+      return;
+    }
+    if (k === 'f' || k === 'F') {
+      e.preventDefault();
+      dom.search?.focus();
+      return;
+    }
+    if (k === 'v' || k === 'V') {
+      e.preventDefault();
+      state.page = 0;
+      setViewMode(state.viewMode === 'ticket' ? 'dish' : 'ticket');
+      return;
+    }
+    if (k === 'a' || k === 'A') {
+      e.preventDefault();
+      const next = !HV.isSoundEnabled();
+      HV.setSoundEnabled(next);
+      syncSoundButton();
+      if (next) HV.playChime('ready');
+      return;
+    }
+    if (/^[1-9]$/.test(k) && state.viewMode === 'ticket') {
+      const idx = Number(k) - 1;
+      const cards = dom.grid ? dom.grid.querySelectorAll('.kds-ticket') : [];
+      const card = cards[idx];
+      if (!card) return;
+      e.preventDefault();
+      const cookAllBtn = card.querySelector('[data-batch-act="start_cooking"]');
+      const outBtn = card.querySelector('[data-batch-act="transfer_to_hall"]');
+      const btn = cookAllBtn || outBtn;
+      if (btn) btn.click();
+    }
+  };
+
+  window.addEventListener('keydown', onKdsKeydown);
+  if (typeof window.__HV_REGISTER_DISPOSE__ === 'function') {
+    window.__HV_REGISTER_DISPOSE__(() => window.removeEventListener('keydown', onKdsKeydown));
+  }
+
   scopeRoot.addEventListener('click', (e) => {
+    const closeSc = e.target.closest('[data-close-kds-dlg]');
+    if (closeSc) {
+      const dlg = document.getElementById(closeSc.getAttribute('data-close-kds-dlg'));
+      if (dlg) {
+        if (typeof dlg.close === 'function') { if (dlg.open) dlg.close(); }
+        else dlg.removeAttribute('open');
+      }
+      return;
+    }
+
     const itemBtn = e.target.closest('[data-item-act]');
     if (itemBtn) {
       const act = itemBtn.getAttribute('data-item-act');

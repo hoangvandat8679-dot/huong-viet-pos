@@ -147,14 +147,24 @@
     ledgerStatus: 'all',
     ledgerMethod: 'all',
     shiftsData: { current: null, history: [], liveSummary: null },
+    auditLogs: [],
+    auditFilter: 'all',
+    auditSearch: '',
 
-    // Inventory
+    // BOM Recipes
+    recipesByDish: {},
+    bomDishId: '',
+    bomDishSearch: '',
+    bomDraftLines: [],
+
+    // Inventory & Health
     inventory: [],
     inventoryLogs: [],
     invSearch: '',
     invFilter: 'all',
     invCategory: 'all',
     invLogsVisible: true,
+    health: null,
 
     // CRM (Reservations & Customers)
     reservations: [],
@@ -264,8 +274,10 @@
     else if (target === 'invoices') {
       loadLedgerInvoices({ silent: true });
       loadShifts({ silent: true });
+      if (state.invSubtab === 'audit') loadAuditLogs({ silent: true });
     } else if (target === 'menu') {
       loadModifiers({ silent: true });
+      if (state.menuSubtab === 'bom') loadRecipes({ silent: true });
     } else if (target === 'inventory') {
       loadInventory({ silent: true });
     } else if (target === 'crm') {
@@ -277,28 +289,37 @@
       loadPromotions({ silent: true });
     } else if (target === 'settings') {
       loadStoreSettings({ silent: true });
+      loadHealth({ silent: true });
     }
   }
 
   function switchInvSubtab(sub) {
-    state.invSubtab = sub === 'shifts' ? 'shifts' : 'ledger';
+    state.invSubtab = ['shifts', 'audit'].includes(sub) ? sub : 'ledger';
     $('subtab-inv-ledger')?.classList.toggle('is-active', state.invSubtab === 'ledger');
     $('subtab-inv-ledger')?.setAttribute('aria-selected', state.invSubtab === 'ledger' ? 'true' : 'false');
     $('subtab-inv-shifts')?.classList.toggle('is-active', state.invSubtab === 'shifts');
     $('subtab-inv-shifts')?.setAttribute('aria-selected', state.invSubtab === 'shifts' ? 'true' : 'false');
+    $('subtab-inv-audit')?.classList.toggle('is-active', state.invSubtab === 'audit');
+    $('subtab-inv-audit')?.setAttribute('aria-selected', state.invSubtab === 'audit' ? 'true' : 'false');
     if ($('inv-pane-ledger')) $('inv-pane-ledger').hidden = state.invSubtab !== 'ledger';
     if ($('inv-pane-shifts')) $('inv-pane-shifts').hidden = state.invSubtab !== 'shifts';
+    if ($('inv-pane-audit')) $('inv-pane-audit').hidden = state.invSubtab !== 'audit';
+    if (state.invSubtab === 'audit') loadAuditLogs({ silent: true });
   }
 
   function switchMenuSubtab(sub) {
-    state.menuSubtab = sub === 'modifiers' ? 'modifiers' : 'dishes';
+    state.menuSubtab = ['modifiers', 'bom'].includes(sub) ? sub : 'dishes';
     $('subtab-menu-dishes')?.classList.toggle('is-active', state.menuSubtab === 'dishes');
     $('subtab-menu-dishes')?.setAttribute('aria-selected', state.menuSubtab === 'dishes' ? 'true' : 'false');
     $('subtab-menu-modifiers')?.classList.toggle('is-active', state.menuSubtab === 'modifiers');
     $('subtab-menu-modifiers')?.setAttribute('aria-selected', state.menuSubtab === 'modifiers' ? 'true' : 'false');
+    $('subtab-menu-bom')?.classList.toggle('is-active', state.menuSubtab === 'bom');
+    $('subtab-menu-bom')?.setAttribute('aria-selected', state.menuSubtab === 'bom' ? 'true' : 'false');
     if ($('menu-pane-dishes')) $('menu-pane-dishes').hidden = state.menuSubtab !== 'dishes';
     if ($('menu-pane-modifiers')) $('menu-pane-modifiers').hidden = state.menuSubtab !== 'modifiers';
+    if ($('menu-pane-bom')) $('menu-pane-bom').hidden = state.menuSubtab !== 'bom';
     if (state.menuSubtab === 'modifiers') loadModifiers({ silent: true });
+    if (state.menuSubtab === 'bom') loadRecipes({ silent: true });
   }
 
   function switchCrmSubtab(sub) {
@@ -1006,6 +1027,39 @@
     } catch (_) {}
   }
 
+  const ALLERGEN_LABELS = {
+    spicy: { label: 'Cay', cls: 'is-spicy' },
+    peanut: { label: 'Đậu phộng', cls: '' },
+    shellfish: { label: 'Hải sản', cls: '' },
+    fish_sauce: { label: 'Nước mắm', cls: 'is-mild' },
+    gluten: { label: 'Gluten', cls: '' },
+    dairy: { label: 'Sữa', cls: 'is-mild' },
+    egg: { label: 'Trứng', cls: 'is-mild' },
+    vegetarian: { label: 'Chay', cls: 'is-veg' },
+  };
+
+  function parseDishAllergens(raw) {
+    if (Array.isArray(raw)) return raw.map((x) => String(x || '').trim()).filter(Boolean);
+    if (typeof raw === 'string' && raw.trim().startsWith('[')) {
+      try {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return arr.map((x) => String(x || '').trim()).filter(Boolean);
+      } catch (_) {}
+    }
+    return [];
+  }
+
+  function renderAllergenPills(raw) {
+    const list = parseDishAllergens(raw);
+    if (!list.length) return '';
+    return `<div class="adm-alg-pills">${list
+      .map((k) => {
+        const meta = ALLERGEN_LABELS[k] || { label: k, cls: 'is-mild' };
+        return `<span class="adm-alg-pill ${meta.cls}">${esc(meta.label)}</span>`;
+      })
+      .join('')}</div>`;
+  }
+
   function renderMenuTable() {
     const tbody = $('adm-menu-tbody');
     if (!tbody) return;
@@ -1032,6 +1086,7 @@
 
     tbody.innerHTML = filtered
       .map((d) => {
+
         const avail = isAvail(d.available);
         const imgUrl = HV.dishImageSrc ? HV.dishImageSrc(d) : HV.imgSrc(d.image_key);
         const price = num(d.price);
@@ -1047,6 +1102,7 @@
                 <div class="adm-dish-info">
                   <strong>${esc(d.name)}</strong>
                   ${d.description ? `<small>${esc(d.description)}</small>` : ''}
+                  ${renderAllergenPills(d.allergens)}
                 </div>
               </div>
             </td>
@@ -1062,6 +1118,7 @@
             </td>
             <td class="is-end">
               <div class="adm-row-actions">
+                <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="open-bom" data-id="${esc(d.id)}" title="Xem / sửa công thức định lượng">BOM</button>
                 <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-dish" data-id="${esc(d.id)}">Sửa / Ảnh</button>
                 <button type="button" class="adm-more-btn" data-act="more-dish" data-id="${esc(d.id)}" aria-label="Tuỳ chọn khác cho ${esc(d.name)}">${icon('more', 16) || '⋯'}</button>
               </div>
@@ -1118,6 +1175,10 @@
       $('dish-cost-price').value = dish && dish.cost_price != null ? String(num(dish.cost_price)) : '';
     }
     $('dish-description').value = dish ? String(dish.description || '') : '';
+    const dishAllergens = new Set(parseDishAllergens(dish?.allergens));
+    for (const cb of document.querySelectorAll('#dish-allergens-grid input[name="allergen"]')) {
+      cb.checked = dishAllergens.has(cb.value);
+    }
     const existingUrl = dish && dish.image_url ? String(dish.image_url).trim() : '';
     $('dish-image-url').value = existingUrl;
     if ($('dish-image-url-input')) {
@@ -1152,6 +1213,9 @@
       finalImageUrl = rawCustomUrl;
     }
     const costRaw = ($('dish-cost-price')?.value || '').trim();
+    const allergens = Array.from(document.querySelectorAll('#dish-allergens-grid input[name="allergen"]:checked')).map(
+      (cb) => cb.value
+    );
     const payload = {
       name: $('dish-name').value.trim(),
       tab: $('dish-tab').value,
@@ -1162,6 +1226,7 @@
       image_key: $('dish-image-key').value || 'pho_bo',
       image_url: finalImageUrl,
       description: $('dish-description').value.trim(),
+      allergens,
     };
     try {
       if (editId) {
@@ -2663,6 +2728,10 @@
       if (!dish) return;
       const act = btn.getAttribute('data-act');
       if (act === 'toggle-stock') toggleDishStock(dish.id);
+      else if (act === 'open-bom') {
+        switchMenuSubtab('bom');
+        selectBomDish(dish.id);
+      }
       else if (act === 'edit-dish') openDishDialog(dish);
       else if (act === 'more-dish') {
         const avail = isAvail(dish.available);
@@ -2931,6 +3000,360 @@
       $(id)?.addEventListener('input', renderVietQrPreview);
     }
     $('btn-save-settings')?.addEventListener('click', saveStoreSettings);
+    $('btn-refresh-health')?.addEventListener('click', () => loadHealth({ silent: false }));
+    $('btn-download-backup')?.addEventListener('click', downloadBackupJson);
+
+    // Wave-4: Audit Logs listeners
+    $('btn-refresh-audit')?.addEventListener('click', () => loadAuditLogs({ silent: false }));
+    $('audit-search')?.addEventListener('input', (e) => { state.auditSearch = e.target.value; renderAuditLogs(); });
+    $('audit-action-chips')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-audit-cat]');
+      if (!chip) return;
+      state.auditFilter = chip.dataset.auditCat;
+      for (const b of document.querySelectorAll('#audit-action-chips [data-audit-cat]')) {
+        const on = b === chip; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      renderAuditLogs();
+    });
+
+    // Wave-4: BOM Recipe Costing listeners
+    $('bom-dish-search')?.addEventListener('input', (e) => { state.bomDishSearch = e.target.value; renderBomDishList(); });
+    $('bom-dish-list')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-bom-dish-id]');
+      if (btn) selectBomDish(btn.getAttribute('data-bom-dish-id'));
+    });
+    $('btn-bom-add-line')?.addEventListener('click', () => {
+      if (!state.bomDishId) {
+        HV.toast('Vui lòng chọn một món ăn trước', 'warn');
+        return;
+      }
+      if (!state.inventory.length) {
+        HV.toast('Chưa có nguyên liệu trong kho để thêm định lượng', 'warn');
+        return;
+      }
+      const existing = new Set(state.bomDraftLines.map((l) => String(l.ingredient_id)));
+      const pick = state.inventory.find((i) => !existing.has(String(i.id))) || state.inventory[0];
+      state.bomDraftLines.push({ ingredient_id: pick.id, qty_per_portion: 0.1 });
+      renderBomEditor();
+    });
+    $('bom-lines-tbody')?.addEventListener('change', (e) => {
+      const sel = e.target.closest('[data-bom-ing-idx]');
+      if (sel) {
+        const idx = Number(sel.dataset.bomIngIdx);
+        if (state.bomDraftLines[idx]) {
+          state.bomDraftLines[idx].ingredient_id = sel.value;
+          renderBomEditor();
+        }
+      }
+    });
+    $('bom-lines-tbody')?.addEventListener('input', (e) => {
+      const inp = e.target.closest('[data-bom-qty-idx]');
+      if (inp) {
+        const idx = Number(inp.dataset.bomQtyIdx);
+        if (state.bomDraftLines[idx]) {
+          state.bomDraftLines[idx].qty_per_portion = Math.max(0, num(inp.value));
+          updateBomTotalsOnly();
+        }
+      }
+    });
+    $('bom-lines-tbody')?.addEventListener('click', (e) => {
+      const rm = e.target.closest('[data-bom-rm-idx]');
+      if (!rm) return;
+      const idx = Number(rm.dataset.bomRmIdx);
+      state.bomDraftLines.splice(idx, 1);
+      renderBomEditor();
+    });
+    $('btn-bom-save')?.addEventListener('click', saveBomRecipe);
+  }
+
+  /* ========================================================================
+     13. WAVE-4: AUDIT LOGS, BOM RECIPES & SYSTEM HEALTH / BACKUP
+     ======================================================================== */
+  const AUDIT_ACTION_META = {
+    'dish.create': { label: 'Thêm món', cat: 'menu', cls: 'st-ok' },
+    'dish.update': { label: 'Sửa món', cat: 'menu', cls: 'st-info' },
+    'dish.delete': { label: 'Xoá món', cat: 'menu', cls: 'st-danger' },
+    'dish.restore': { label: 'Khôi phục món', cat: 'menu', cls: 'st-ok' },
+    'table.delete': { label: 'Xoá bàn', cat: 'order', cls: 'st-danger' },
+    'order.cancel': { label: 'Huỷ đơn', cat: 'order', cls: 'st-danger' },
+    'order.void_item': { label: 'Huỷ món', cat: 'order', cls: 'st-warn' },
+    'inventory.adjust': { label: 'Điều chỉnh kho', cat: 'stock', cls: 'st-info' },
+    'recipe.update': { label: 'Cập nhật BOM', cat: 'stock', cls: 'st-ok' },
+    'shift.open': { label: 'Mở ca', cat: 'shift', cls: 'st-ok' },
+    'shift.close': { label: 'Chốt ca', cat: 'shift', cls: 'st-warn' },
+    'settings.update': { label: 'Đổi cài đặt', cat: 'settings', cls: 'st-info' },
+  };
+
+  async function loadAuditLogs(opts = {}) {
+    try {
+      const res = await HV.get('/api/admin/audit-logs', { limit: 100 });
+      state.auditLogs = Array.isArray(res.items) ? res.items : [];
+      renderAuditLogs();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải nhật ký hoạt động', 'error');
+    }
+  }
+
+  function renderAuditLogs() {
+    const tbody = $('audit-tbody');
+    if (!tbody) return;
+    const qFold = HV.fold(state.auditSearch);
+    const list = state.auditLogs.filter((lg) => {
+      const meta = AUDIT_ACTION_META[lg.action] || { label: lg.action, cat: 'other', cls: 'st-empty' };
+      if (state.auditFilter !== 'all' && meta.cat !== state.auditFilter) return false;
+      if (qFold && !HV.fold(`${lg.actor || ''} ${lg.action || ''} ${meta.label} ${lg.entity_type || ''} ${lg.entity_id || ''} ${lg.detail || ''}`).includes(qFold)) {
+        return false;
+      }
+      return true;
+    });
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:24px;" class="hv-muted">Chưa có nhật ký hoạt động khớp bộ lọc.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = list
+      .map((lg) => {
+        const meta = AUDIT_ACTION_META[lg.action] || { label: lg.action || 'Thao tác', cls: 'st-empty' };
+        const ent = [lg.entity_type, lg.entity_id].filter(Boolean).join(' #');
+        return `
+          <tr>
+            <td class="hv-num" style="font-size:0.78rem;white-space:nowrap">${esc(HV.formatDateTime(lg.created_at))}</td>
+            <td><strong>${esc(lg.actor || 'Hệ thống')}</strong></td>
+            <td><span class="adm-status-pill ${meta.cls}">${esc(meta.label)}</span></td>
+            <td class="hv-num" style="font-size:0.78rem">${esc(ent || '—')}</td>
+            <td style="font-size:0.82rem">${esc(lg.detail || '—')}</td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  async function loadRecipes(opts = {}) {
+    try {
+      const [recRes] = await Promise.all([
+        HV.get('/api/admin/recipes'),
+        state.inventory.length ? Promise.resolve() : loadInventory({ silent: true }),
+      ]);
+      const map = {};
+      if (recRes && recRes.recipesByDish && typeof recRes.recipesByDish === 'object') {
+        Object.assign(map, recRes.recipesByDish);
+      }
+      if (Array.isArray(recRes?.dishes)) {
+        for (const d of recRes.dishes) {
+          if (d && d.id && Array.isArray(d.lines)) map[d.id] = d.lines;
+        }
+      }
+      state.recipesByDish = map;
+      if (!state.bomDishId) {
+        const firstWithRecipe = state.menu.find((d) => Array.isArray(map[d.id]) && map[d.id].length > 0);
+        state.bomDishId = firstWithRecipe ? firstWithRecipe.id : (state.menu[0]?.id || '');
+      }
+      selectBomDish(state.bomDishId, { keepDraft: false });
+      renderBomDishList();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải công thức định lượng (BOM)', 'error');
+    }
+  }
+
+  function selectBomDish(dishId, opts = {}) {
+    state.bomDishId = String(dishId || '');
+    const rawLines = state.recipesByDish[state.bomDishId];
+    if (!opts.keepDraft) {
+      state.bomDraftLines = Array.isArray(rawLines)
+        ? rawLines.map((l) => ({
+            ingredient_id: l.ingredient_id,
+            qty_per_portion: num(l.qty_per_portion),
+          }))
+        : [];
+    }
+    renderBomDishList();
+    renderBomEditor();
+  }
+
+  function renderBomDishList() {
+    const listEl = $('bom-dish-list');
+    if (!listEl) return;
+    const withRecipeCount = state.menu.filter((d) => Array.isArray(state.recipesByDish[d.id]) && state.recipesByDish[d.id].length > 0).length;
+    if ($('bom-recipe-count')) $('bom-recipe-count').textContent = `${withRecipeCount} món có CT`;
+
+    const qFold = HV.fold(state.bomDishSearch);
+    const items = state.menu.filter((d) => {
+      if (d.active === 0 || d.active === false) return false;
+      if (qFold && !HV.fold(`${d.name} ${d.cat || ''} ${d.tab || ''}`).includes(qFold)) return false;
+      return true;
+    });
+
+    listEl.innerHTML = items
+      .map((d) => {
+        const cnt = Array.isArray(state.recipesByDish[d.id]) ? state.recipesByDish[d.id].length : 0;
+        const active = d.id === state.bomDishId;
+        return `
+          <button type="button" class="adm-bom-dish-btn ${active ? 'is-active' : ''}" data-bom-dish-id="${esc(d.id)}" role="option" aria-selected="${active ? 'true' : 'false'}">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.name)}</span>
+            <span class="adm-bom-dish-meta ${cnt > 0 ? 'has-recipe' : ''} hv-num">${cnt > 0 ? `${cnt} NL` : 'Trống'}</span>
+          </button>
+        `;
+      })
+      .join('');
+  }
+
+  function computeBomCost() {
+    const ingMap = new Map(state.inventory.map((i) => [String(i.id), i]));
+    let total = 0;
+    for (const line of state.bomDraftLines) {
+      const ing = ingMap.get(String(line.ingredient_id));
+      if (ing) total += num(line.qty_per_portion) * num(ing.unit_cost);
+    }
+    return Math.round(total);
+  }
+
+  function updateBomTotalsOnly() {
+    const dish = state.menu.find((d) => d.id === state.bomDishId);
+    const price = num(dish?.price);
+    const cost = computeBomCost();
+    const fcPct = price > 0 ? (cost / price) * 100 : 0;
+    if ($('bom-kpi-price')) $('bom-kpi-price').textContent = HV.vnd(price);
+    if ($('bom-kpi-cost')) $('bom-kpi-cost').textContent = HV.vnd(cost);
+    if ($('bom-kpi-fc')) $('bom-kpi-fc').textContent = price > 0 && cost > 0 ? `${fcPct.toFixed(1)}%` : '—';
+    const card = $('bom-kpi-fc-card');
+    if (card) {
+      card.classList.remove('is-ok', 'is-danger');
+      if (cost > 0 && price > 0) {
+        if (fcPct < 35) card.classList.add('is-ok');
+        else if (fcPct > 40) card.classList.add('is-danger');
+      }
+    }
+    const ingMap = new Map(state.inventory.map((i) => [String(i.id), i]));
+    for (const td of document.querySelectorAll('#bom-lines-tbody [data-bom-line-total]')) {
+      const idx = Number(td.getAttribute('data-bom-line-total'));
+      const line = state.bomDraftLines[idx];
+      const ing = line ? ingMap.get(String(line.ingredient_id)) : null;
+      td.textContent = HV.vnd(Math.round(num(line?.qty_per_portion) * num(ing?.unit_cost)));
+    }
+  }
+
+  function renderBomEditor() {
+    const dish = state.menu.find((d) => d.id === state.bomDishId);
+    if ($('bom-active-dish-title')) {
+      $('bom-active-dish-title').textContent = dish ? `${dish.name} (${HV.vnd(dish.price)})` : 'Chọn một món bên trái';
+    }
+    const tbody = $('bom-lines-tbody');
+    if (!tbody) return;
+    if (!dish) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:20px;" class="hv-muted">Chọn một món ăn bên trái để xem hoặc chỉnh sửa định lượng.</td></tr>`;
+      updateBomTotalsOnly();
+      return;
+    }
+    if (!state.bomDraftLines.length) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:22px;" class="hv-muted">Chưa có nguyên liệu nào trong công thức. Nhấn <strong>+ Thêm nguyên liệu</strong> để thiết lập BOM.</td></tr>`;
+      updateBomTotalsOnly();
+      return;
+    }
+    const ingMap = new Map(state.inventory.map((i) => [String(i.id), i]));
+    const optionsHtml = (selectedId) =>
+      state.inventory
+        .map((i) => `<option value="${esc(i.id)}" ${String(i.id) === String(selectedId) ? 'selected' : ''}>${esc(i.name)} (${esc(i.unit)})</option>`)
+        .join('');
+
+    tbody.innerHTML = state.bomDraftLines
+      .map((line, idx) => {
+        const ing = ingMap.get(String(line.ingredient_id));
+        const unit = ing?.unit || '—';
+        const unitCost = num(ing?.unit_cost);
+        const lineTotal = Math.round(num(line.qty_per_portion) * unitCost);
+        return `
+          <tr>
+            <td><select class="hv-select hv-input-sm adm-bom-ing-select" data-bom-ing-idx="${idx}" aria-label="Nguyên liệu dòng ${idx + 1}">${optionsHtml(line.ingredient_id)}</select></td>
+            <td class="is-num"><input type="number" class="adm-bom-qty-input hv-num" data-bom-qty-idx="${idx}" min="0" step="0.01" value="${num(line.qty_per_portion)}" aria-label="Định lượng dòng ${idx + 1}"></td>
+            <td>${esc(unit)}</td>
+            <td class="is-num hv-num">${esc(HV.vnd(unitCost))}</td>
+            <td class="is-num hv-num" data-bom-line-total="${idx}">${esc(HV.vnd(lineTotal))}</td>
+            <td class="is-end"><button type="button" class="adm-more-btn" data-bom-rm-idx="${idx}" aria-label="Xoá dòng">${icon('trash', 14) || '×'}</button></td>
+          </tr>
+        `;
+      })
+      .join('');
+    updateBomTotalsOnly();
+  }
+
+  async function saveBomRecipe() {
+    if (!state.bomDishId) return;
+    const sync_cost_price = Boolean($('bom-sync-cost-chk')?.checked);
+    const lines = state.bomDraftLines
+      .filter((l) => l.ingredient_id && num(l.qty_per_portion) > 0)
+      .map((l) => ({ ingredient_id: l.ingredient_id, qty_per_portion: num(l.qty_per_portion) }));
+    try {
+      const res = await HV.put(`/api/admin/recipes/${encodeURIComponent(state.bomDishId)}`, {
+        lines,
+        sync_cost_price,
+      });
+      state.recipesByDish[state.bomDishId] = Array.isArray(res.lines) ? res.lines : lines;
+      if (sync_cost_price) {
+        await refreshMenu();
+      }
+      renderBomDishList();
+      renderBomEditor();
+      HV.toast(
+        sync_cost_price
+          ? `Đã lưu công thức & đồng bộ giá vốn (${HV.vnd(res.bom_cost ?? computeBomCost())})`
+          : 'Đã lưu công thức định lượng (BOM)',
+        'success'
+      );
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu công thức BOM', 'error');
+    }
+  }
+
+  function formatUptime(sec) {
+    const s = Math.max(0, Math.floor(num(sec)));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}p ${s % 60}s`;
+    const h = Math.floor(m / 60);
+    return `${h}g ${m % 60}p`;
+  }
+
+  async function loadHealth(opts = {}) {
+    try {
+      const h = await HV.get('/api/health');
+      state.health = h;
+      const c = h.counts || {};
+      if ($('health-status')) {
+        $('health-status').innerHTML = `<span class="adm-status-pill st-ok">${h.status === 'healthy' ? 'Hoạt động tốt' : esc(h.status || 'OK')}</span>`;
+      }
+      if ($('health-storage')) {
+        $('health-storage').textContent = `${String(h.storage || 'sqlite').toUpperCase()} · v${h.version || '2.0.0'}`;
+      }
+      if ($('health-uptime')) $('health-uptime').textContent = formatUptime(h.uptimeSec || 0);
+      if ($('health-catalog')) $('health-catalog').textContent = `${num(c.dishes)} món / ${num(c.tables)} bàn`;
+      if ($('health-ops')) $('health-ops').textContent = `${num(c.openOrders)} đơn mở / ${num(c.lowStock)} sắp hết`;
+    } catch (err) {
+      if ($('health-status')) {
+        $('health-status').innerHTML = `<span class="adm-status-pill st-danger">Không phản hồi</span>`;
+      }
+      if (!opts.silent) HV.toast(err.message || 'Không thể kiểm tra sức khoẻ hệ thống', 'error');
+    }
+  }
+
+  async function downloadBackupJson() {
+    try {
+      const res = await fetch('/api/admin/backup', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const d = (state.businessDate || new Date().toISOString().slice(0, 10));
+      a.href = url;
+      a.download = `huong-viet-backup-${d}.json`;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      HV.toast('Đã tải xuống bản sao lưu hệ thống (.json)', 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể tải bản sao lưu', 'error');
+    }
   }
 
   function setupWebSocket() {
@@ -2992,6 +3415,8 @@
         loadShifts({ silent: true }),
         loadReservations({ silent: true }),
         loadStoreSettings({ silent: true }),
+        loadRecipes({ silent: true }),
+        loadHealth({ silent: true }),
       ]);
       updateSidebarBadges();
     } catch (err) {

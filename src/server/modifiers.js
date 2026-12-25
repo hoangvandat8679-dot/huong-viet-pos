@@ -339,8 +339,48 @@
       return [];
     }
 
+    const ALLERGENS = [
+      { id: 'spicy', label: 'Cay', short: 'Cay', icon: 'flame', severity: 'warn' },
+      { id: 'peanut', label: 'Đậu phộng', short: 'Đậu phộng', icon: 'nut', severity: 'danger' },
+      { id: 'shellfish', label: 'Hải sản / Tôm', short: 'Hải sản', icon: 'shrimp', severity: 'danger' },
+      { id: 'fish_sauce', label: 'Nước mắm / Cá', short: 'Nước mắm', icon: 'fish', severity: 'info' },
+      { id: 'gluten', label: 'Gluten', short: 'Gluten', icon: 'wheat', severity: 'warn' },
+      { id: 'dairy', label: 'Sữa', short: 'Sữa', icon: 'milk', severity: 'info' },
+      { id: 'egg', label: 'Trứng', short: 'Trứng', icon: 'egg', severity: 'warn' },
+      { id: 'vegetarian', label: 'Món chay', short: 'Chay', icon: 'leaf', severity: 'ok' },
+    ];
+
+    const ALLERGEN_BY_ID = new Map(ALLERGENS.map((a) => [a.id, a]));
+    const ALLERGEN_ORDER = ALLERGENS.map((a) => a.id);
+
+    function normalizeAllergens(raw) {
+      let arr = [];
+      if (Array.isArray(raw)) {
+        arr = raw;
+      } else if (typeof raw === 'string') {
+        const t = raw.trim();
+        if (t.startsWith('[')) {
+          try {
+            const parsed = JSON.parse(t);
+            if (Array.isArray(parsed)) arr = parsed;
+          } catch (_) {}
+        } else if (t) {
+          arr = t.split(',');
+        }
+      }
+      const set = new Set();
+      for (let i = 0; i < arr.length; i++) {
+        const id = String(arr[i] && typeof arr[i] === 'object' ? arr[i].id : arr[i] || '').trim().toLowerCase();
+        if (id && ALLERGEN_BY_ID.has(id)) set.add(id);
+      }
+      return ALLERGEN_ORDER.filter((id) => set.has(id));
+    }
+
     return {
       ALL_MODIFIERS,
+      ALLERGENS,
+      getAllergenById: (id) => ALLERGEN_BY_ID.get(String(id || '').trim().toLowerCase()) || null,
+      normalizeAllergens,
       getModifierById: (id) => BY_ID.get(String(id || '').trim()) || null,
       getDishProfile,
       normalizeModifiers,

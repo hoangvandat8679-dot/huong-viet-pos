@@ -3280,6 +3280,28 @@ async function addDishInPosUi(posPage, dishName) {
   if (!added) {
     await clickByText(posPage, [dishName]);
   }
+  await sleep(160);
+
+  // Wave-2 safe staging modal (#dlg-pos-add-item): explicitly confirm staged tray!
+  const confirmedStaged = await posPage.evaluate(() => {
+    const dlg = document.getElementById('dlg-pos-add-item');
+    if (!dlg || !dlg.open) return false;
+    const btn = document.getElementById('btn-confirm-add-staged');
+    if (btn && !btn.disabled) {
+      btn.click();
+      return true;
+    }
+    return false;
+  });
+  if (confirmedStaged) {
+    await posPage.waitForFunction(
+      () => {
+        const dlg = document.getElementById('dlg-pos-add-item');
+        return !dlg || !dlg.open;
+      },
+      { timeout: 5000, polling: 100 }
+    );
+  }
   await sleep(220);
 }
 

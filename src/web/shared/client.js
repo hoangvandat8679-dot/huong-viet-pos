@@ -1049,6 +1049,45 @@
       : '';
   }
 
+  /* ---------------- Allergen & Dietary Safety Badges ---------------- */
+  const ALLERGEN_META = Object.freeze({
+    spicy: { label: 'Cay', short: 'Cay', severity: 'warn' },
+    peanut: { label: 'Đậu phộng', short: 'Đ.phộng', severity: 'high' },
+    shellfish: { label: 'Hải sản / Tôm', short: 'Hải sản', severity: 'high' },
+    fish_sauce: { label: 'Nước mắm / Cá', short: 'Cá/Mắm', severity: 'info' },
+    gluten: { label: 'Gluten', short: 'Gluten', severity: 'info' },
+    dairy: { label: 'Sữa', short: 'Sữa', severity: 'info' },
+    egg: { label: 'Trứng', short: 'Trứng', severity: 'info' },
+    vegetarian: { label: 'Chay', short: 'Chay', severity: 'ok' },
+  });
+
+  function renderAllergenBadgesHtml(allergens, opts = {}) {
+    let list = [];
+    if (Array.isArray(allergens)) {
+      list = allergens;
+    } else if (typeof allergens === 'string' && allergens.trim()) {
+      try {
+        const parsed = JSON.parse(allergens);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch (_) {
+        list = allergens.split(',').map((s) => s.trim()).filter(Boolean);
+      }
+    }
+    if (!list.length) return '';
+    const useShort = Boolean(opts.compact);
+    const pills = list
+      .map((raw) => {
+        const key = String(raw || '').trim().toLowerCase();
+        const meta = ALLERGEN_META[key];
+        if (!meta) return '';
+        const text = useShort ? meta.short : meta.label;
+        return `<span class="hv-alg hv-alg-${escapeHtml(key)}" title="${escapeHtml(meta.label)}">${escapeHtml(text)}</span>`;
+      })
+      .filter(Boolean)
+      .join('');
+    return pills ? `<div class="hv-allergens" aria-label="Cảnh báo dị ứng & chế độ ăn">${pills}</div>` : '';
+  }
+
   const PAYMENT_LABELS = Object.freeze({
     cash: 'Tiền mặt',
     transfer: 'Chuyển khoản',
@@ -1060,6 +1099,7 @@
     STATUS_LABELS,
     TABLE_STATUS_LABELS,
     PAYMENT_LABELS,
+    ALLERGEN_META,
     api,
     get,
     post,
@@ -1077,6 +1117,7 @@
     escapeHtml,
     extractModifiers,
     renderItemCustomizationHtml,
+    renderAllergenBadgesHtml,
     morphIcon,
     animateEnter,
     setTimezone,

@@ -8,6 +8,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { normalizeAllergens } = require('./modifiers');
 
 const DEFAULT_SETTINGS = Object.freeze({
   qr_base_url: '',
@@ -106,7 +107,7 @@ function resolveDbPath(customPath) {
   if (raw === ':memory:') return ':memory:';
   const resolved = raw
     ? path.resolve(raw)
-    : path.join(__dirname, '..', 'data', 'huong-viet.db');
+    : path.join(__dirname, '..', '..', 'data', 'huong-viet.db');
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
   return resolved;
 }
@@ -289,9 +290,12 @@ function calcOrderTotals({
 function enrichOrderItemRow(it) {
   if (!it) return it;
   if (Array.isArray(it.modifiers)) {
-    return Object.prototype.hasOwnProperty.call(it, 'image_url')
+    const out = Object.prototype.hasOwnProperty.call(it, 'image_url')
       ? it
       : { ...it, image_url: null };
+    return Array.isArray(out.allergens)
+      ? out
+      : { ...out, allergens: normalizeAllergens(out.allergens) };
   }
   let modifiers = [];
   if (typeof it.modifiers_json === 'string' && it.modifiers_json.trim().startsWith('[')) {
@@ -303,6 +307,7 @@ function enrichOrderItemRow(it) {
   return {
     ...it,
     image_url: typeof it.image_url === 'string' && it.image_url.length > 0 ? it.image_url : null,
+    allergens: normalizeAllergens(it.allergens),
     custom_note: typeof it.custom_note === 'string' ? it.custom_note : '',
     modifiers,
   };
@@ -713,6 +718,122 @@ function buildInitialShifts(seedNow = new Date()) {
   ];
 }
 
+const SEED_DISH_ALLERGENS = Object.freeze({
+  'pho-bo': ['fish_sauce'],
+  'pho-chin': ['fish_sauce'],
+  'pho-ga': ['fish_sauce'],
+  'pho-cuon': ['fish_sauce'],
+  'pho-xao': ['fish_sauce', 'gluten'],
+  'bun-cha': ['fish_sauce'],
+  'bun-bo-hue': ['spicy', 'shellfish', 'fish_sauce'],
+  'bun-rieu': ['shellfish', 'fish_sauce'],
+  'bun-thit-nuong': ['peanut', 'fish_sauce'],
+  'bun-dau': ['shellfish', 'fish_sauce'],
+  'com-tam': ['egg', 'fish_sauce'],
+  'com-ga': ['fish_sauce'],
+  'com-chien': ['shellfish', 'egg'],
+  'com-nieu': ['fish_sauce'],
+  'banh-mi': ['gluten', 'egg'],
+  'banh-mi-chao': ['gluten', 'egg', 'dairy'],
+  'banh-xeo': ['shellfish', 'fish_sauce'],
+  'banh-cuon': ['fish_sauce'],
+  'goi-cuon': ['shellfish', 'peanut'],
+  'cha-gio': ['shellfish', 'gluten', 'egg', 'fish_sauce'],
+  'goi-ngo-sen': ['shellfish', 'peanut', 'fish_sauce'],
+  'nem-lui': ['peanut', 'fish_sauce'],
+  'cha-ca': ['shellfish', 'peanut', 'fish_sauce'],
+  'oc-len': ['spicy', 'shellfish', 'fish_sauce'],
+  'muc-nuong': ['spicy', 'shellfish'],
+  'bo-la-lot': ['peanut', 'fish_sauce'],
+  'cf-sua-da': ['dairy', 'vegetarian'],
+  'cf-trung': ['egg', 'dairy', 'vegetarian'],
+  'tra-chanh': ['vegetarian'],
+  'nuoc-mia': ['vegetarian'],
+  'che-ba-mau': ['vegetarian'],
+  'banh-flan': ['egg', 'dairy', 'vegetarian'],
+  'che-khuc-bach': ['dairy', 'vegetarian'],
+  'sua-chua-nep': ['dairy', 'vegetarian'],
+});
+
+const SEED_RECIPES = Object.freeze({
+  'pho-bo': [
+    { ingredient: 'Thịt bò tái', qty: 0.1 },
+    { ingredient: 'Bánh phở tươi', qty: 0.18 },
+    { ingredient: 'Rau thơm hỗn hợp', qty: 0.03 },
+    { ingredient: 'Nước mắm cốt', qty: 0.015 },
+  ],
+  'pho-chin': [
+    { ingredient: 'Thịt bò tái', qty: 0.09 },
+    { ingredient: 'Bánh phở tươi', qty: 0.18 },
+    { ingredient: 'Rau thơm hỗn hợp', qty: 0.03 },
+    { ingredient: 'Nước mắm cốt', qty: 0.015 },
+  ],
+  'bun-cha': [
+    { ingredient: 'Sườn cốt lết', qty: 0.12 },
+    { ingredient: 'Bánh phở tươi', qty: 0.15 },
+    { ingredient: 'Rau thơm hỗn hợp', qty: 0.04 },
+    { ingredient: 'Nước mắm cốt', qty: 0.02 },
+  ],
+  'bun-bo-hue': [
+    { ingredient: 'Thịt bò tái', qty: 0.11 },
+    { ingredient: 'Bánh phở tươi', qty: 0.18 },
+    { ingredient: 'Rau thơm hỗn hợp', qty: 0.03 },
+    { ingredient: 'Chanh tươi', qty: 0.02 },
+  ],
+  'com-tam': [
+    { ingredient: 'Sườn cốt lết', qty: 0.14 },
+    { ingredient: 'Gạo tấm', qty: 0.2 },
+    { ingredient: 'Nước mắm cốt', qty: 0.02 },
+  ],
+  'banh-mi': [
+    { ingredient: 'Sườn cốt lết', qty: 0.09 },
+    { ingredient: 'Rau thơm hỗn hợp', qty: 0.02 },
+    { ingredient: 'Chanh tươi', qty: 0.01 },
+  ],
+  'goi-cuon': [
+    { ingredient: 'Tôm tươi', qty: 0.06 },
+    { ingredient: 'Bánh tráng', qty: 0.2 },
+    { ingredient: 'Rau thơm hỗn hợp', qty: 0.03 },
+    { ingredient: 'Đậu phộng rang', qty: 0.015 },
+  ],
+  'cf-sua-da': [
+    { ingredient: 'Cà phê Robusta', qty: 0.025 },
+    { ingredient: 'Sữa đặc', qty: 0.12 },
+  ],
+  'tra-chanh': [
+    { ingredient: 'Chanh tươi', qty: 0.04 },
+  ],
+  'banh-xeo': [
+    { ingredient: 'Tôm tươi', qty: 0.05 },
+    { ingredient: 'Gạo tấm', qty: 0.08 },
+    { ingredient: 'Rau thơm hỗn hợp', qty: 0.04 },
+    { ingredient: 'Nước mắm cốt', qty: 0.02 },
+  ],
+  'com-ga': [
+    { ingredient: 'Gạo tấm', qty: 0.2 },
+    { ingredient: 'Rau thơm hỗn hợp', qty: 0.03 },
+    { ingredient: 'Nước mắm cốt', qty: 0.015 },
+  ],
+  'cha-gio': [
+    { ingredient: 'Tôm tươi', qty: 0.05 },
+    { ingredient: 'Bánh tráng', qty: 0.25 },
+    { ingredient: 'Rau thơm hỗn hợp', qty: 0.03 },
+    { ingredient: 'Nước mắm cốt', qty: 0.015 },
+  ],
+});
+
+function buildInitialAuditLogs(seedNow = new Date()) {
+  const nowMs = (seedNow instanceof Date ? seedNow : new Date(seedNow)).getTime();
+  return [
+    { actor: 'Quản lý Nam', action: 'shift.open', entity_type: 'shift', entity_id: '3', detail: 'Mở ca hiện tại — Tiền đầu ca 2.000.000đ', created_at: new Date(nowMs - 5 * 3600000).toISOString() },
+    { actor: 'Quản lý Nam', action: 'inventory.adjust', entity_type: 'ingredient', entity_id: '1', detail: 'Nhập kho Thị bò tái (+6 kg)', created_at: new Date(nowMs - 4 * 3600000).toISOString() },
+    { actor: 'Bếp trưởng Hùng', action: 'recipe.update', entity_type: 'recipe', entity_id: 'pho-bo', detail: 'Cập nhật định lượng công thức Phở bò tái (4 nguyên liệu)', created_at: new Date(nowMs - 3 * 3600000).toISOString() },
+    { actor: 'Quản lý Nam', action: 'dish.update', entity_type: 'menu_item', entity_id: 'bun-bo-hue', detail: 'Gắn nhãn dị ứng: Cay, Hải sản / Tôm, Nước mắm / Cá', created_at: new Date(nowMs - 2 * 3600000).toISOString() },
+    { actor: 'Thu ngân Lan', action: 'settings.update', entity_type: 'settings', entity_id: 'store', detail: 'Cập nhật cấu hình VietQR Vietcombank & thông tin Wi-Fi', created_at: new Date(nowMs - 90 * 60000).toISOString() },
+    { actor: 'Thu ngân Quân', action: 'shift.close', entity_type: 'shift', entity_id: '2', detail: 'Chốt Ca tối hôm qua — Lệch -20.000đ (tiền lẻ)', created_at: new Date(nowMs - 14 * 3600000).toISOString() },
+  ];
+}
+
 /* ---------------- SQLite DDL (SQLITE_DQS=0 Single-Quote Compliant) ---------------- */
 const SQLITE_DDL = `
 PRAGMA journal_mode = WAL;
@@ -752,6 +873,7 @@ CREATE TABLE IF NOT EXISTS menu_items (
   description TEXT NOT NULL DEFAULT '',
   image_key TEXT NOT NULL DEFAULT 'pho_bo',
   image_url TEXT DEFAULT NULL,
+  allergens TEXT NOT NULL DEFAULT '[]',
   is_cutout INTEGER NOT NULL DEFAULT 0 CHECK (is_cutout IN (0, 1)),
   available INTEGER NOT NULL DEFAULT 1 CHECK (available IN (0, 1)),
   active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
@@ -814,6 +936,7 @@ CREATE TABLE IF NOT EXISTS order_items (
   portion TEXT NOT NULL DEFAULT '1 phần',
   image_key TEXT NOT NULL DEFAULT 'pho_bo',
   image_url TEXT DEFAULT NULL,
+  allergens TEXT NOT NULL DEFAULT '[]',
   is_cutout INTEGER NOT NULL DEFAULT 0 CHECK (is_cutout IN (0, 1)),
   tab TEXT NOT NULL DEFAULT '',
   cat TEXT NOT NULL DEFAULT '',
@@ -1003,6 +1126,28 @@ CREATE INDEX IF NOT EXISTS idx_staff_role ON staff(active, role);
 CREATE INDEX IF NOT EXISTS idx_customers_tier ON customers(tier, total_spent DESC);
 CREATE INDEX IF NOT EXISTS idx_promotions_active ON promotions(active, code);
 CREATE INDEX IF NOT EXISTS idx_shifts_status ON shifts(status, opened_at DESC);
+
+CREATE TABLE IF NOT EXISTS dish_recipes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  dish_id TEXT NOT NULL REFERENCES menu_items(id) ON DELETE CASCADE,
+  ingredient_id INTEGER NOT NULL REFERENCES ingredients(id) ON DELETE CASCADE,
+  qty_per_portion REAL NOT NULL CHECK (qty_per_portion > 0),
+  UNIQUE(dish_id, ingredient_id)
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor TEXT NOT NULL DEFAULT 'Quản lý',
+  action TEXT NOT NULL,
+  entity_type TEXT NOT NULL DEFAULT '',
+  entity_id TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_recipes_dish ON dish_recipes(dish_id);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action);
 `;
 
 function sqlVal(v) {
@@ -1032,6 +1177,7 @@ function normMenuRow(r) {
     ...r,
     cost_price: costVal,
     image_url: typeof r.image_url === 'string' && r.image_url.length > 0 ? r.image_url : null,
+    allergens: normalizeAllergens(r.allergens),
   };
 }
 
@@ -1112,6 +1258,13 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       rawDb.exec('ALTER TABLE menu_items ADD COLUMN cost_price INTEGER DEFAULT NULL');
       rawDb.exec('UPDATE menu_items SET cost_price = MAX(1000, CAST(ROUND((price * 0.36) / 1000.0) * 1000 AS INTEGER)) WHERE cost_price IS NULL');
     }
+    if (!menuCols.includes('allergens')) {
+      rawDb.exec("ALTER TABLE menu_items ADD COLUMN allergens TEXT NOT NULL DEFAULT '[]'");
+      const updAlg = rawDb.prepare('UPDATE menu_items SET allergens = ? WHERE id = ?');
+      for (const [dId, algs] of Object.entries(SEED_DISH_ALLERGENS)) {
+        updAlg.run(JSON.stringify(algs), dId);
+      }
+    }
   } catch (_) {}
   try {
     const cols = rawDb.prepare("PRAGMA table_info('order_items')").all().map((c) => c.name);
@@ -1123,6 +1276,9 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     }
     if (!cols.includes('image_url')) {
       rawDb.exec('ALTER TABLE order_items ADD COLUMN image_url TEXT DEFAULT NULL');
+    }
+    if (!cols.includes('allergens')) {
+      rawDb.exec("ALTER TABLE order_items ADD COLUMN allergens TEXT NOT NULL DEFAULT '[]'");
     }
   } catch (_) {}
 
@@ -1411,8 +1567,9 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       typeof item.image_url === 'string' && item.image_url.trim().length > 0
         ? item.image_url.trim()
         : null;
+    const normAllergensJson = JSON.stringify(normalizeAllergens(item.allergens));
     runStmt(
-      'INSERT INTO menu_items (id, name, tab, cat, portion, price, cost_price, description, image_key, image_url, is_cutout, available, active, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO menu_items (id, name, tab, cat, portion, price, cost_price, description, image_key, image_url, allergens, is_cutout, available, active, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       item.id,
       item.name,
       item.tab,
@@ -1423,6 +1580,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       item.description || '',
       item.image_key || 'pho_bo',
       normImageUrl,
+      normAllergensJson,
       item.is_cutout ? 1 : 0,
       item.available === undefined ? 1 : item.available ? 1 : 0,
       item.active === undefined ? 1 : item.active ? 1 : 0,
@@ -1446,6 +1604,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       'description',
       'image_key',
       'image_url',
+      'allergens',
       'is_cutout',
       'available',
       'active',
@@ -1465,6 +1624,8 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
               ? patch[col].trim()
               : null
           );
+        } else if (col === 'allergens') {
+          vals.push(JSON.stringify(normalizeAllergens(patch[col])));
         } else if (col === 'cost_price') {
           vals.push(
             patch[col] === null || patch[col] === ''
@@ -1663,8 +1824,9 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       typeof row.image_url === 'string' && row.image_url.trim().length > 0
         ? row.image_url.trim()
         : null;
+    const normAllergensJson = JSON.stringify(normalizeAllergens(row.allergens));
     const info = runStmt(
-      'INSERT INTO order_items (order_id, round_no, item_id, dish_name, portion, image_key, image_url, is_cutout, tab, cat, unit_price, qty, note, custom_note, modifiers_json, round_note, source, status, cancel_reason, ordered_at, cooking_at, ready_at, served_at, cancelled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO order_items (order_id, round_no, item_id, dish_name, portion, image_key, image_url, allergens, is_cutout, tab, cat, unit_price, qty, note, custom_note, modifiers_json, round_note, source, status, cancel_reason, ordered_at, cooking_at, ready_at, served_at, cancelled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       row.order_id,
       row.round_no ?? 1,
       row.item_id ?? null,
@@ -1672,6 +1834,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       row.portion || '1 phần',
       row.image_key || 'pho_bo',
       normImageUrl,
+      normAllergensJson,
       row.is_cutout ? 1 : 0,
       row.tab || '',
       row.cat || '',
@@ -2539,6 +2702,60 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     return normRow(getStmt('SELECT * FROM modifier_overrides WHERE id = ?', String(id)));
   }
 
+  // --- Dish Recipes (BOM) ---
+  function listAllRecipeRows() {
+    return allStmt('SELECT * FROM dish_recipes ORDER BY dish_id ASC, id ASC');
+  }
+
+  function listRecipesForDish(dishId) {
+    return allStmt(
+      'SELECT r.id, r.dish_id, r.ingredient_id, r.qty_per_portion, i.name AS ingredient_name, i.unit, i.unit_cost, i.stock_qty FROM dish_recipes r LEFT JOIN ingredients i ON i.id = r.ingredient_id WHERE r.dish_id = ? ORDER BY r.id ASC',
+      String(dishId)
+    );
+  }
+
+  function replaceDishRecipe(dishId, lines = []) {
+    runStmt('DELETE FROM dish_recipes WHERE dish_id = ?', String(dishId));
+    const ins = rawDb.prepare(
+      'INSERT INTO dish_recipes (dish_id, ingredient_id, qty_per_portion) VALUES (?, ?, ?)'
+    );
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      const qty = Math.round(Number(ln.qty_per_portion) * 10000) / 10000;
+      if (qty > 0) {
+        ins.run(String(dishId), Number(ln.ingredient_id), qty);
+      }
+    }
+    return listRecipesForDish(dishId);
+  }
+
+  // --- Audit Logs ---
+  function insertAuditLog(entry, nowIso = new Date().toISOString()) {
+    const info = runStmt(
+      'INSERT INTO audit_logs (actor, action, entity_type, entity_id, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      String(entry.actor || 'Quản lý').trim() || 'Quản lý',
+      String(entry.action || 'system').trim(),
+      String(entry.entity_type || '').trim(),
+      String(entry.entity_id ?? '').trim(),
+      String(entry.detail || '').trim(),
+      entry.created_at || nowIso
+    );
+    return normRow(getStmt('SELECT * FROM audit_logs WHERE id = ?', Number(info.lastInsertRowid)));
+  }
+
+  function listAuditLogs({ limit = 100, action = '' } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 100)));
+    const aTrim = String(action || '').trim();
+    if (aTrim && aTrim !== 'all') {
+      return allStmt(
+        'SELECT * FROM audit_logs WHERE action = ? ORDER BY created_at DESC, id DESC LIMIT ?',
+        aTrim,
+        safeLimit
+      );
+    }
+    return allStmt('SELECT * FROM audit_logs ORDER BY created_at DESC, id DESC LIMIT ?', safeLimit);
+  }
+
   // --- Initial Seeding ---
   tx(() => {
     const nowIso = (seedNow instanceof Date ? seedNow : new Date(seedNow || Date.now())).toISOString();
@@ -2563,7 +2780,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     const menuCount = getStmt('SELECT COUNT(*) AS c FROM menu_items');
     if (!menuCount || Number(menuCount.c) === 0) {
       const mStmt = rawDb.prepare(
-        'INSERT INTO menu_items (id, name, tab, cat, portion, price, cost_price, description, image_key, image_url, is_cutout, available, active, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO menu_items (id, name, tab, cat, portion, price, cost_price, description, image_key, image_url, allergens, is_cutout, available, active, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       );
       for (let i = 0; i < SEED_MENU_ITEMS.length; i++) {
         const m = SEED_MENU_ITEMS[i];
@@ -2578,6 +2795,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
           m.description,
           m.image_key,
           m.image_url ?? null,
+          JSON.stringify(normalizeAllergens(m.allergens || SEED_DISH_ALLERGENS[m.id] || [])),
           m.is_cutout,
           m.available,
           m.active,
@@ -2615,6 +2833,22 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       }
     }
 
+    const recCount = getStmt('SELECT COUNT(*) AS c FROM dish_recipes');
+    if (!recCount || Number(recCount.c) === 0) {
+      const ingByName = new Map(allStmt('SELECT id, name FROM ingredients').map((x) => [x.name, x.id]));
+      const dishIds = new Set(allStmt('SELECT id FROM menu_items').map((x) => x.id));
+      const rIns = rawDb.prepare(
+        'INSERT OR IGNORE INTO dish_recipes (dish_id, ingredient_id, qty_per_portion) VALUES (?, ?, ?)'
+      );
+      for (const [dId, lines] of Object.entries(SEED_RECIPES)) {
+        if (!dishIds.has(dId)) continue;
+        for (const ln of lines) {
+          const iId = ingByName.get(ln.ingredient);
+          if (iId) rIns.run(dId, iId, ln.qty);
+        }
+      }
+    }
+
     const staffCount = getStmt('SELECT COUNT(*) AS c FROM staff');
     if (!staffCount || Number(staffCount.c) === 0) {
       for (const s of SEED_STAFF) insertStaff(s, nowIso);
@@ -2634,6 +2868,12 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     if (!shiftCount || Number(shiftCount.c) === 0) {
       const initShifts = buildInitialShifts(seedNow || new Date());
       for (const sh of initShifts) insertShift(sh);
+    }
+
+    const auditCount = getStmt('SELECT COUNT(*) AS c FROM audit_logs');
+    if (!auditCount || Number(auditCount.c) === 0) {
+      const initLogs = buildInitialAuditLogs(seedNow || new Date());
+      for (const al of initLogs) insertAuditLog(al, al.created_at);
     }
   });
 
@@ -2724,6 +2964,11 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     closeShift,
     listModifierOverrides,
     upsertModifierOverride,
+    listAllRecipeRows,
+    listRecipesForDish,
+    replaceDishRecipe,
+    insertAuditLog,
+    listAuditLogs,
   };
 }
 
@@ -2749,6 +2994,8 @@ function createJsonFallbackStore(dbPath, seedNow) {
         customers: 0,
         promotions: 0,
         shifts: 0,
+        dish_recipes: 0,
+        audit_logs: 0,
       },
       settings: {},
       tables: [],
@@ -2766,6 +3013,8 @@ function createJsonFallbackStore(dbPath, seedNow) {
       promotions: [],
       shifts: [],
       modifier_overrides: [],
+      dish_recipes: [],
+      audit_logs: [],
     };
   }
 
@@ -2782,6 +3031,9 @@ function createJsonFallbackStore(dbPath, seedNow) {
             m
               ? Object.assign({}, m, {
                   image_url: m.image_url ?? null,
+                  allergens: normalizeAllergens(
+                    m.allergens !== undefined ? m.allergens : SEED_DISH_ALLERGENS[m.id] || []
+                  ),
                   cost_price:
                     m.cost_price !== undefined
                       ? m.cost_price
@@ -2792,10 +3044,15 @@ function createJsonFallbackStore(dbPath, seedNow) {
         }
         if (Array.isArray(state.order_items)) {
           state.order_items = state.order_items.map((it) =>
-            it ? Object.assign({}, it, { image_url: it.image_url ?? null }) : it
+            it
+              ? Object.assign({}, it, {
+                  image_url: it.image_url ?? null,
+                  allergens: normalizeAllergens(it.allergens),
+                })
+              : it
           );
         }
-        for (const key of ['ingredients', 'inventory_logs', 'staff', 'customers', 'promotions', 'shifts', 'modifier_overrides']) {
+        for (const key of ['ingredients', 'inventory_logs', 'staff', 'customers', 'promotions', 'shifts', 'modifier_overrides', 'dish_recipes', 'audit_logs']) {
           if (!Array.isArray(state[key])) state[key] = [];
         }
       }
@@ -3056,6 +3313,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
         description: String(item.description || ''),
         image_key: String(item.image_key || 'pho_bo'),
         image_url: normImageUrl,
+        allergens: normalizeAllergens(item.allergens),
         is_cutout: item.is_cutout ? 1 : 0,
         available: item.available === undefined ? 1 : item.available ? 1 : 0,
         active: item.active === undefined ? 1 : item.active ? 1 : 0,
@@ -3085,6 +3343,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
         'description',
         'image_key',
         'image_url',
+        'allergens',
         'is_cutout',
         'available',
         'active',
@@ -3100,6 +3359,8 @@ function createJsonFallbackStore(dbPath, seedNow) {
               typeof patch[col] === 'string' && patch[col].trim().length > 0
                 ? patch[col].trim()
                 : null;
+          } else if (col === 'allergens') {
+            row[col] = normalizeAllergens(patch[col]);
           } else if (col === 'cost_price') {
             row[col] =
               patch[col] === null || patch[col] === ''
@@ -3292,6 +3553,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
         portion: String(row.portion || '1 phần'),
         image_key: String(row.image_key || 'pho_bo'),
         image_url: normImageUrl,
+        allergens: normalizeAllergens(row.allergens),
         is_cutout: row.is_cutout ? 1 : 0,
         tab: String(row.tab || ''),
         cat: String(row.cat || ''),
@@ -4140,6 +4402,82 @@ function createJsonFallbackStore(dbPath, seedNow) {
     });
   }
 
+  // --- Dish Recipes (BOM) ---
+  function listAllRecipeRows() {
+    return state.dish_recipes
+      .slice()
+      .sort((a, b) => String(a.dish_id).localeCompare(String(b.dish_id)) || a.id - b.id)
+      .map(normRow);
+  }
+
+  function listRecipesForDish(dishId) {
+    const ingMap = new Map(state.ingredients.map((i) => [i.id, i]));
+    return state.dish_recipes
+      .filter((r) => r.dish_id === String(dishId))
+      .sort((a, b) => a.id - b.id)
+      .map((r) => {
+        const ing = ingMap.get(r.ingredient_id);
+        return {
+          id: r.id,
+          dish_id: r.dish_id,
+          ingredient_id: r.ingredient_id,
+          qty_per_portion: r.qty_per_portion,
+          ingredient_name: ing ? ing.name : '',
+          unit: ing ? ing.unit : '',
+          unit_cost: ing ? Math.round(Number(ing.unit_cost || 0)) : 0,
+          stock_qty: ing ? Math.round(Number(ing.stock_qty || 0) * 100) / 100 : 0,
+        };
+      });
+  }
+
+  function replaceDishRecipe(dishId, lines = []) {
+    return autoPersist(() => {
+      const targetId = String(dishId);
+      state.dish_recipes = state.dish_recipes.filter((r) => r.dish_id !== targetId);
+      for (let i = 0; i < lines.length; i++) {
+        const ln = lines[i];
+        const qty = Math.round(Number(ln.qty_per_portion) * 10000) / 10000;
+        if (qty > 0) {
+          state.dish_recipes.push({
+            id: ++state.seq.dish_recipes,
+            dish_id: targetId,
+            ingredient_id: Number(ln.ingredient_id),
+            qty_per_portion: qty,
+          });
+        }
+      }
+      return listRecipesForDish(targetId);
+    });
+  }
+
+  // --- Audit Logs ---
+  function insertAuditLog(entry, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = {
+        id: ++state.seq.audit_logs,
+        actor: String(entry.actor || 'Quản lý').trim() || 'Quản lý',
+        action: String(entry.action || 'system').trim(),
+        entity_type: String(entry.entity_type || '').trim(),
+        entity_id: String(entry.entity_id ?? '').trim(),
+        detail: String(entry.detail || '').trim(),
+        created_at: entry.created_at || nowIso,
+      };
+      state.audit_logs.push(row);
+      return normRow(row);
+    });
+  }
+
+  function listAuditLogs({ limit = 100, action = '' } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 100)));
+    const aTrim = String(action || '').trim();
+    return state.audit_logs
+      .filter((l) => !aTrim || aTrim === 'all' || l.action === aTrim)
+      .slice()
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id)
+      .slice(0, safeLimit)
+      .map(normRow);
+  }
+
   // --- Initial Seeding ---
   tx(() => {
     const nowIso = (seedNow instanceof Date ? seedNow : new Date(seedNow || Date.now())).toISOString();
@@ -4156,7 +4494,14 @@ function createJsonFallbackStore(dbPath, seedNow) {
     if (state.menu_items.length === 0) {
       for (let i = 0; i < SEED_MENU_ITEMS.length; i++) {
         const m = SEED_MENU_ITEMS[i];
-        insertMenuItem({ ...m, cost_price: m.cost_price ?? defaultDishCostPrice(m.price) }, nowIso);
+        insertMenuItem(
+          {
+            ...m,
+            cost_price: m.cost_price ?? defaultDishCostPrice(m.price),
+            allergens: m.allergens || SEED_DISH_ALLERGENS[m.id] || [],
+          },
+          nowIso
+        );
       }
     }
     if (state.invoices.length === 0) {
@@ -4182,6 +4527,19 @@ function createJsonFallbackStore(dbPath, seedNow) {
         if (lg.ingredient_id) insertInventoryLog(lg, lg.created_at);
       }
     }
+    if (state.dish_recipes.length === 0) {
+      const ingByName = new Map(state.ingredients.map((x) => [x.name, x.id]));
+      const dishIds = new Set(state.menu_items.map((x) => x.id));
+      for (const [dId, lines] of Object.entries(SEED_RECIPES)) {
+        if (!dishIds.has(dId)) continue;
+        const resolved = [];
+        for (const ln of lines) {
+          const iId = ingByName.get(ln.ingredient);
+          if (iId) resolved.push({ ingredient_id: iId, qty_per_portion: ln.qty });
+        }
+        if (resolved.length) replaceDishRecipe(dId, resolved);
+      }
+    }
     if (state.staff.length === 0) {
       for (const s of SEED_STAFF) insertStaff(s, nowIso);
     }
@@ -4194,6 +4552,10 @@ function createJsonFallbackStore(dbPath, seedNow) {
     if (state.shifts.length === 0) {
       const initShifts = buildInitialShifts(seedNow || new Date());
       for (const sh of initShifts) insertShift(sh);
+    }
+    if (state.audit_logs.length === 0) {
+      const initLogs = buildInitialAuditLogs(seedNow || new Date());
+      for (const al of initLogs) insertAuditLog(al, al.created_at);
     }
   });
 
@@ -4281,6 +4643,11 @@ function createJsonFallbackStore(dbPath, seedNow) {
     closeShift,
     listModifierOverrides,
     upsertModifierOverride,
+    listAllRecipeRows,
+    listRecipesForDish,
+    replaceDishRecipe,
+    insertAuditLog,
+    listAuditLogs,
   };
 }
 
