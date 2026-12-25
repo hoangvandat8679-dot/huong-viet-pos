@@ -27,6 +27,9 @@
     openOrders: [],
     alerts: [],
     reservations: [],
+    promotions: [],
+    storeSettings: null,
+    stagedItems: [], // [{ dishId, name, price, portion, qty, note }]
     zoneFilter: 'Tất cả',
     statusFilter: 'all',
     menuCat: 'Tất cả',
@@ -55,6 +58,16 @@
     menuCats: document.getElementById('pos-menu-cats'),
     menuGrid: document.getElementById('pos-menu-grid'),
     instantServe: document.getElementById('pos-instant-serve'),
+    dlgAddItem: document.getElementById('dlg-pos-add-item'),
+    addTargetLabel: document.getElementById('pos-add-target-label'),
+    stagedCount: document.getElementById('pos-staged-count'),
+    stagedList: document.getElementById('pos-staged-list'),
+    stagedEmpty: document.getElementById('pos-staged-empty'),
+    stagedSubtotal: document.getElementById('pos-staged-subtotal'),
+    btnClearStaged: document.getElementById('btn-clear-staged'),
+    btnConfirmStaged: document.getElementById('btn-confirm-add-staged'),
+    dlgShift: document.getElementById('dlg-pos-shift'),
+    shiftBody: document.getElementById('pos-shift-body'),
     billEmpty: document.getElementById('pos-bill-empty'),
     billActive: document.getElementById('pos-bill-active'),
     billTitle: document.getElementById('bill-title'),
@@ -99,6 +112,7 @@
     checkoutChangeDue: document.getElementById('checkout-change-due'),
     checkoutTransferBox: document.getElementById('checkout-transfer-box'),
     checkoutQrSvg: document.getElementById('checkout-qr-svg'),
+    checkoutBankInfo: document.getElementById('checkout-bank-info'),
     checkoutUnservedBox: document.getElementById('checkout-unserved-box'),
     dlgReservations: document.getElementById('dlg-reservations'),
     rsvList: document.getElementById('pos-rsv-list'),
@@ -282,7 +296,29 @@
     dom.takeawayList.innerHTML = pills.join('');
   }
 
+  function updateFloorKpis() {
+    let emptyC = 0, occC = 0, payC = 0, rsvC = 0, openRev = 0;
+    for (const t of state.tables) {
+      if (t.status === 'occupied') occC++;
+      else if (t.status === 'payment_requested') payC++;
+      else if (t.status === 'reserved') rsvC++;
+      else emptyC++;
+    }
+    for (const o of state.openOrders) {
+      if (o && o.status === 'open') {
+        openRev += getTotals(o).grand_total || getTotals(o).subtotal || 0;
+      }
+    }
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    set('kpi-t-empty', String(emptyC));
+    set('kpi-t-occ', String(occC));
+    set('kpi-t-pay', String(payC));
+    set('kpi-t-rsv', String(rsvC));
+    set('kpi-t-revenue', HV.vnd(openRev));
+  }
+
   function renderFloorGrid() {
+    updateFloorKpis();
     const filtered = state.tables.filter((t) => {
       if (state.zoneFilter !== 'Tất cả' && t.zone !== state.zoneFilter) return false;
       if (state.statusFilter !== 'all' && t.status !== state.statusFilter) return false;
@@ -292,14 +328,14 @@
     const isDesktop = window.innerWidth >= 900;
     let tPageSize = filtered.length || 1;
     if (isDesktop) {
-      const gw = (dom.floorGrid && dom.floorGrid.clientWidth) || 320;
+      const gw = (dom.floorGrid && dom.floorGrid.clientWidth) || 640;
       const gh = (dom.floorGrid && dom.floorGrid.clientHeight) || 460;
-      const cols = Math.max(2, Math.min(3, Math.floor((gw + 7) / 106)));
-      const rows = Math.max(2, Math.min(4, Math.floor((gh + 7) / 112)));
+      const cols = gw >= 680 ? 4 : 3;
+      const rows = gh >= 560 ? 4 : 3;
       tPageSize = cols * rows;
       if (dom.floorGrid) dom.floorGrid.style.setProperty('--pos-t-cols', String(cols));
     } else if (dom.floorGrid) {
-      dom.floorGrid.style.setProperty('--pos-t-cols', '3');
+      dom.floorGrid.style.setProperty('--pos-t-cols', window.innerWidth <= 520 ? '2' : '3');
     }
     const tTotalPages = Math.max(1, Math.ceil(filtered.length / Math.max(1, tPageSize)));
     if (state.floorPage >= tTotalPages) state.floorPage = tTotalPages - 1;
@@ -307,7 +343,7 @@
     const fLabel = document.getElementById('pos-floor-page-label');
     const fPrev = document.getElementById('pos-floor-prev');
     const fNext = document.getElementById('pos-floor-next');
-    if (fLabel) fLabel.textContent = `${state.floorPage + 1} / ${tTotalPages}`;
+    if (fLabel) fLabel.textContent = `Trang ${state.floorPage + 1} / ${tTotalPages}`;
     if (fPrev) fPrev.disabled = state.floorPage <= 0;
     if (fNext) fNext.disabled = state.floorPage >= tTotalPages - 1;
     const fPager = document.getElementById('pos-floor-pager');
@@ -332,7 +368,10 @@
           : summaryOrd
           ? Number(summaryOrd.subtotal ?? summaryOrd.grand_total ?? 0)
           : 0;
-        const statusLabel = HV.TABLE_STATUS_LABELS[t.status] || 'Trống';
+        const statusLabel =
+          t.status === 'payment_requested'
+            ? 'Chờ TT'
+            : HV.TABLE_STATUS_LABELS[t.status] || 'Trống';
         const badgeClass =
           t.status === 'occupied'
             ? 'hv-badge-occupied'
@@ -354,17 +393,23 @@
           ? `<span class="pos-t-alert-dot" title="Có yêu cầu từ bàn">${HV.morphIcon ? HV.morphIcon('bell', { size: 11, cls: 'hv-mi-ring' }) : '!'}</span>`
           : '';
 
+        let durHtml = '';
+        if (openOrd && openOrd.opened_at) {
+          const mins = Math.max(1, Math.floor(HV.elapsedSeconds(openOrd.opened_at) / 60));
+          durHtml = `<span class="pos-t-dur">${mins}p</span>`;
+        }
+
         let servedInfo = `${t.seats || 4} ghế`;
         let progressPct = -1;
         if (openOrd && Array.isArray(openOrd.items)) {
           const activeItems = openOrd.items.filter((i) => i.status !== 'cancelled');
           const servedItems = activeItems.filter((i) => i.status === 'served');
-          servedInfo = `${servedItems.length}/${activeItems.length} món`;
+          servedInfo = `${servedItems.length}/${activeItems.length} món đã ra`;
           if (activeItems.length > 0) {
             progressPct = Math.round((servedItems.length / activeItems.length) * 100);
           }
         } else if (summaryOrd && summaryOrd.item_count) {
-          servedInfo = `${summaryOrd.served_count || 0}/${summaryOrd.item_count} món`;
+          servedInfo = `${summaryOrd.served_count || 0}/${summaryOrd.item_count} món đã ra`;
           progressPct = Math.round(((summaryOrd.served_count || 0) / summaryOrd.item_count) * 100);
         }
 
@@ -378,7 +423,10 @@
               <span class="pos-t-code">${esc(customTitle)}</span>
               ${bellDot}
             </div>
-            <span class="hv-badge ${badgeClass}">${esc(statusLabel)}</span>
+            <div class="pos-t-meta-row">
+              <span class="hv-badge ${badgeClass}">${esc(statusLabel)}</span>
+              ${durHtml}
+            </div>
             <span class="pos-t-zone">${esc(t.zone)} · ${esc(servedInfo)}</span>
             ${progressHtml}
             ${runningSubtotal > 0 ? `<span class="pos-t-total">${HV.vnd(runningSubtotal)}</span>` : ''}
@@ -389,6 +437,7 @@
   }
 
   function renderMenuCatalog() {
+    if (!dom.menuGrid) return;
     const q = fold(state.menuSearch);
     const items = state.menu.filter((m) => {
       if (!m || Number(m.active) === 0 || m.active === false) return false;
@@ -397,41 +446,16 @@
       return true;
     });
 
-    const isDesktop = window.innerWidth >= 900;
-    let mPageSize = items.length || 1;
-    if (isDesktop) {
-      const mw = (dom.menuGrid && dom.menuGrid.clientWidth) || 360;
-      const mh = (dom.menuGrid && dom.menuGrid.clientHeight) || 460;
-      const cols = Math.max(2, Math.min(3, Math.floor((mw + 7) / 155)));
-      const rows = Math.max(2, Math.min(6, Math.floor((mh + 7) / 100)));
-      mPageSize = cols * rows;
-      if (dom.menuGrid) dom.menuGrid.style.setProperty('--pos-m-cols', String(cols));
-    } else if (dom.menuGrid) {
-      dom.menuGrid.style.setProperty('--pos-m-cols', '2');
-    }
-    const mTotalPages = Math.max(1, Math.ceil(items.length / Math.max(1, mPageSize)));
-    if (state.menuPage >= mTotalPages) state.menuPage = mTotalPages - 1;
-    if (state.menuPage < 0) state.menuPage = 0;
-    const mLabel = document.getElementById('pos-menu-page-label');
-    const mPrev = document.getElementById('pos-menu-prev');
-    const mNext = document.getElementById('pos-menu-next');
-    if (mLabel) mLabel.textContent = `${state.menuPage + 1} / ${mTotalPages}`;
-    if (mPrev) mPrev.disabled = state.menuPage <= 0;
-    if (mNext) mNext.disabled = state.menuPage >= mTotalPages - 1;
-    const mPager = document.getElementById('pos-menu-pager');
-    if (mPager) mPager.hidden = !isDesktop && items.length <= 12;
-
-    const visibleItems = isDesktop
-      ? items.slice(state.menuPage * mPageSize, state.menuPage * mPageSize + mPageSize)
-      : items;
-
-    dom.menuGrid.innerHTML = visibleItems
+    dom.menuGrid.innerHTML = items
       .map((dish) => {
         const avail = dish.available !== 0 && dish.available !== false;
         const isCut = Boolean(Number(dish.is_cutout)) && !dish.image_url;
         const src = HV.dishImageSrc ? HV.dishImageSrc(dish) : HV.imgSrc(dish.image_key);
+        const staged = state.stagedItems.find((s) => s.dishId === dish.id);
+        const stagedQty = staged ? staged.qty : 0;
         return `
-          <article class="pos-dish-card${avail ? '' : ' is-soldout'}" data-id="${esc(dish.id)}">
+          <article class="pos-dish-card${avail ? '' : ' is-soldout'}${stagedQty > 0 ? ' is-staged' : ''}" data-id="${esc(dish.id)}">
+            ${stagedQty > 0 ? `<span class="pos-staged-pill">×${stagedQty}</span>` : ''}
             <div class="pos-dish-head">
               <div class="hv-thumb${isCut ? ' is-cutout' : ''}">
                 <img src="${esc(src)}" alt="${esc(dish.name)}" loading="lazy">
@@ -445,7 +469,7 @@
               <span class="pos-dish-portion">${esc(dish.portion || '1 phần')}</span>
               ${
                 avail
-                  ? `<button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-add-dish="${esc(dish.id)}">Thêm</button>`
+                  ? `<button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-stage-dish="${esc(dish.id)}">+ Chọn</button>`
                   : `<span class="hv-badge hv-badge-soldout">Hết món</span>`
               }
             </div>
@@ -701,6 +725,27 @@
     dom.rsvCount.textContent = String(confirmed.length);
   }
 
+  function renderVoucherChips() {
+    const wrap = document.getElementById('pos-voucher-chips');
+    if (!wrap) return;
+    const list = Array.isArray(state.promotions)
+      ? state.promotions.filter((p) => p && (p.active === undefined || Boolean(Number(p.active))))
+      : [];
+    if (list.length === 0) {
+      wrap.hidden = true;
+      wrap.innerHTML = '';
+      return;
+    }
+    wrap.hidden = false;
+    wrap.innerHTML = list
+      .slice(0, 5)
+      .map((p) => {
+        const label = p.type === 'percent' ? `-${Number(p.value)}%` : `-${Math.round(Number(p.value) / 1000)}k`;
+        return `<button type="button" class="pos-voucher-chip" data-voucher-code="${esc(p.code)}" title="${esc(p.name || p.code)}">${esc(p.code)} ${label}</button>`;
+      })
+      .join('');
+  }
+
   function renderAll() {
     renderAlertsStrip();
     renderTakeawayStrip();
@@ -708,6 +753,7 @@
     renderMenuCatalog();
     renderActiveBill();
     renderReservationsBadge();
+    renderVoucherChips();
     syncMobileTabs();
   }
 
@@ -716,18 +762,28 @@
 
   async function loadPosBootstrap() {
     try {
-      const [boot, ordRes, alertRes, rsvRes] = await Promise.all([
+      const [boot, ordRes, alertRes, rsvRes, promoRes, setRes] = await Promise.all([
         HV.get('/api/bootstrap'),
         HV.get('/api/orders', { status: 'open' }),
         HV.get('/api/alerts', { status: 'pending' }),
         HV.get('/api/reservations').catch(() => ({ reservations: [] })),
+        HV.get('/api/promotions').catch(() => ({ promotions: [] })),
+        HV.get('/api/settings').catch(() => null),
       ]);
       if (boot.settings) Object.assign(state.settings, boot.settings);
+      if (setRes && (setRes.settings || setRes.store_name || setRes.bank_account)) {
+        state.storeSettings = setRes.settings || setRes;
+      }
       state.tables = Array.isArray(boot.tables) ? boot.tables : [];
       state.menu = Array.isArray(boot.menu) ? boot.menu : [];
       state.openOrders = Array.isArray(ordRes.orders) ? ordRes.orders : [];
       state.alerts = Array.isArray(alertRes.alerts) ? alertRes.alerts : [];
       state.reservations = Array.isArray(rsvRes.reservations) ? rsvRes.reservations : [];
+      state.promotions = Array.isArray(promoRes?.promotions)
+        ? promoRes.promotions
+        : Array.isArray(promoRes?.items)
+        ? promoRes.items
+        : [];
 
       if (!didAutoSelectTable && !state.selection) {
         didAutoSelectTable = true;
@@ -775,13 +831,208 @@
     state.selection = { kind: 'takeaway_draft' };
     state.activeOrder = null;
     renderAll();
-    HV.toast('Đã mở phiếu mang về mới — hãy chọn món từ Thực đơn', 'info');
+    if (window.innerWidth <= 760) setPosMobilePane('bill');
+    openAddItemModal();
+  }
+
+  /* ---------------- Safe Add-Item Staging Cart Modal ---------------- */
+  function getSelectionTargetLabel() {
+    if (!state.selection) return 'MANG VỀ MỚI';
+    if (state.selection.kind === 'takeaway_draft') return 'ĐƠN MANG VỀ MỚI';
+    if (state.selection.kind === 'takeaway' && state.activeOrder) {
+      return `MANG VỀ ${state.activeOrder.order_code || ''}`.trim();
+    }
+    if (state.selection.kind === 'table') {
+      const t = state.tables.find((x) => String(x.code) === String(state.selection.tableCode));
+      return t && t.name && fold(t.name) !== fold(`Bàn ${t.code}`)
+        ? `${t.name.toUpperCase()} (${t.code})`
+        : `BÀN ${state.selection.tableCode}`;
+    }
+    return 'ĐƠN HIỆN TẠI';
+  }
+
+  function openAddItemModal() {
+    if (!state.selection) {
+      HV.toast('Vui lòng chọn bàn trước khi thêm món', 'warn');
+      return;
+    }
+    state.stagedItems = [];
+    if (dom.addTargetLabel) dom.addTargetLabel.textContent = getSelectionTargetLabel();
+    if (dom.instantServe) dom.instantServe.checked = false;
+    if (dom.menuSearch) dom.menuSearch.value = '';
+    state.menuSearch = '';
+    state.menuCat = 'Tất cả';
+    if (dom.menuCats) {
+      for (const c of dom.menuCats.querySelectorAll('[data-mcat]')) {
+        const on = c.getAttribute('data-mcat') === 'Tất cả';
+        c.classList.toggle('is-active', on);
+        c.setAttribute('aria-pressed', String(on));
+      }
+    }
+    renderMenuCatalog();
+    renderStagedCart();
+    openDialog(dom.dlgAddItem);
+    setTimeout(() => dom.menuSearch?.focus(), 40);
+  }
+
+  function stageDish(dishId) {
+    const dish = state.menu.find((m) => m && m.id === dishId);
+    if (!dish) return;
+    if (dish.available === 0 || dish.available === false) {
+      HV.toast(`Món "${dish.name}" hiện đang hết`, 'warn');
+      return;
+    }
+    const existing = state.stagedItems.find((s) => s.dishId === dishId);
+    if (existing) existing.qty += 1;
+    else {
+      state.stagedItems.push({
+        dishId: dish.id,
+        name: dish.name,
+        price: Number(dish.price) || 0,
+        portion: dish.portion || '1 phần',
+        qty: 1,
+        note: '',
+      });
+    }
+    renderMenuCatalog();
+    renderStagedCart();
+  }
+
+  function renderStagedCart() {
+    const totalQty = state.stagedItems.reduce((acc, s) => acc + s.qty, 0);
+    const totalAmt = state.stagedItems.reduce((acc, s) => acc + s.price * s.qty, 0);
+    if (dom.stagedCount) dom.stagedCount.textContent = String(totalQty);
+    if (dom.stagedSubtotal) dom.stagedSubtotal.textContent = HV.vnd(totalAmt);
+    if (dom.btnClearStaged) dom.btnClearStaged.hidden = state.stagedItems.length === 0;
+    if (dom.stagedEmpty) dom.stagedEmpty.hidden = state.stagedItems.length > 0;
+
+    if (dom.stagedList) {
+      dom.stagedList.innerHTML = state.stagedItems
+        .map(
+          (s, idx) => `
+          <li class="pos-staged-row" data-staged-idx="${idx}">
+            <div class="pos-staged-top">
+              <div>
+                <strong>${esc(s.name)}</strong>
+                <div class="hv-muted" style="font-size:0.72rem;">${HV.vnd(s.price)} · ${esc(s.portion)}</div>
+              </div>
+              <button type="button" class="hv-round-btn" data-staged-remove="${idx}" aria-label="Xoá ${esc(s.name)} khỏi khay">✕</button>
+            </div>
+            <div class="pos-line-controls">
+              <div class="hv-stepper">
+                <button type="button" class="hv-round-btn" data-staged-delta="-1" data-staged-idx="${idx}" aria-label="Giảm">−</button>
+                <output>${s.qty}</output>
+                <button type="button" class="hv-round-btn" data-staged-delta="1" data-staged-idx="${idx}" aria-label="Tăng">+</button>
+              </div>
+              <strong class="pos-line-total">${HV.vnd(s.price * s.qty)}</strong>
+            </div>
+            <input type="text" class="hv-input pos-staged-note" data-staged-note="${idx}" value="${esc(s.note)}" placeholder="Ghi chú món (không hành, ít đá…)" autocomplete="off">
+          </li>
+        `
+        )
+        .join('');
+    }
+
+    if (dom.btnConfirmStaged) {
+      dom.btnConfirmStaged.disabled = totalQty === 0;
+      const target = getSelectionTargetLabel();
+      dom.btnConfirmStaged.textContent =
+        totalQty > 0
+          ? `Xác nhận thêm ${totalQty} món vào ${target} (+${HV.vnd(totalAmt)})`
+          : 'Xác nhận thêm 0 món';
+    }
+  }
+
+  async function commitStagedItems() {
+    if (state.stagedItems.length === 0 || state.busy) return;
+    if (!state.selection) state.selection = { kind: 'takeaway_draft' };
+    const instant = Boolean(dom.instantServe && dom.instantServe.checked);
+    const itemsPayload = state.stagedItems.map((s) => ({
+      item_id: s.dishId,
+      qty: s.qty,
+      note: String(s.note || '').trim(),
+      instant_serve: instant,
+    }));
+
+    state.busy = true;
+    try {
+      let res;
+      if (state.activeOrder && state.activeOrder.status === 'open') {
+        res = await HV.post(`/api/orders/${state.activeOrder.id}/items`, { items: itemsPayload });
+      } else if (state.selection.kind === 'table') {
+        res = await HV.post('/api/orders', {
+          table_code: state.selection.tableCode,
+          source: 'pos',
+          items: itemsPayload,
+        });
+      } else {
+        res = await HV.post('/api/orders', {
+          order_type: 'takeaway',
+          source: 'pos',
+          items: itemsPayload,
+        });
+        if (res && res.order) {
+          state.selection = { kind: 'takeaway', orderId: res.order.id };
+        }
+      }
+      if (res && res.order) upsertOpenOrder(res.order);
+      const countAdded = state.stagedItems.reduce((a, s) => a + s.qty, 0);
+      const targetLabel = getSelectionTargetLabel();
+      state.stagedItems = [];
+      closeDialog(dom.dlgAddItem);
+      await loadPosBootstrap();
+      HV.toast(`Đã thêm ${countAdded} món vào ${targetLabel}`, 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể thêm món vào đơn', 'error');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function openShiftModal() {
+    if (!dom.dlgShift || !dom.shiftBody) return;
+    dom.shiftBody.innerHTML = `<p class="hv-muted">Đang tải thông tin ca thu ngân…</p>`;
+    openDialog(dom.dlgShift);
+    try {
+      const res = await HV.get('/api/admin/shifts');
+      const cur = res && (res.current || res.activeShift);
+      const live = (res && res.liveSummary) || {};
+      if (!cur) {
+        dom.shiftBody.innerHTML = `<div class="hv-empty" style="padding:20px;"><strong>Chưa có ca thu ngân đang mở</strong><p>Vào mục Quản trị → Hoá đơn &amp; Ca làm để mở ca mới.</p></div>`;
+        return;
+      }
+      const cash = Number(live.total_cash ?? cur.total_cash ?? 0);
+      const transfer = Number(live.total_transfer ?? cur.total_transfer ?? 0);
+      const card = Number(live.total_card ?? cur.total_card ?? 0);
+      const opening = Number(cur.opening_cash ?? 0);
+      const expected = Number(live.expected_cash ?? opening + cash);
+      const invCount = Number(live.invoice_count ?? cur.invoice_count ?? 0);
+      dom.shiftBody.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div>
+            <strong>${esc(cur.shift_label || 'Ca hiện tại')}</strong>
+            <div class="hv-muted" style="font-size:0.78rem;">Thu ngân: ${esc(cur.cashier_name || 'Thu ngân POS')} · Mở lúc ${esc(HV.formatDateTime(cur.opened_at))}</div>
+          </div>
+          <span class="hv-badge hv-badge-occupied">Đang mở</span>
+        </div>
+        <div class="pos-shift-grid">
+          <div class="pos-shift-kpi"><span>Tiền đầu ca</span><strong>${esc(HV.vnd(opening))}</strong></div>
+          <div class="pos-shift-kpi"><span>Số hoá đơn đã thu</span><strong>${invCount}</strong></div>
+          <div class="pos-shift-kpi"><span>Thu Tiền mặt</span><strong>${esc(HV.vnd(cash))}</strong></div>
+          <div class="pos-shift-kpi"><span>Thu Chuyển khoản</span><strong>${esc(HV.vnd(transfer))}</strong></div>
+          <div class="pos-shift-kpi"><span>Thu Thẻ ngân hàng</span><strong>${esc(HV.vnd(card))}</strong></div>
+          <div class="pos-shift-kpi is-primary"><span>Dự kiến tiền trong két</span><strong>${esc(HV.vnd(expected))}</strong></div>
+        </div>
+        <p class="hv-muted" style="font-size:0.78rem;">Để kiểm kê tiền mặt thực tế và in Z-Report chốt ca, nhấn <strong>Mở Quản trị để Chốt ca</strong>.</p>
+      `;
+    } catch (err) {
+      dom.shiftBody.innerHTML = `<div class="hv-empty" style="padding:20px;"><strong>Chưa có dữ liệu ca thu ngân</strong><p>${esc(err.message || 'Vui lòng mở lại từ màn Quản trị.')}</p></div>`;
+    }
   }
 
   /* ---------------- POS Actions ---------------- */
   async function handleAddDish(dishId) {
     if (!state.selection) {
-      // Auto-start takeaway draft if cashier clicks a dish before choosing a table
       state.selection = { kind: 'takeaway_draft' };
     }
     const instant = Boolean(dom.instantServe && dom.instantServe.checked);
@@ -1106,8 +1357,28 @@
     updateCashChangePreview();
 
     if (window.HVQR) {
-      const qrText = `HUONGVIET|ORDER:${state.activeOrder.order_code}|VND:${tot.grand_total}`;
+      const bank = state.storeSettings || state.settings || {};
+      const bankName = bank.bank_name || '';
+      const bankAcc = bank.bank_account || '';
+      const bankHolder = bank.bank_holder || '';
+      const qrText = bankAcc
+        ? `VIETQR|${bank.bank_bin || bankName}|${bankAcc}|${tot.grand_total}|${state.activeOrder.order_code}`
+        : `HUONGVIET|ORDER:${state.activeOrder.order_code}|VND:${tot.grand_total}`;
       dom.checkoutQrSvg.innerHTML = window.HVQR.toSVG(qrText, { ecc: 'M', margin: 4, size: 176 });
+      if (dom.checkoutBankInfo) {
+        if (bankAcc || bankName) {
+          dom.checkoutBankInfo.hidden = false;
+          dom.checkoutBankInfo.innerHTML = `
+            <div><strong>Ngân hàng:</strong> ${esc(bankName || 'Ngân hàng quán')}</div>
+            ${bankAcc ? `<div><strong>Số TK:</strong> <code>${esc(bankAcc)}</code></div>` : ''}
+            ${bankHolder ? `<div><strong>Chủ TK:</strong> ${esc(bankHolder)}</div>` : ''}
+            <div><strong>Nội dung CK:</strong> <code>${esc(state.activeOrder.order_code)}</code></div>
+          `;
+        } else {
+          dom.checkoutBankInfo.hidden = true;
+          dom.checkoutBankInfo.innerHTML = '';
+        }
+      }
     }
     openDialog(dom.dlgCheckout);
   }
@@ -1578,6 +1849,61 @@
     if (next) HV.playChime('ready');
   });
 
+  document.getElementById('btn-open-add-item')?.addEventListener('click', openAddItemModal);
+  document.getElementById('btn-open-shift')?.addEventListener('click', openShiftModal);
+  dom.btnClearStaged?.addEventListener('click', () => {
+    state.stagedItems = [];
+    renderMenuCatalog();
+    renderStagedCart();
+  });
+  dom.btnConfirmStaged?.addEventListener('click', commitStagedItems);
+
+  dom.stagedList?.addEventListener('click', (e) => {
+    const rem = e.target.closest('[data-staged-remove]');
+    if (rem) {
+      const idx = Number(rem.getAttribute('data-staged-remove'));
+      state.stagedItems.splice(idx, 1);
+      renderMenuCatalog();
+      renderStagedCart();
+      return;
+    }
+    const delta = e.target.closest('[data-staged-delta]');
+    if (delta) {
+      const idx = Number(delta.getAttribute('data-staged-idx'));
+      const d = Number(delta.getAttribute('data-staged-delta'));
+      const item = state.stagedItems[idx];
+      if (!item) return;
+      item.qty += d;
+      if (item.qty <= 0) state.stagedItems.splice(idx, 1);
+      renderMenuCatalog();
+      renderStagedCart();
+    }
+  });
+
+  dom.stagedList?.addEventListener('input', (e) => {
+    const inp = e.target.closest('[data-staged-note]');
+    if (!inp) return;
+    const idx = Number(inp.getAttribute('data-staged-note'));
+    if (state.stagedItems[idx]) state.stagedItems[idx].note = inp.value;
+  });
+
+  document.getElementById('pos-voucher-chips')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-voucher-code]');
+    if (!chip || !state.activeOrder) return;
+    const code = chip.getAttribute('data-voucher-code');
+    const promo = state.promotions.find((p) => p && p.code === code);
+    if (!promo) return;
+    const sub = getTotals(state.activeOrder).subtotal;
+    if (promo.min_order && sub < Number(promo.min_order)) {
+      HV.toast(`Voucher ${promo.code} áp dụng cho đơn từ ${HV.vnd(promo.min_order)}`, 'warn');
+      return;
+    }
+    dom.discountType.value = promo.type === 'percent' ? 'percent' : 'amount';
+    dom.discountValue.value = String(Number(promo.value) || 0);
+    updatePricing();
+    HV.toast(`Đã áp dụng voucher ${promo.code}`, 'success');
+  });
+
   const posScopeRoot =
     (dom.floorGrid && (dom.floorGrid.closest('.hv-scr-pos') || dom.floorGrid.closest('.pos-page'))) ||
     document;
@@ -1586,6 +1912,24 @@
     const closeBtn = e.target.closest('[data-close-dlg]');
     if (closeBtn) {
       closeDialog(document.getElementById(closeBtn.getAttribute('data-close-dlg')));
+      return;
+    }
+
+    const trigAdd = e.target.closest('[data-trigger-add-item]');
+    if (trigAdd) {
+      openAddItemModal();
+      return;
+    }
+
+    const stageBtn = e.target.closest('[data-stage-dish]');
+    if (stageBtn) {
+      stageDish(stageBtn.getAttribute('data-stage-dish'));
+      return;
+    }
+
+    const dishCard = e.target.closest('#pos-menu-grid .pos-dish-card[data-id]:not(.is-soldout)');
+    if (dishCard) {
+      stageDish(dishCard.getAttribute('data-id'));
       return;
     }
 

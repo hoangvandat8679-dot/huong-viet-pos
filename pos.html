@@ -4,11 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Thu ngân POS — Hương Việt</title>
-  <meta name="theme-color" content="#171110">
+  <meta name="theme-color" content="#f1f5f9">
   <link rel="icon" href="/favicon.ico">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/shared/ops.css">
   <link rel="stylesheet" href="/pos.css">
 </head>
@@ -31,13 +31,17 @@
     </nav>
 
     <div class="hv-topbar-end">
+      <button type="button" id="btn-open-shift" class="hv-btn hv-btn-sm hv-btn-outline">
+        <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+        Ca thu ngân
+      </button>
       <button type="button" id="btn-open-reservations" class="hv-btn hv-btn-sm hv-btn-outline">
         <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
         Đặt trước (<span id="pos-rsv-count" class="hv-num">0</span>)
       </button>
       <button type="button" id="btn-open-history" class="hv-btn hv-btn-sm hv-btn-outline">
         <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2v20l2-1.2L8 22l2-1.2L12 22l2-1.2L16 22l2-1.2L20 22V2l-2 1.2L16 2l-2 1.2L12 2l-2 1.2L8 2l-2 1.2z"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
-        Hoá đơn hôm nay
+        Hoá đơn
       </button>
       <button type="button" id="pos-sound-btn" class="hv-btn hv-btn-sm hv-btn-outline" aria-pressed="true">
         <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
@@ -51,24 +55,33 @@
     <!-- Alerts Strip -->
     <section id="pos-alerts-strip" class="pos-alerts-strip" aria-label="Thông báo từ bàn khách" hidden></section>
 
-    <!-- Mobile Segmented View Switcher (visible only <= 760px) -->
+    <!-- Mobile 2-Tab Switcher (<= 760px: Floor | Bill — Add Item opens safe modal!) -->
     <div id="pos-mobile-tabs" class="hv-seg pos-mobile-tabs" role="tablist" aria-label="Chuyển màn hình POS">
       <button type="button" role="tab" class="is-active" data-pos-tab="floor" aria-selected="true">Bàn (<span id="pos-tab-occ-count" class="hv-num">0</span>)</button>
-      <button type="button" role="tab" data-pos-tab="menu" aria-selected="false">Thực đơn</button>
       <button type="button" role="tab" data-pos-tab="bill" aria-selected="false">Hoá đơn <span id="pos-tab-bill-badge" class="pos-tab-mini-badge hv-num" hidden></span></button>
     </div>
 
+    <!-- 2 SPACIOUS COMMERCIAL POS ZONES: Visual Floor Plan (~60%) + Bill & Checkout (~40%) -->
     <div class="pos-layout" data-active-pane="floor">
-      <!-- Column 1: Floor Plan & Takeaway List -->
-      <section class="pos-col pos-floor-col hv-card" aria-label="Sơ đồ bàn và đơn mang về">
+      <!-- ZONE 1: Visual Floor Plan -->
+      <section class="pos-col pos-floor-col hv-card" aria-label="Sơ đồ phòng bàn và đơn mang về">
         <div class="pos-col-head">
           <div>
-            <span class="hv-eyebrow">SƠ ĐỒ NHÀ HÀNG</span>
-            <h2 class="pos-col-title">Bàn &amp; Mang về</h2>
+            <span class="hv-eyebrow">SƠ ĐỒ PHÒNG BÀN</span>
+            <h2 class="pos-col-title">Chọn bàn phục vụ</h2>
           </div>
           <button type="button" id="btn-new-takeaway" class="hv-btn hv-btn-sm hv-btn-gold">
-            + Mang về
+            + Tạo đơn mang về
           </button>
+        </div>
+
+        <!-- Compact Live Summary KPI Strip -->
+        <div class="pos-floor-kpis" id="pos-floor-kpis">
+          <span class="pos-kpi-chip is-empty">Trống: <strong id="kpi-t-empty" class="hv-num">0</strong></span>
+          <span class="pos-kpi-chip is-occ">Có khách: <strong id="kpi-t-occ" class="hv-num">0</strong></span>
+          <span class="pos-kpi-chip is-pay">Chờ TT: <strong id="kpi-t-pay" class="hv-num">0</strong></span>
+          <span class="pos-kpi-chip is-rsv">Đặt trước: <strong id="kpi-t-rsv" class="hv-num">0</strong></span>
+          <span class="pos-kpi-chip is-rev">Đang mở: <strong id="kpi-t-revenue" class="hv-num">0đ</strong></span>
         </div>
 
         <div id="pos-takeaway-wrap" class="pos-takeaway-wrap" hidden>
@@ -76,19 +89,21 @@
           <div id="pos-takeaway-list" class="pos-takeaway-list"></div>
         </div>
 
-        <div class="hv-chips pos-zone-chips" id="pos-zone-chips" role="group" aria-label="Lọc theo khu vực">
-          <button type="button" class="hv-chip is-active" data-zone="Tất cả" aria-pressed="true">Tất cả</button>
-          <button type="button" class="hv-chip" data-zone="Sân vườn" aria-pressed="false">Sân vườn</button>
-          <button type="button" class="hv-chip" data-zone="Trong nhà" aria-pressed="false">Trong nhà</button>
-          <button type="button" class="hv-chip" data-zone="Phòng riêng" aria-pressed="false">Phòng riêng</button>
-        </div>
+        <div class="pos-filter-bar">
+          <div class="hv-chips pos-zone-chips" id="pos-zone-chips" role="group" aria-label="Lọc theo khu vực">
+            <button type="button" class="hv-chip is-active" data-zone="Tất cả" aria-pressed="true">Tất cả khu vực</button>
+            <button type="button" class="hv-chip" data-zone="Sân vườn" aria-pressed="false">Sân vườn</button>
+            <button type="button" class="hv-chip" data-zone="Trong nhà" aria-pressed="false">Trong nhà</button>
+            <button type="button" class="hv-chip" data-zone="Phòng riêng" aria-pressed="false">Phòng riêng</button>
+          </div>
 
-        <div class="hv-chips pos-status-chips" id="pos-status-chips" role="group" aria-label="Lọc theo trạng thái bàn">
-          <button type="button" class="hv-chip is-active" data-status="all" aria-pressed="true">Tất cả</button>
-          <button type="button" class="hv-chip" data-status="occupied" aria-pressed="false">Có khách</button>
-          <button type="button" class="hv-chip" data-status="payment_requested" aria-pressed="false">Chờ TT</button>
-          <button type="button" class="hv-chip" data-status="empty" aria-pressed="false">Trống</button>
-          <button type="button" class="hv-chip" data-status="reserved" aria-pressed="false">Đặt trước</button>
+          <div class="hv-chips pos-status-chips" id="pos-status-chips" role="group" aria-label="Lọc theo trạng thái bàn">
+            <button type="button" class="hv-chip is-active" data-status="all" aria-pressed="true">Tất cả</button>
+            <button type="button" class="hv-chip" data-status="occupied" aria-pressed="false">Có khách</button>
+            <button type="button" class="hv-chip" data-status="payment_requested" aria-pressed="false">Chờ TT</button>
+            <button type="button" class="hv-chip" data-status="empty" aria-pressed="false">Trống</button>
+            <button type="button" class="hv-chip" data-status="reserved" aria-pressed="false">Đặt trước</button>
+          </div>
         </div>
 
         <div id="pos-floor-grid" class="pos-floor-grid"></div>
@@ -100,60 +115,34 @@
         </div>
       </section>
 
-      <!-- Column 2: Searchable Menu Catalog -->
-      <section class="pos-col pos-menu-col hv-card" id="pos-menu-panel" aria-label="Thực đơn gọi thêm món">
-        <div class="pos-col-head">
-          <div>
-            <span class="hv-eyebrow">THỰC ĐƠN</span>
-            <h2 class="pos-col-title">Thêm món vào đơn</h2>
-          </div>
-          <label class="pos-instant-toggle">
-            <input type="checkbox" id="pos-instant-serve">
-            <span>Phục vụ ngay</span>
-          </label>
-        </div>
-
-        <label class="hv-search pos-menu-search-box">
-          <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
-          <input type="search" id="pos-menu-search" name="posMenuSearch" placeholder="Tìm món (không dấu)…" autocomplete="off" aria-label="Tìm món trong POS">
-        </label>
-
-        <div class="hv-chips pos-menu-cats" id="pos-menu-cats" role="group" aria-label="Nhóm thực đơn">
-          <button type="button" class="hv-chip is-active" data-mcat="Tất cả" aria-pressed="true">Tất cả</button>
-          <button type="button" class="hv-chip" data-mcat="Phở & Bún" aria-pressed="false">Phở &amp; Bún</button>
-          <button type="button" class="hv-chip" data-mcat="Cơm & Bánh" aria-pressed="false">Cơm &amp; Bánh</button>
-          <button type="button" class="hv-chip" data-mcat="Khai vị & Món nhậu" aria-pressed="false">Khai vị</button>
-          <button type="button" class="hv-chip" data-mcat="Đồ uống & Tráng miệng" aria-pressed="false">Đồ uống</button>
-        </div>
-
-        <div id="pos-menu-grid" class="pos-menu-grid"></div>
-
-        <div class="hv-pager pos-col-pager" id="pos-menu-pager">
-          <button type="button" class="hv-pager-btn" id="pos-menu-prev" aria-label="Trang món trước">‹</button>
-          <span class="hv-pager-label" id="pos-menu-page-label">1 / 1</span>
-          <button type="button" class="hv-pager-btn" id="pos-menu-next" aria-label="Trang món sau">›</button>
-        </div>
-      </section>
-
-      <!-- Column 3: Active Bill & Checkout -->
+      <!-- ZONE 2: Active Bill & Checkout -->
       <section class="pos-col pos-bill-col hv-card" id="pos-bill-panel" aria-label="Chi tiết hoá đơn hiện tại">
-        <div id="pos-bill-empty" class="hv-empty">
+        <div id="pos-bill-empty" class="hv-empty pos-bill-empty">
+          <div class="hv-empty-icon">
+            <svg class="hv-mi hv-mi-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2v20l2-1.2L8 22l2-1.2L12 22l2-1.2L16 22l2-1.2L20 22V2l-2 1.2L16 2l-2 1.2L12 2l-2 1.2L8 2l-2 1.2z"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+          </div>
           <strong class="pos-empty-title">Chọn bàn hoặc Tạo đơn mang về</strong>
-          <p>Nhấp vào bàn trên sơ đồ bên trái để xem chi tiết món, chỉnh sửa số lượng, giảm giá hoặc thanh toán.</p>
+          <p>Nhấp vào bàn trên sơ đồ để xem hoá đơn, thêm món an toàn qua hộp thoại riêng hoặc chốt thanh toán.</p>
         </div>
 
         <div id="pos-bill-active" class="pos-bill-active" hidden>
           <header class="pos-bill-head">
             <div class="pos-bill-title-wrap">
               <div class="pos-bill-heading">
-                <h2 id="bill-title">Bàn —</h2>
-                <span id="bill-status-badge" class="hv-badge hv-badge-empty">Trống</span>
+                <div class="pos-bill-title-left">
+                  <h2 id="bill-title">Bàn —</h2>
+                  <span id="bill-status-badge" class="hv-badge hv-badge-empty">Trống</span>
+                </div>
+                <button type="button" id="btn-open-add-item" class="hv-btn hv-btn-sm hv-btn-gold pos-add-item-cta">
+                  <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                  Thêm món vào đơn
+                </button>
               </div>
               <p id="bill-submeta" class="hv-muted">—</p>
             </div>
           </header>
 
-          <!-- Reservation check-in banner when table has confirmed reservation -->
+          <!-- Reservation check-in banner -->
           <div id="pos-table-rsv-box" class="pos-rsv-banner" hidden></div>
 
           <!-- Table / Order operations -->
@@ -164,12 +153,14 @@
             <button type="button" id="btn-cancel-order" class="hv-btn hv-btn-sm hv-btn-danger">Huỷ đơn</button>
           </div>
 
+          <!-- Internally Scrollable Bill Items List -->
           <ul id="pos-bill-lines" class="pos-bill-lines"></ul>
           <div id="pos-lines-empty" class="pos-lines-empty hv-muted" hidden>
-            Chưa có món nào trong đơn. Chọn món ở cột Thực đơn để mở đơn ngay.
+            <p>Chưa có món nào trong đơn.</p>
+            <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-trigger-add-item="1">+ Thêm món vào đơn ngay</button>
           </div>
 
-          <!-- Pricing & Adjustments (strictly separated containers for discount vs service vs VAT) -->
+          <!-- Pinned Checkout & Pricing Footer -->
           <div id="pos-pricing-box" class="pos-pricing-box" hidden>
             <div class="pos-price-row">
               <span>Tạm tính (<span id="bill-item-count" class="hv-num">0</span> món)</span>
@@ -178,7 +169,7 @@
 
             <div class="pos-discount-group" id="pos-discount-group">
               <div class="pos-price-row">
-                <label class="pos-price-label" for="discount-value">Giảm giá</label>
+                <label class="pos-price-label" for="discount-value">Giảm giá / Voucher</label>
                 <strong id="bill-discount-amt" class="hv-price pos-discount-amt">-0đ</strong>
               </div>
               <div class="pos-discount-controls">
@@ -197,31 +188,34 @@
                 <button type="button" class="pos-qd-chip" data-qd-type="amount" data-qd-val="20000">-20k</button>
                 <button type="button" class="pos-qd-chip" data-qd-type="amount" data-qd-val="50000">-50k</button>
               </div>
+              <div class="pos-voucher-chips" id="pos-voucher-chips" hidden></div>
             </div>
 
-            <div class="pos-service-group" id="pos-service-group">
-              <div class="pos-price-row">
-                <label for="service-rate">Phí phục vụ</label>
-                <div class="pos-inline-rate">
-                  <select id="service-rate" name="service_rate" class="hv-select pos-rate-select" aria-label="Phí phục vụ">
-                    <option value="0">0%</option>
-                    <option value="5">5%</option>
-                  </select>
-                  <span id="bill-service-amt" class="hv-price">0đ</span>
+            <div class="pos-tax-grid">
+              <div class="pos-service-group" id="pos-service-group">
+                <div class="pos-price-row">
+                  <label for="service-rate">Phí PV</label>
+                  <div class="pos-inline-rate">
+                    <select id="service-rate" name="service_rate" class="hv-select pos-rate-select" aria-label="Phí phục vụ">
+                      <option value="0">0%</option>
+                      <option value="5">5%</option>
+                    </select>
+                    <span id="bill-service-amt" class="hv-price">0đ</span>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div class="pos-vat-group" id="pos-vat-group">
-              <div class="pos-price-row">
-                <label for="vat-rate">Thuế VAT</label>
-                <div class="pos-inline-rate">
-                  <select id="vat-rate" name="vat_rate" class="hv-select pos-rate-select" aria-label="Thuế VAT">
-                    <option value="0">0%</option>
-                    <option value="8">8%</option>
-                    <option value="10">10%</option>
-                  </select>
-                  <span id="bill-vat-amt" class="hv-price">0đ</span>
+              <div class="pos-vat-group" id="pos-vat-group">
+                <div class="pos-price-row">
+                  <label for="vat-rate">VAT</label>
+                  <div class="pos-inline-rate">
+                    <select id="vat-rate" name="vat_rate" class="hv-select pos-rate-select" aria-label="Thuế VAT">
+                      <option value="0">0%</option>
+                      <option value="8">8%</option>
+                      <option value="10">10%</option>
+                    </select>
+                    <span id="bill-vat-amt" class="hv-price">0đ</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -247,6 +241,83 @@
       </section>
     </div>
   </main>
+
+  <!-- DEDICATED SAFE ADD-ITEM MODAL (Prevents accidental 1-tap mis-adds onto wrong table!) -->
+  <dialog id="dlg-pos-add-item" class="hv-dialog is-wide pos-add-dialog hv-no-print" closedby="any" aria-labelledby="dlg-add-title">
+    <div class="hv-dialog-head pos-add-head">
+      <div class="pos-add-target-banner">
+        <span class="hv-eyebrow">THÊM MÓN AN TOÀN · XÁC NHẬN TRƯỚC KHI GỬI</span>
+        <h2 id="dlg-add-title">ĐANG THÊM MÓN CHO: <span id="pos-add-target-label">BÀN —</span></h2>
+      </div>
+      <button type="button" class="hv-round-btn" data-close-dlg="dlg-pos-add-item" aria-label="Đóng">✕</button>
+    </div>
+
+    <div class="pos-add-body">
+      <!-- Left: Menu Picker -->
+      <div class="pos-add-catalog">
+        <label class="hv-search">
+          <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+          <input type="search" id="pos-menu-search" name="posMenuSearch" placeholder="Tìm món (không dấu)…" autocomplete="off" aria-label="Tìm món trong POS">
+        </label>
+
+        <div class="hv-chips pos-menu-cats" id="pos-menu-cats" role="group" aria-label="Nhóm thực đơn">
+          <button type="button" class="hv-chip is-active" data-mcat="Tất cả" aria-pressed="true">Tất cả</button>
+          <button type="button" class="hv-chip" data-mcat="Phở & Bún" aria-pressed="false">Phở &amp; Bún</button>
+          <button type="button" class="hv-chip" data-mcat="Cơm & Bánh" aria-pressed="false">Cơm &amp; Bánh</button>
+          <button type="button" class="hv-chip" data-mcat="Khai vị & Món nhậu" aria-pressed="false">Khai vị</button>
+          <button type="button" class="hv-chip" data-mcat="Đồ uống & Tráng miệng" aria-pressed="false">Đồ uống</button>
+        </div>
+
+        <div id="pos-menu-grid" class="pos-add-menu-grid"></div>
+      </div>
+
+      <!-- Right: Staging Cart (Khay chờ xác nhận) -->
+      <aside class="pos-add-staging" aria-label="Khay chờ xác nhận">
+        <div class="pos-staging-head">
+          <strong>Khay chờ xác nhận (<span id="pos-staged-count" class="hv-num">0</span>)</strong>
+          <button type="button" id="btn-clear-staged" class="hv-btn hv-btn-sm hv-btn-ghost" hidden>Xoá khay</button>
+        </div>
+
+        <ul id="pos-staged-list" class="pos-staged-list"></ul>
+        <div id="pos-staged-empty" class="pos-staged-empty hv-muted">
+          Chọn món bên trái để đưa vào khay chờ xác nhận trước khi gửi về bàn.
+        </div>
+
+        <div class="pos-staging-foot">
+          <label class="pos-instant-toggle">
+            <input type="checkbox" id="pos-instant-serve">
+            <span>Phục vụ ngay (bỏ qua bếp)</span>
+          </label>
+          <div class="pos-price-row">
+            <span>Tạm tính khay:</span>
+            <strong id="pos-staged-subtotal" class="hv-price">0đ</strong>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="hv-dialog-foot pos-add-foot">
+      <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-pos-add-item">Huỷ</button>
+      <button type="button" id="btn-confirm-add-staged" class="hv-btn hv-btn-gold" disabled>
+        Xác nhận thêm 0 món
+      </button>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Quick Cashier Shift Summary (Z-Report) -->
+  <dialog id="dlg-pos-shift" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-shift-title">
+    <div class="hv-dialog-head">
+      <h2 id="dlg-shift-title">Tóm tắt Ca thu ngân (Z-Report)</h2>
+      <button type="button" class="hv-round-btn" data-close-dlg="dlg-pos-shift" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body" id="pos-shift-body">
+      <p class="hv-muted">Đang tải thông tin ca thu ngân…</p>
+    </div>
+    <div class="hv-dialog-foot">
+      <a href="/admin?tab=invoices" class="hv-btn hv-btn-outline" id="btn-shift-goto-admin">Mở Quản trị để Chốt ca</a>
+      <button type="button" class="hv-btn hv-btn-gold" data-close-dlg="dlg-pos-shift">Đóng</button>
+    </div>
+  </dialog>
 
   <!-- Dialog: Void Item (Huỷ món) -->
   <dialog id="dlg-void" class="hv-dialog hv-no-print" closedby="any">
@@ -431,6 +502,7 @@
         <div id="checkout-transfer-box" class="pos-transfer-box" hidden>
           <p class="hv-muted">Quét mã QR chuyển khoản ngân hàng (tạo ngoại tuyến):</p>
           <div id="checkout-qr-svg" class="pos-transfer-qr"></div>
+          <div id="checkout-bank-info" class="pos-bank-info"></div>
         </div>
 
         <div id="checkout-unserved-box" class="pos-unserved-box" hidden>
@@ -493,7 +565,7 @@
     </div>
   </dialog>
 
-  <!-- Top-level Printable Receipt Area (isolated in @media print) -->
+  <!-- Top-level Printable Receipt Area -->
   <section id="invoice-print-area" class="pos-print-only receipt invoice-print" data-print="receipt" aria-label="Bản in hoá đơn thanh toán"></section>
 
   <script src="/shared/qr.js"></script>

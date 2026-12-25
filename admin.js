@@ -1,6 +1,6 @@
 /* ==========================================================================
-   Hương Việt — Admin Dashboard Controller (/admin, /quan-tri)
-   Tabs: Bàn & Mã QR · Thực đơn & Tồn kho · Doanh thu & Báo cáo (.xlsx)
+   Hương Việt — Admin Back-Office Console Controller (/admin, /quan-tri)
+   9 Modules · 4 Sidebar Groups · Daylight Slate · Offline VietQR + Excel
    ========================================================================== */
 (function () {
   'use strict';
@@ -46,15 +46,81 @@
     ['menu/sua-chua-nep', 'Sữa chua nếp cẩm (menu/sua-chua-nep)'],
   ];
 
+  const BANK_BINS = {
+    VCB: { name: 'Vietcombank', bin: '970436' },
+    MB: { name: 'MB Bank', bin: '970422' },
+    TCB: { name: 'Techcombank', bin: '970407' },
+    ACB: { name: 'ACB', bin: '970416' },
+    BIDV: { name: 'BIDV', bin: '970418' },
+    CTG: { name: 'VietinBank', bin: '970415' },
+    VPB: { name: 'VPBank', bin: '970432' },
+    TPB: { name: 'TPBank', bin: '970423' },
+  };
+
+  const ROLE_LABELS = {
+    manager: 'Quản lý',
+    cashier: 'Thu ngân',
+    chef: 'Bếp',
+    kitchen: 'Bếp',
+    hall: 'Phục vụ',
+  };
+
+  const SHIFT_LABELS = {
+    morning: 'Ca sáng',
+    afternoon: 'Ca chiều',
+    evening: 'Ca tối',
+    full: 'Ca full',
+  };
+
+  const TIER_LABELS = {
+    regular: 'Thường',
+    silver: 'Bạc',
+    gold: 'Vàng',
+    vip: 'VIP',
+  };
+
+  const RESV_STATUS_LABELS = {
+    confirmed: 'Chờ nhận bàn',
+    checked_in: 'Đã xếp bàn',
+    completed: 'Hoàn tất',
+    cancelled: 'Đã hủy',
+  };
+
+  const INV_LOG_LABELS = {
+    import: 'Nhập kho',
+    usage: 'Xuất bếp',
+    waste: 'Hủy hao hụt',
+    adjust: 'Kiểm kê',
+  };
+
+  const ALL_TABS = [
+    'revenue',
+    'invoices',
+    'menu',
+    'inventory',
+    'crm',
+    'staff',
+    'promos',
+    'tables',
+    'settings',
+  ];
+
   const state = {
     activeTab: 'revenue',
+    invSubtab: 'ledger',
+    menuSubtab: 'dishes',
+    crmSubtab: 'reservations',
+
     businessDate: '',
     settings: {},
+    storeSettings: {},
     network: {
       port: 8080,
       detectedLanIps: [],
       effectiveQrBaseUrl: window.location.origin,
     },
+
+    // Tables & Menu
     tables: [],
     tableZone: 'all',
     tableSearch: '',
@@ -62,6 +128,11 @@
     menuTab: 'all',
     stockFilter: 'all',
     menuSearch: '',
+    modifiers: [],
+    modSearch: '',
+    modKind: 'all',
+
+    // Revenue & Invoices & Shifts
     revPeriod: 'day',
     revDate: '',
     revMonth: '',
@@ -71,7 +142,43 @@
     invoiceSearch: '',
     revenueReport: null,
     activeInvoiceDetail: null,
+    ledgerInvoices: [],
+    ledgerSearch: '',
+    ledgerStatus: 'all',
+    ledgerMethod: 'all',
+    shiftsData: { current: null, history: [], liveSummary: null },
+
+    // Inventory
+    inventory: [],
+    inventoryLogs: [],
+    invSearch: '',
+    invFilter: 'all',
+    invCategory: 'all',
+    invLogsVisible: true,
+
+    // CRM (Reservations & Customers)
+    reservations: [],
+    resvSearch: '',
+    resvStatus: 'all',
+    customers: [],
+    custSearch: '',
+    custTier: 'all',
+
+    // Staff & Promotions
+    staff: [],
+    staffSearch: '',
+    staffRole: 'all',
+    promotions: [],
+
+    // Dialog / Guard state
+    editingTable: null,
+    editingDish: null,
+    editingIngredient: null,
+    editingCustomer: null,
+    editingStaff: null,
+    editingPromo: null,
     confirmAction: null,
+    confirmHideAction: null,
     lastPrintJob: 'batch_qr',
   };
 
@@ -101,425 +208,689 @@
     }
   }
 
+  function icon(name, size = 14) {
+    return HV.morphIcon ? HV.morphIcon(name, { size }) : '';
+  }
+
+  function initials(fullName) {
+    const parts = String(fullName || '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (!parts.length) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  }
+
+  function num(v, fallback = 0) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
   /* ========================================================================
-     1. TOP-LEVEL ARIA TABS
+     1. TOP-LEVEL ARIA TABS & SUB-TABS
      ======================================================================== */
   function switchTab(tabName) {
-    const valid = ['tables', 'menu', 'revenue'];
-    const target = valid.includes(tabName) ? tabName : 'tables';
+    const target = ALL_TABS.includes(tabName) ? tabName : 'revenue';
     state.activeTab = target;
 
-    const btns = document.querySelectorAll('.admin-tab[role="tab"]');
-    for (const btn of btns) {
+    for (const btn of document.querySelectorAll('.admin-tab[role="tab"]')) {
       const isMatch = btn.dataset.tab === target;
       btn.setAttribute('aria-selected', isMatch ? 'true' : 'false');
       btn.classList.toggle('is-active', isMatch);
+      if (isMatch && window.innerWidth <= 960 && typeof btn.scrollIntoView === 'function') {
+        try {
+          btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        } catch (_) {}
+      }
     }
 
-    const panelMap = {
-      tables: $('panel-tables'),
-      menu: $('panel-menu'),
-      revenue: $('panel-revenue'),
-    };
-    for (const [key, panel] of Object.entries(panelMap)) {
+    for (const key of ALL_TABS) {
+      const panel = $(`panel-${key}`);
       if (panel) panel.hidden = key !== target;
     }
 
-    const activePanel = panelMap[target];
+    const activePanel = $(`panel-${target}`);
     if (activePanel && HV.animateEnter) {
-      HV.animateEnter(
-        target === 'tables'
-          ? '.adm-qr-card'
-          : target === 'revenue'
-          ? '.adm-kpi-card'
-          : '.adm-mini-stat',
-        { root: activePanel, stagger: 28, duration: 290, max: 18 }
-      );
+      HV.animateEnter('.adm-kpi-card, .adm-mini-stat, .adm-promo-card, .adm-qr-card', {
+        root: activePanel,
+        stagger: 22,
+        duration: 260,
+        max: 16,
+      });
     }
 
-    if (target === 'revenue') {
-      loadRevenueReport({ silent: true });
+    if (target === 'revenue') loadRevenueReport({ silent: true });
+    else if (target === 'invoices') {
+      loadLedgerInvoices({ silent: true });
+      loadShifts({ silent: true });
+    } else if (target === 'menu') {
+      loadModifiers({ silent: true });
+    } else if (target === 'inventory') {
+      loadInventory({ silent: true });
+    } else if (target === 'crm') {
+      loadReservations({ silent: true });
+      loadCustomers({ silent: true });
+    } else if (target === 'staff') {
+      loadStaff({ silent: true });
+    } else if (target === 'promos') {
+      loadPromotions({ silent: true });
+    } else if (target === 'settings') {
+      loadStoreSettings({ silent: true });
+    }
+  }
+
+  function switchInvSubtab(sub) {
+    state.invSubtab = sub === 'shifts' ? 'shifts' : 'ledger';
+    $('subtab-inv-ledger')?.classList.toggle('is-active', state.invSubtab === 'ledger');
+    $('subtab-inv-ledger')?.setAttribute('aria-selected', state.invSubtab === 'ledger' ? 'true' : 'false');
+    $('subtab-inv-shifts')?.classList.toggle('is-active', state.invSubtab === 'shifts');
+    $('subtab-inv-shifts')?.setAttribute('aria-selected', state.invSubtab === 'shifts' ? 'true' : 'false');
+    if ($('inv-pane-ledger')) $('inv-pane-ledger').hidden = state.invSubtab !== 'ledger';
+    if ($('inv-pane-shifts')) $('inv-pane-shifts').hidden = state.invSubtab !== 'shifts';
+  }
+
+  function switchMenuSubtab(sub) {
+    state.menuSubtab = sub === 'modifiers' ? 'modifiers' : 'dishes';
+    $('subtab-menu-dishes')?.classList.toggle('is-active', state.menuSubtab === 'dishes');
+    $('subtab-menu-dishes')?.setAttribute('aria-selected', state.menuSubtab === 'dishes' ? 'true' : 'false');
+    $('subtab-menu-modifiers')?.classList.toggle('is-active', state.menuSubtab === 'modifiers');
+    $('subtab-menu-modifiers')?.setAttribute('aria-selected', state.menuSubtab === 'modifiers' ? 'true' : 'false');
+    if ($('menu-pane-dishes')) $('menu-pane-dishes').hidden = state.menuSubtab !== 'dishes';
+    if ($('menu-pane-modifiers')) $('menu-pane-modifiers').hidden = state.menuSubtab !== 'modifiers';
+    if (state.menuSubtab === 'modifiers') loadModifiers({ silent: true });
+  }
+
+  function switchCrmSubtab(sub) {
+    state.crmSubtab = sub === 'customers' ? 'customers' : 'reservations';
+    $('subtab-crm-resv')?.classList.toggle('is-active', state.crmSubtab === 'reservations');
+    $('subtab-crm-resv')?.setAttribute('aria-selected', state.crmSubtab === 'reservations' ? 'true' : 'false');
+    $('subtab-crm-cust')?.classList.toggle('is-active', state.crmSubtab === 'customers');
+    $('subtab-crm-cust')?.setAttribute('aria-selected', state.crmSubtab === 'customers' ? 'true' : 'false');
+    if ($('crm-pane-resv')) $('crm-pane-resv').hidden = state.crmSubtab !== 'reservations';
+    if ($('crm-pane-cust')) $('crm-pane-cust').hidden = state.crmSubtab !== 'customers';
+    if ($('btn-add-reservation')) $('btn-add-reservation').hidden = state.crmSubtab !== 'reservations';
+    if ($('btn-add-customer')) $('btn-add-customer').hidden = state.crmSubtab !== 'customers';
+  }
+
+  function updateSidebarBadges() {
+    const lowCount = state.inventory.filter((it) => num(it.stock_qty) <= num(it.min_qty)).length;
+    const lowBadge = $('nav-badge-lowstock');
+    if (lowBadge) {
+      lowBadge.textContent = String(lowCount);
+      lowBadge.hidden = lowCount === 0;
+    }
+
+    const pendingResv = state.reservations.filter((r) => r.status === 'confirmed').length;
+    const resvBadge = $('nav-badge-resv');
+    if (resvBadge) {
+      resvBadge.textContent = String(pendingResv);
+      resvBadge.hidden = pendingResv === 0;
+    }
+
+    // Also update ops health KPI on revenue dashboard
+    if ($('kpi-ops-health')) {
+      const shiftOpen = Boolean(state.shiftsData?.current);
+      $('kpi-ops-health').textContent = lowCount > 0 ? `${lowCount} sắp hết` : 'Kho ổn định';
+      if ($('kpi-ops-sub')) {
+        $('kpi-ops-sub').textContent = shiftOpen
+          ? `Ca đang mở: ${state.shiftsData.current.cashier_name || 'Thu ngân'}`
+          : 'Chưa mở ca thu ngân';
+      }
     }
   }
 
   /* ========================================================================
-     2. NETWORK / BASE URL & OFFLINE ISO QR SYSTEM (TAB 1)
+     2. MODULE 1: REVENUE ANALYTICS, COGS, CHART, .XLSX EXPORT
      ======================================================================== */
-  function getEffectiveBaseUrl() {
-    const configured = String(state.settings?.qr_base_url || '').trim().replace(/\/+$/, '');
-    if (configured) return configured;
-    const fromNet = String(state.network?.effectiveQrBaseUrl || '').trim().replace(/\/+$/, '');
-    if (fromNet) return fromNet;
-    return String(window.location.origin || 'http://localhost:8080').replace(/\/+$/, '');
+  function initRevenuePickers(bDate) {
+    const today = bDate || new Date().toISOString().slice(0, 10);
+    state.businessDate = today;
+    state.revDate = today;
+    state.revMonth = today.slice(0, 7);
+    state.revYear = today.slice(0, 4);
+    state.revFrom = `${today.slice(0, 7)}-01`;
+    state.revTo = today;
+
+    if ($('adm-business-date')) $('adm-business-date').textContent = `Ngày KD: ${today}`;
+    if ($('rev-date-input')) $('rev-date-input').value = state.revDate;
+    if ($('rev-month-input')) $('rev-month-input').value = state.revMonth;
+    if ($('rev-year-input')) $('rev-year-input').value = state.revYear;
+    if ($('rev-from-input')) $('rev-from-input').value = state.revFrom;
+    if ($('rev-to-input')) $('rev-to-input').value = state.revTo;
+    if ($('resv-date')) $('resv-date').value = today;
+    syncRevenuePeriodPickerVisibility();
   }
 
-  function isLocalhostOrigin(urlStr) {
-    const s = String(urlStr || '').trim();
-    return /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(s);
-  }
+  function syncRevenuePeriodPickerVisibility() {
+    const p = state.revPeriod;
+    if ($('wrap-rev-day')) $('wrap-rev-day').hidden = p !== 'day';
+    if ($('wrap-rev-month')) $('wrap-rev-month').hidden = p !== 'month';
+    if ($('wrap-rev-year')) $('wrap-rev-year').hidden = p !== 'year';
+    if ($('wrap-rev-custom')) $('wrap-rev-custom').hidden = p !== 'custom';
 
-  function buildTableQrUrl(tableCode) {
-    return `${getEffectiveBaseUrl()}/order?ban=${encodeURIComponent(String(tableCode))}`;
-  }
-
-  function renderNetworkConfig() {
-    const effective = getEffectiveBaseUrl();
-    const input = $('qr-base-url');
-    if (input && document.activeElement !== input) {
-      input.value = state.settings?.qr_base_url || effective;
+    for (const c of document.querySelectorAll('#rev-period-chips [data-period]')) {
+      const active = c.dataset.period === p;
+      c.classList.toggle('is-active', active);
+      c.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
+  }
 
-    const warnEl = $('localhost-warning');
-    if (warnEl) {
-      const rawConfigured = String(state.settings?.qr_base_url || '').trim();
-      const showWarn = isLocalhostOrigin(rawConfigured || effective);
-      warnEl.hidden = !showWarn;
+  function buildRevenueQueryParams() {
+    const p = state.revPeriod;
+    const params = { period: p };
+    if (p === 'day' && state.revDate) params.date = state.revDate;
+    else if (p === 'month' && state.revMonth) params.month = state.revMonth;
+    else if (p === 'year' && state.revYear) params.year = state.revYear;
+    else if (p === 'custom') {
+      if (state.revFrom) params.from = state.revFrom;
+      if (state.revTo) params.to = state.revTo;
     }
+    return params;
+  }
 
-    const chipsWrap = $('lan-ip-chips');
-    if (chipsWrap) {
-      const port = Number(state.network?.port) || Number(window.location.port) || 8080;
-      const ips = Array.isArray(state.network?.detectedLanIps) ? state.network.detectedLanIps : [];
-      const candidates = [];
-      const seen = new Set();
+  let revReqSeq = 0;
+  async function loadRevenueReport(opts = {}) {
+    const seq = ++revReqSeq;
+    try {
+      const rep = await HV.get('/api/admin/revenue', buildRevenueQueryParams());
+      if (seq !== revReqSeq) return;
+      state.revenueReport = rep;
+      renderRevenueReport();
+    } catch (err) {
+      if (seq !== revReqSeq) return;
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải báo cáo doanh thu', 'error');
+    }
+  }
 
-      for (const ip of ips) {
-        const u = `http://${ip}:${port}`;
-        if (!seen.has(u)) {
-          seen.add(u);
-          candidates.push({ url: u, label: `Wi-Fi LAN: ${u}` });
-        }
-      }
-
-      const curOrigin = String(window.location.origin || '').replace(/\/+$/, '');
-      if (curOrigin && /^https?:\/\//i.test(curOrigin) && !seen.has(curOrigin)) {
-        seen.add(curOrigin);
-        candidates.push({ url: curOrigin, label: `Trình duyệt hiện tại: ${curOrigin}` });
-      }
-
-      if (candidates.length === 0) {
-        chipsWrap.innerHTML = `<span class="adm-muted-sm">Nhập địa chỉ IPv4 LAN của máy chủ (ví dụ http://192.168.1.10:${port})</span>`;
+  function estimateCogsFromReport(rep) {
+    const kpis = rep?.kpis || {};
+    const rawCogs = kpis.cogsTotal !== undefined ? kpis.cogsTotal : kpis.cogs;
+    if (rawCogs !== undefined && rawCogs !== null) {
+      const cogs = num(rawCogs);
+      const rev = num(kpis.revenue);
+      const gp = kpis.grossProfit !== undefined ? num(kpis.grossProfit) : Math.max(0, rev - cogs);
+      const margin = kpis.grossMarginPercent !== undefined ? num(kpis.grossMarginPercent) : (rev > 0 ? (gp / rev) * 100 : 0);
+      return { cogs, grossProfit: gp, marginPct: margin };
+    }
+    // Estimate from topDishes using menu.cost_price (fallback 36% food cost ratio)
+    const menuByName = new Map();
+    const menuById = new Map();
+    for (const m of state.menu) {
+      if (m.id) menuById.set(m.id, m);
+      if (m.name) menuByName.set(HV.fold(m.name), m);
+    }
+    const top = Array.isArray(rep?.topDishes) ? rep.topDishes : [];
+    let cogs = 0;
+    let accountedRev = 0;
+    for (const d of top) {
+      const dish = menuById.get(d.item_id) || menuByName.get(HV.fold(d.dish_name || ''));
+      const qty = num(d.qty);
+      const dRev = num(d.revenue);
+      accountedRev += dRev;
+      if (dish && dish.cost_price != null && num(dish.cost_price) > 0) {
+        cogs += num(dish.cost_price) * qty;
       } else {
-        chipsWrap.innerHTML = candidates
-          .map((c) => {
-            const active = c.url === effective;
-            return `<button type="button" class="hv-chip ${active ? 'is-active' : ''}" data-lan-url="${esc(c.url)}">${esc(c.label)}</button>`;
+        cogs += Math.round(dRev * 0.36);
+      }
+    }
+    const rev = num(kpis.revenue);
+    if (rev > accountedRev) {
+      cogs += Math.round((rev - accountedRev) * 0.36);
+    }
+    const grossProfit = Math.max(0, rev - cogs);
+    const marginPct = rev > 0 ? (grossProfit / rev) * 100 : 0;
+    return { cogs, grossProfit, marginPct };
+  }
+
+  function formatCompactVnd(val) {
+    const n = num(val);
+    if (n >= 1000000) return `${(n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1)}tr`;
+    if (n >= 1000) return `${Math.round(n / 1000)}k`;
+    return String(n);
+  }
+
+  function renderRevenueSvgChart(series) {
+    const svg = $('rev-svg-chart');
+    if (!svg) return;
+
+    const pts = Array.isArray(series) ? series : [];
+    const W = 880, H = 260, padL = 64, padR = 20, padT = 26, padB = 42;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const maxRev = Math.max(100000, ...pts.map((p) => num(p.revenue)));
+
+    const gridLines = [];
+    for (let i = 0; i <= 4; i++) {
+      const ratio = i / 4;
+      const y = Math.round(padT + plotH * (1 - ratio));
+      const val = Math.round(maxRev * ratio);
+      gridLines.push(
+        `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${i === 0 ? '#cbd5e1' : '#e2e8f0'}" stroke-dasharray="${i === 0 ? '' : '4 4'}"/>` +
+          `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#64748b" font-size="11">${esc(formatCompactVnd(val))}</text>`
+      );
+    }
+
+    if (pts.length === 0) {
+      svg.innerHTML =
+        gridLines.join('') +
+        `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#64748b" font-size="13">Chưa có dữ liệu doanh thu trong kỳ này</text>`;
+      return;
+    }
+
+    const slotW = plotW / pts.length;
+    const barW = Math.max(6, Math.min(38, Math.floor(slotW * 0.62)));
+    const labelStep = pts.length > 20 ? 2 : 1;
+    const lastIdx = pts.length - 1;
+
+    const bars = pts.map((pt, idx) => {
+      const rev = num(pt.revenue);
+      const h = rev > 0 ? Math.max(4, Math.round((rev / maxRev) * plotH)) : 2;
+      const x = Math.round(padL + idx * slotW + (slotW - barW) / 2);
+      const y = padT + plotH - h;
+      const cx = Math.round(padL + idx * slotW + slotW / 2);
+      const fill = rev > 0 ? 'url(#hvRevGrad)' : '#e2e8f0';
+      const tooCloseToEnd = labelStep > 1 && idx !== lastIdx && lastIdx - idx < labelStep;
+      const showLabel = (idx % labelStep === 0 && !tooCloseToEnd) || idx === lastIdx;
+      const valTag =
+        rev > 0 && pts.length <= 16
+          ? `<text x="${cx}" y="${Math.max(14, y - 6)}" text-anchor="middle" fill="#0f766e" font-size="10.5" font-weight="700">${esc(formatCompactVnd(rev))}</text>`
+          : '';
+      const xLabel = showLabel
+        ? `<text x="${cx}" y="${H - 14}" text-anchor="middle" fill="#475569" font-size="10.5">${esc(pt.label || '')}</text>`
+        : '';
+      return (
+        `<g>` +
+        `<title>${esc(`${pt.label}: ${HV.vnd(rev)} (${pt.orders || 0} đơn)`)}</title>` +
+        `<rect class="adm-chart-bar" data-bar-label="${esc(pt.label || '')}" data-bar-rev="${rev}" data-bar-orders="${pt.orders || 0}" x="${x}" y="${y}" width="${barW}" height="${h}" rx="4" fill="${fill}"/>` +
+        valTag +
+        xLabel +
+        `</g>`
+      );
+    });
+
+    svg.innerHTML = `
+      <defs>
+        <linearGradient id="hvRevGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#0f766e"/>
+          <stop offset="100%" stop-color="#14b8a6"/>
+        </linearGradient>
+      </defs>
+      ${gridLines.join('')}
+      ${bars.join('')}
+    `;
+  }
+
+  function renderRevenueReport() {
+    const rep = state.revenueReport;
+    if (!rep) return;
+    const kpis = rep.kpis || {};
+
+    if ($('rev-range-label')) {
+      $('rev-range-label').textContent = rep.range?.label
+        ? `Kỳ báo cáo: ${rep.range.label} (${rep.range.from} → ${rep.range.to})`
+        : `Từ ${rep.range?.from || ''} đến ${rep.range?.to || ''}`;
+    }
+
+    const { cogs, grossProfit, marginPct } = estimateCogsFromReport(rep);
+    if ($('kpi-revenue')) $('kpi-revenue').textContent = HV.vnd(kpis.revenue || 0);
+    if ($('kpi-cogs')) $('kpi-cogs').textContent = HV.vnd(cogs);
+    if ($('kpi-gross-profit')) $('kpi-gross-profit').textContent = HV.vnd(grossProfit);
+    if ($('kpi-gross-margin')) {
+      $('kpi-gross-margin').textContent = num(kpis.revenue) > 0 ? `Biên LN: ${marginPct.toFixed(1)}%` : 'Biên LN: —';
+    }
+    if ($('kpi-invoices')) $('kpi-invoices').textContent = HV.vndNumber(kpis.invoiceCount || 0);
+    if ($('kpi-aov')) $('kpi-aov').textContent = HV.vnd(kpis.avgOrderValue || 0);
+    if ($('kpi-items')) $('kpi-items').textContent = HV.vndNumber(kpis.itemsSold || 0);
+    if ($('kpi-discount')) $('kpi-discount').textContent = HV.vnd(kpis.discountTotal || 0);
+    if ($('kpi-tax-service')) $('kpi-tax-service').textContent = HV.vnd(kpis.taxAndServiceTotal || 0);
+    updateSidebarBadges();
+
+    renderRevenueSvgChart(rep.series || []);
+
+    const topBody = $('rev-top-dishes-tbody');
+    if (topBody) {
+      const top = (rep.topDishes || []).slice(0, 15);
+      if (top.length === 0) {
+        topBody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:20px;" class="hv-muted">Chưa có món bán ra trong kỳ.</td></tr>`;
+      } else {
+        topBody.innerHTML = top
+          .map(
+            (d, idx) => `
+            <tr>
+              <td class="hv-num">${idx + 1}</td>
+              <td>
+                <strong>${esc(d.dish_name)}</strong>
+                ${d.cat ? `<div class="adm-muted-sm">${esc(d.cat)}</div>` : ''}
+              </td>
+              <td class="is-num hv-num">${HV.vndNumber(d.qty)}</td>
+              <td class="is-num hv-num"><strong>${esc(HV.vnd(d.revenue))}</strong></td>
+              <td class="is-num hv-num">${num(d.sharePercent).toFixed(1)}%</td>
+            </tr>
+          `
+          )
+          .join('');
+      }
+    }
+
+    const pmList = $('rev-payment-list');
+    if (pmList) {
+      const pms = Array.isArray(rep.paymentBreakdown) ? rep.paymentBreakdown : [];
+      pmList.innerHTML = pms
+        .map((pm) => {
+          const pct = Math.max(0, Math.min(100, num(pm.sharePercent)));
+          const label = pm.label || HV.PAYMENT_LABELS[pm.method] || pm.method;
+          return `
+            <div class="adm-pm-row" data-method="${esc(pm.method)}">
+              <div class="adm-pm-top">
+                <span class="adm-pm-name">${esc(label)}</span>
+                <strong class="hv-num">${esc(HV.vnd(pm.revenue || 0))}</strong>
+              </div>
+              <div class="adm-pm-top">
+                <span class="adm-pm-meta"><span class="hv-num">${num(pm.count)}</span> hoá đơn</span>
+                <span class="adm-pm-meta hv-num">${pct.toFixed(1)}%</span>
+              </div>
+              <div class="adm-pm-bar"><i style="width:${pct}%"></i></div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    renderInvoicesTable();
+  }
+
+  function renderInvoicesTable() {
+    const tbody = $('rev-invoices-tbody');
+    if (!tbody) return;
+    const allInvoices = Array.isArray(state.revenueReport?.invoices)
+      ? state.revenueReport.invoices
+      : [];
+    const qFold = HV.fold(state.invoiceSearch);
+    const filtered = qFold
+      ? allInvoices.filter((inv) => {
+          const pmLabel = HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method || '';
+          const tblLabel = inv.table_code ? `Bàn ${inv.table_code} ${inv.table_name || ''}` : 'Mang về';
+          return HV.fold(`${inv.invoice_code} ${tblLabel} ${inv.zone || ''} ${inv.cashier_name || ''} ${pmLabel}`).includes(qFold);
+        })
+      : allInvoices;
+
+    const preview = filtered.slice(0, 8);
+    if (preview.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;" class="hv-muted">Không có hoá đơn nào khớp điều kiện lọc.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = preview
+      .map((inv) => {
+        const tableDisplay = inv.table_code
+          ? `Bàn ${inv.table_code}${inv.zone ? ` · ${inv.zone}` : ''}`
+          : 'Đơn mang về';
+        const pmLabel = HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method || 'Tiền mặt';
+        return `
+          <tr data-invoice-code="${esc(inv.invoice_code)}" data-invoice-id="${inv.id}">
+            <td><strong class="hv-num">${esc(inv.invoice_code)}</strong></td>
+            <td class="hv-num">${esc(HV.formatDateTime(inv.paid_at))}</td>
+            <td>${esc(tableDisplay)}</td>
+            <td class="is-num hv-num">${num(inv.item_count)}</td>
+            <td>${esc(pmLabel)}</td>
+            <td class="is-num hv-num"><strong>${esc(HV.vnd(inv.grand_total))}</strong></td>
+            <td class="is-end">
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="view-invoice" data-id="${inv.id}">Xem / In</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  function exportRevenueXlsx() {
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(buildRevenueQueryParams())) {
+      if (v !== undefined && v !== null && v !== '') sp.append(k, String(v));
+    }
+    const a = document.createElement('a');
+    a.href = `/api/admin/revenue/export.xlsx?${sp.toString()}`;
+    a.setAttribute('download', '');
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  /* ========================================================================
+     3. MODULE 2: HÓA ĐƠN & CA LÀM (Z-REPORT)
+     ======================================================================== */
+  async function loadLedgerInvoices(opts = {}) {
+    try {
+      const params = { limit: 200 };
+      if (state.ledgerSearch.trim()) params.q = state.ledgerSearch.trim();
+      if (state.ledgerMethod !== 'all') params.method = state.ledgerMethod;
+      if (state.ledgerStatus !== 'all') params.status = state.ledgerStatus;
+      const res = await HV.get('/api/admin/invoices', params);
+      state.ledgerInvoices = Array.isArray(res.invoices) ? res.invoices : [];
+    } catch (_) {
+      state.ledgerInvoices = Array.isArray(state.revenueReport?.invoices)
+        ? state.revenueReport.invoices
+        : [];
+      if (!opts.silent) {
+        // Silent fallback ok if backend endpoint is still initializing
+      }
+    }
+    renderLedgerInvoices();
+  }
+
+  function renderLedgerInvoices() {
+    const tbody = $('ledger-tbody');
+    if (!tbody) return;
+    const qFold = HV.fold(state.ledgerSearch);
+    const list = state.ledgerInvoices.filter((inv) => {
+      const status = String(inv.status || 'paid').toLowerCase();
+      if (state.ledgerStatus !== 'all' && status !== state.ledgerStatus) return false;
+      if (state.ledgerMethod !== 'all' && String(inv.payment_method || '') !== state.ledgerMethod) return false;
+      if (qFold) {
+        const pmLabel = HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method || '';
+        const hay = HV.fold(`${inv.invoice_code} ${inv.table_code ? 'ban ' + inv.table_code : 'mang ve'} ${inv.cashier_name || ''} ${pmLabel}`);
+        if (!hay.includes(qFold)) return false;
+      }
+      return true;
+    });
+
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:28px;" class="hv-muted">Không có hoá đơn nào phù hợp.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = list
+      .map((inv) => {
+        const status = String(inv.status || 'paid').toLowerCase();
+        const isCancelled = status === 'cancelled' || status === 'voided';
+        const tbl = inv.table_code ? `Bàn ${inv.table_code}${inv.zone ? ` · ${inv.zone}` : ''}` : 'Mang về';
+        const pmLabel = HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method || 'Tiền mặt';
+        return `
+          <tr data-invoice-id="${inv.id}">
+            <td><strong class="hv-num">${esc(inv.invoice_code)}</strong></td>
+            <td class="hv-num">${esc(HV.formatDateTime(inv.paid_at || inv.created_at))}</td>
+            <td>${esc(tbl)}</td>
+            <td>${esc(inv.cashier_name || 'Thu ngân')}</td>
+            <td>${esc(pmLabel)}</td>
+            <td><span class="adm-status-pill ${isCancelled ? 'st-cancelled' : 'st-paid'}">${isCancelled ? 'Đã hủy' : 'Đã thanh toán'}</span></td>
+            <td class="is-num hv-num"><strong>${esc(HV.vnd(inv.grand_total))}</strong></td>
+            <td class="is-end">
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="view-invoice" data-id="${inv.id}">Xem / In 80mm</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  async function loadShifts(opts = {}) {
+    try {
+      const res = await HV.get('/api/admin/shifts');
+      state.shiftsData = {
+        current: res.current || null,
+        history: Array.isArray(res.history) ? res.history : [],
+        liveSummary: res.liveSummary || null,
+      };
+      renderShifts();
+      updateSidebarBadges();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải dữ liệu ca thu ngân', 'error');
+    }
+  }
+
+  function renderShifts() {
+    const hero = $('shift-current-card');
+    const tbody = $('shift-history-tbody');
+    const cur = state.shiftsData?.current;
+    const live = state.shiftsData?.liveSummary || {};
+
+    if (hero) {
+      if (cur) {
+        const opening = num(cur.opening_cash);
+        const cashSales = num(live.total_cash ?? cur.total_cash);
+        const transferSales = num(live.total_transfer ?? cur.total_transfer);
+        const cardSales = num(live.total_card ?? cur.total_card);
+        const invCount = num(live.invoice_count ?? cur.invoice_count);
+        const expectedCash = num(live.expected_cash ?? (opening + cashSales));
+        hero.classList.remove('is-closed');
+        hero.innerHTML = `
+          <div class="adm-shift-hero-head">
+            <div>
+              <span class="adm-status-pill st-active">Đang mở ca</span>
+              <h3 style="margin:6px 0 2px;font-size:1.1rem;color:var(--hv-ink)">${esc(cur.shift_label || 'Ca hiện tại')} — ${esc(cur.cashier_name || 'Thu ngân')}</h3>
+              <span class="adm-muted-sm">Mở lúc: <b class="hv-num">${esc(HV.formatDateTime(cur.opened_at))}</b> · <b class="hv-num">${invCount}</b> hoá đơn trong ca</span>
+            </div>
+            <button type="button" id="btn-open-close-shift" class="hv-btn hv-btn-gold">Chốt ca &amp; Đối soát</button>
+          </div>
+          <div class="adm-shift-metrics">
+            <div class="adm-shift-metric"><span>Tiền đầu ca</span><strong class="hv-num">${esc(HV.vnd(opening))}</strong></div>
+            <div class="adm-shift-metric"><span>Thu Tiền mặt</span><strong class="hv-num">${esc(HV.vnd(cashSales))}</strong></div>
+            <div class="adm-shift-metric"><span>Chuyển khoản / QR</span><strong class="hv-num">${esc(HV.vnd(transferSales))}</strong></div>
+            <div class="adm-shift-metric"><span>Thanh toán Thẻ</span><strong class="hv-num">${esc(HV.vnd(cardSales))}</strong></div>
+            <div class="adm-shift-metric is-total"><span>Tổng dự kiến két</span><strong class="hv-num">${esc(HV.vnd(expectedCash))}</strong></div>
+          </div>
+        `;
+      } else {
+        hero.classList.add('is-closed');
+        hero.innerHTML = `
+          <div class="adm-shift-hero-head" style="margin-bottom:0">
+            <div>
+              <span class="adm-status-pill st-empty">Chưa mở ca</span>
+              <h3 style="margin:6px 0 2px;font-size:1.06rem;color:var(--hv-ink)">Hiện không có ca thu ngân đang mở</h3>
+              <span class="adm-muted-sm">Mở ca mới để bắt đầu theo dõi tiền mặt đầu ca và đối soát Z-Report cuối ngày.</span>
+            </div>
+            <button type="button" id="btn-open-new-shift" class="hv-btn hv-btn-gold">+ Mở ca mới</button>
+          </div>
+        `;
+      }
+    }
+
+    if (tbody) {
+      const hist = state.shiftsData?.history || [];
+      if (hist.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:24px;" class="hv-muted">Chưa có lịch sử ca thu ngân nào.</td></tr>`;
+      } else {
+        tbody.innerHTML = hist
+          .map((s) => {
+            const variance = num(s.variance);
+            const vClass = variance === 0 ? 'st-ok' : variance > 0 ? 'st-info' : 'st-danger';
+            const nonCash = num(s.total_transfer) + num(s.total_card);
+            return `
+              <tr>
+                <td>
+                  <strong>${esc(s.shift_label || 'Ca làm')}</strong>
+                  <div class="adm-muted-sm">${esc(s.cashier_name || '')}</div>
+                </td>
+                <td class="hv-num" style="font-size:0.78rem">${esc(HV.formatDateTime(s.opened_at))}<br><span class="adm-muted-sm">→ ${esc(s.closed_at ? HV.formatDateTime(s.closed_at) : '—')}</span></td>
+                <td class="is-num hv-num">${num(s.invoice_count)}</td>
+                <td class="is-num hv-num">${esc(HV.vnd(s.opening_cash || 0))}</td>
+                <td class="is-num hv-num">${esc(HV.vnd(s.total_cash || 0))}</td>
+                <td class="is-num hv-num">${esc(HV.vnd(nonCash))}</td>
+                <td class="is-num hv-num"><strong>${esc(HV.vnd(s.expected_cash || 0))}</strong></td>
+                <td class="is-num hv-num">${esc(HV.vnd(s.counted_cash || 0))}</td>
+                <td class="is-num"><span class="adm-status-pill ${vClass} hv-num">${variance > 0 ? '+' : ''}${esc(HV.vnd(variance))}</span></td>
+              </tr>
+            `;
           })
           .join('');
       }
     }
   }
 
-  async function saveBaseUrl(rawUrl) {
-    const cleaned = String(rawUrl ?? '').trim().replace(/\/+$/, '');
+  function openCloseShiftDialog() {
+    const cur = state.shiftsData?.current;
+    if (!cur) return;
+    const live = state.shiftsData?.liveSummary || {};
+    const expected = num(live.expected_cash ?? (num(cur.opening_cash) + num(live.total_cash ?? cur.total_cash)));
+    if ($('shift-close-summary')) {
+      $('shift-close-summary').innerHTML = `
+        <strong>${esc(cur.shift_label || 'Ca hiện tại')}</strong> · Thu ngân: <b>${esc(cur.cashier_name || 'Thu ngân')}</b><br>
+        Tiền đầu ca: <b class="hv-num">${esc(HV.vnd(cur.opening_cash || 0))}</b> ·
+        Thu tiền mặt: <b class="hv-num">${esc(HV.vnd(live.total_cash ?? cur.total_cash ?? 0))}</b><br>
+        Tổng dự kiến trong két: <b class="hv-num" style="color:var(--hv-primary)">${esc(HV.vnd(expected))}</b>
+      `;
+    }
+    if ($('shift-counted-cash')) $('shift-counted-cash').value = String(expected);
+    if ($('shift-close-note')) $('shift-close-note').value = '';
+    updateShiftVariancePreview();
+    openDialog($('dlg-adm-shift-close'));
+  }
+
+  function updateShiftVariancePreview() {
+    const cur = state.shiftsData?.current;
+    const box = $('shift-variance-preview');
+    if (!cur || !box) return;
+    const live = state.shiftsData?.liveSummary || {};
+    const expected = num(live.expected_cash ?? (num(cur.opening_cash) + num(live.total_cash ?? cur.total_cash)));
+    const counted = num($('shift-counted-cash')?.value);
+    const diff = counted - expected;
+    box.className = `adm-variance-box hv-num ${diff === 0 ? 'is-exact' : 'is-diff'}`;
+    box.textContent =
+      diff === 0
+        ? 'Chênh lệch: 0đ — Khớp chính xác két tiền'
+        : `Chênh lệch: ${diff > 0 ? '+' : ''}${HV.vnd(diff)} (${diff > 0 ? 'Thừa tiền mặt' : 'Thiếu tiền mặt'})`;
+  }
+
+  async function submitCloseShift() {
+    const cur = state.shiftsData?.current;
+    const counted = num($('shift-counted-cash')?.value);
+    const note = ($('shift-close-note')?.value || '').trim();
     try {
-      const res = await HV.put('/api/settings', { qr_base_url: cleaned });
-      if (res.settings) state.settings = res.settings;
-      if (res.network) state.network = res.network;
-      renderNetworkConfig();
-      renderTablesGrid();
-      if (state.lastPrintJob === 'batch_qr') {
-        populatePrintQrSheet(state.tables, false);
-      }
-      HV.toast('Đã lưu địa chỉ máy chủ Base URL cho mã QR', 'success');
+      await HV.post('/api/admin/shifts/close', {
+        shift_id: cur ? cur.id : undefined,
+        counted_cash: counted,
+        note,
+      });
+      closeDialog($('dlg-adm-shift-close'));
+      HV.toast('Đã chốt ca & lưu báo cáo đối soát Z-Report', 'success');
+      await loadShifts();
     } catch (err) {
-      HV.toast(err.message || 'Không thể lưu cấu hình Base URL', 'error');
+      HV.toast(err.message || 'Không thể chốt ca', 'error');
     }
   }
 
-  function compareTables(a, b) {
-    const sa = Number(a.sort_order) || 0;
-    const sb = Number(b.sort_order) || 0;
-    if (sa !== sb) return sa - sb;
-    return String(a.code).localeCompare(String(b.code), 'vi', { numeric: true });
-  }
-
-  function renderTablesGrid() {
-    const grid = $('adm-qr-grid');
-    if (!grid) return;
-
-    const sorted = [...state.tables].sort(compareTables);
-    const occupiedCount = sorted.filter(
-      (t) => t.status === 'occupied' || t.status === 'payment_requested' || t.active_order_id != null
-    ).length;
-
-    if ($('adm-tbl-total')) $('adm-tbl-total').textContent = String(sorted.length);
-    if ($('adm-tbl-occupied')) $('adm-tbl-occupied').textContent = String(occupiedCount);
-
-    const qFold = HV.fold(state.tableSearch);
-    const filtered = sorted.filter((t) => {
-      if (state.tableZone !== 'all' && t.zone !== state.tableZone) return false;
-      if (qFold) {
-        const hay = HV.fold(`${t.code} ${t.name || ''} ${t.zone || ''} ban ${t.code}`);
-        if (!hay.includes(qFold)) return false;
-      }
-      return true;
-    });
-
-    if (filtered.length === 0) {
-      grid.innerHTML = `<div class="hv-card hv-empty" style="grid-column:1/-1;padding:32px;text-align:center;">Không tìm thấy bàn phù hợp bộ lọc.</div>`;
+  async function submitOpenShift() {
+    const cashier_name = ($('shift-open-cashier')?.value || '').trim();
+    const shift_label = $('shift-open-label')?.value || 'Ca sáng';
+    const opening_cash = num($('shift-open-cash')?.value);
+    if (!cashier_name) {
+      HV.toast('Vui lòng nhập tên thu ngân phụ trách', 'error');
       return;
     }
-
-    grid.innerHTML = filtered
-      .map((t) => {
-        const codeStr = String(t.code);
-        const defaultName = `Bàn ${codeStr}`;
-        const customName =
-          t.name && t.name.trim() && t.name.trim() !== defaultName ? t.name.trim() : '';
-        const statusKey = t.status || 'empty';
-        const statusLabel = HV.TABLE_STATUS_LABELS[statusKey] || 'Trống';
-        const qrUrl = buildTableQrUrl(codeStr);
-        const svgMarkup = QR.toSVG(qrUrl, {
-          ecc: 'Q',
-          margin: 4,
-          size: 196,
-          dark: '#000000',
-          light: '#ffffff',
-        });
-
-        return `
-          <article class="adm-qr-card hv-card" data-code="${esc(codeStr)}" data-table-id="${t.id}">
-            <div class="adm-qr-card-top">
-              <div class="adm-qr-title-group">
-                <span class="adm-qr-code-tag">Bàn ${esc(codeStr)}</span>
-                ${customName ? `<strong class="adm-qr-custom-name">${esc(customName)}</strong>` : ''}
-              </div>
-              <span class="adm-status-pill st-${esc(statusKey)}">${esc(statusLabel)}</span>
-            </div>
-            <div class="adm-qr-meta">${esc(t.zone)} · <span class="hv-num">${Number(t.seats) || 4}</span> ghế</div>
-            <div class="adm-qr-svg-box">${svgMarkup}</div>
-            <code class="adm-qr-url">${esc(qrUrl)}</code>
-            <div class="adm-qr-actions">
-              <button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-act="download-png" data-id="${t.id}">Tải ảnh QR</button>
-              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="print-one" data-id="${t.id}">In QR</button>
-              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-table" data-id="${t.id}">Sửa</button>
-              <button type="button" class="adm-more-btn" data-act="more-table" data-id="${t.id}" aria-label="Tuỳ chọn khác cho Bàn ${esc(codeStr)}">${HV.morphIcon ? HV.morphIcon('more', { size: 16 }) : '⋯'}</button>
-            </div>
-          </article>
-        `;
-      })
-      .join('');
-  }
-
-  function populatePrintQrSheet(tablesList, isSingle) {
-    const printArea = $('admin-print-area');
-    if (!printArea) return;
-
-    const list = [...tablesList].sort(compareTables);
-    const restName = state.settings?.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT';
-    const baseUrl = getEffectiveBaseUrl();
-    const svgPx = isSingle ? 240 : 168;
-
-    const cardsHtml = list
-      .map((t) => {
-        const codeStr = String(t.code);
-        const defaultName = `Bàn ${codeStr}`;
-        const customName =
-          t.name && t.name.trim() && t.name.trim() !== defaultName ? ` · ${t.name.trim()}` : '';
-        const qrUrl = buildTableQrUrl(codeStr);
-        const svgMarkup = QR.toSVG(qrUrl, {
-          ecc: 'Q',
-          margin: 4,
-          size: svgPx,
-          dark: '#000000',
-          light: '#ffffff',
-        });
-
-        return `
-          <article class="print-qr-card" data-code="${esc(codeStr)}">
-            <div class="print-qr-brand">${esc(restName)}</div>
-            <div class="print-qr-table">Bàn ${esc(codeStr)}${esc(customName)}</div>
-            <div class="print-qr-meta">${esc(t.zone)} · ${Number(t.seats) || 4} ghế</div>
-            <div class="print-qr-svg">${svgMarkup}</div>
-            <div class="print-qr-hint">Quét mã QR để xem thực đơn &amp; gọi món</div>
-            <div class="print-qr-url">${esc(qrUrl)}</div>
-          </article>
-        `;
-      })
-      .join('');
-
-    printArea.innerHTML = `
-      <div class="print-sheet-header">
-        <h1>${esc(restName)} — BẢNG MÃ QR GỌI MÓN TẠI BÀN</h1>
-        <p>Máy chủ: ${esc(baseUrl)} · Tổng cộng: ${list.length} bàn</p>
-      </div>
-      <div class="print-qr-grid ${isSingle ? 'is-single' : ''}">${cardsHtml}</div>
-    `;
-  }
-
-  function downloadTableQrPng(table) {
-    if (!table) return;
-    const codeStr = String(table.code);
-    const qrUrl = buildTableQrUrl(codeStr);
-    const matrixObj = QR.encode(qrUrl, { ecc: 'Q' });
-    const restName = (state.settings?.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT').toUpperCase();
-
-    const W = 600;
-    const H = 720;
-    const cv = document.createElement('canvas');
-    cv.width = W;
-    cv.height = H;
-    const ctx = cv.getContext('2d');
-    ctx.imageSmoothingEnabled = false;
-
-    // Crisp pure white background
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, W, H);
-
-    // Outer & inner decorative frame
-    ctx.strokeStyle = '#171110';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(18, 18, W - 36, H - 36);
-
-    ctx.strokeStyle = '#c8963e';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(28, 28, W - 56, H - 56);
-
-    // Brand header
-    ctx.fillStyle = '#8b2f23';
-    ctx.textAlign = 'center';
-    ctx.font = '700 22px "Be Vietnam Pro", system-ui, sans-serif';
-    ctx.fillText(restName, W / 2, 74);
-
-    // Table title
-    const defaultName = `Bàn ${codeStr}`;
-    const displayTitle =
-      table.name && table.name.trim() && table.name.trim() !== defaultName
-        ? `BÀN ${codeStr} — ${table.name.trim()}`
-        : `BÀN ${codeStr}`;
-    ctx.fillStyle = '#111111';
-    ctx.font = '800 34px "Be Vietnam Pro", system-ui, sans-serif';
-    ctx.fillText(displayTitle, W / 2, 118);
-
-    ctx.fillStyle = '#444444';
-    ctx.font = '500 19px "Be Vietnam Pro", system-ui, sans-serif';
-    ctx.fillText(`${table.zone} · ${Number(table.seats) || 4} ghế`, W / 2, 148);
-
-    // Crisp integer-scaled QR matrix with >= 4-module white quiet zone
-    const quiet = 4;
-    const totalMods = matrixObj.size + quiet * 2;
-    const modPx = Math.max(6, Math.floor(420 / totalMods));
-    const qrBoxPx = modPx * totalMods;
-    const ox = Math.floor((W - qrBoxPx) / 2);
-    const oy = 172;
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(ox, oy, qrBoxPx, qrBoxPx);
-
-    ctx.fillStyle = '#000000';
-    for (let r = 0; r < matrixObj.size; r++) {
-      const row = matrixObj.modules[r];
-      const py = oy + (r + quiet) * modPx;
-      for (let c = 0; c < matrixObj.size; c++) {
-        if (row[c]) {
-          const px = ox + (c + quiet) * modPx;
-          ctx.fillRect(px, py, modPx, modPx);
-        }
-      }
-    }
-
-    // Scan CTA & URL footer
-    const footerY = Math.max(oy + qrBoxPx + 34, 624);
-    ctx.fillStyle = '#111111';
-    ctx.font = '700 20px "Be Vietnam Pro", system-ui, sans-serif';
-    ctx.fillText('Quét mã QR để xem thực đơn & gọi món tại bàn', W / 2, footerY);
-
-    ctx.fillStyle = '#555555';
-    ctx.font = '400 14px monospace';
-    const shownUrl = qrUrl.length > 58 ? qrUrl.slice(0, 55) + '...' : qrUrl;
-    ctx.fillText(shownUrl, W / 2, footerY + 28);
-
-    const safeFileCode = codeStr.replace(/[^a-zA-Z0-9_-]+/g, '-');
-    const filename = `QR-Ban-${safeFileCode}.png`;
-
-    cv.toBlob((blob) => {
-      if (!blob) return;
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = filename;
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
-    }, 'image/png');
-  }
-
-  function openTableDialog(table = null) {
-    const dlg = $('dlg-table');
-    if (!dlg) return;
-    state.editingTable = table || null;
-    $('dlg-table-title').textContent = table ? `Chỉnh sửa Bàn ${table.code}` : 'Thêm bàn mới';
-    $('tbl-edit-id').value = table ? String(table.id) : '';
-    $('tbl-code').value = table ? String(table.code) : '';
-    $('tbl-name').value = table ? String(table.name || '') : '';
-    $('tbl-zone').value = table && table.zone ? table.zone : 'Sân vườn';
-    $('tbl-seats').value = table ? String(Number(table.seats) || 4) : '4';
-    const dz = $('tbl-danger-zone');
-    if (dz) dz.hidden = !table;
-    openDialog(dlg);
-    setTimeout(() => $('tbl-code')?.focus(), 30);
-  }
-
-  async function submitTableForm(e) {
-    if (e && typeof e.preventDefault === 'function') e.preventDefault();
-    const editId = $('tbl-edit-id').value.trim();
-    const code = $('tbl-code').value.trim();
-    const name = $('tbl-name').value.trim();
-    const zone = $('tbl-zone').value;
-    const seats = Number($('tbl-seats').value);
-
-    const payload = { code, zone, seats };
-    if (name) payload.name = name;
-
     try {
-      if (editId) {
-        await HV.patch(`/api/admin/tables/${encodeURIComponent(editId)}`, payload);
-        HV.toast(`Đã cập nhật Bàn ${code}`, 'success');
-      } else {
-        await HV.post('/api/admin/tables', payload);
-        HV.toast(`Đã thêm Bàn ${code} mới`, 'success');
-      }
-      closeDialog($('dlg-table'));
-      await refreshTables();
+      await HV.post('/api/admin/shifts/open', { cashier_name, shift_label, opening_cash });
+      closeDialog($('dlg-adm-shift-open'));
+      HV.toast(`Đã mở ${shift_label} (${cashier_name})`, 'success');
+      await loadShifts();
     } catch (err) {
-      HV.toast(err.message || 'Không thể lưu thông tin bàn', 'error');
-    }
-  }
-
-  function promptDeleteTable(table) {
-    if (!table) return;
-    openConfirmDialog({
-      title: 'Xác nhận xoá bàn',
-      entityName: `Bàn ${table.code} (${table.zone})`,
-      message: 'Bàn sẽ bị xoá khỏi sơ đồ nhà hàng và mã QR của bàn sẽ ngừng hoạt động. Bàn đang có khách chưa thanh toán sẽ được bảo vệ không cho xoá.',
-      onConfirm: async () => {
-        try {
-          await HV.del(`/api/admin/tables/${encodeURIComponent(table.id)}`);
-          HV.toast(`Đã xoá Bàn ${table.code}`, 'success');
-          await refreshTables();
-        } catch (err) {
-          HV.toast(err.message || `Không thể xoá Bàn ${table.code}`, 'error');
-        }
-      },
-    });
-  }
-
-  async function refreshTables() {
-    const res = await HV.get('/api/tables');
-    if (Array.isArray(res.tables)) {
-      state.tables = res.tables;
-      renderTablesGrid();
-      if (state.lastPrintJob === 'batch_qr') {
-        populatePrintQrSheet(state.tables, false);
-      }
+      HV.toast(err.message || 'Không thể mở ca mới', 'error');
     }
   }
 
   /* ========================================================================
-     3. MENU STOCK SWITCHES & DISH CRUD (TAB 2)
+     4. MODULE 3: THỰC ĐƠN, GIÁ VỐN, PHOTO STUDIO & TOPPING
      ======================================================================== */
   function syncDishImageStudioPreview() {
     const customUrl = ($('dish-image-url')?.value || '').trim();
@@ -540,6 +911,22 @@
         btn.classList.toggle('is-selected', !customUrl && btn.dataset.key === key);
       }
     }
+  }
+
+  function updateDishMarginPreview() {
+    const box = $('dish-margin-preview');
+    if (!box) return;
+    const price = num($('dish-price')?.value);
+    const costRaw = $('dish-cost-price')?.value;
+    if (costRaw === '' || price <= 0) {
+      box.hidden = true;
+      return;
+    }
+    const cost = num(costRaw);
+    const profit = price - cost;
+    const pct = (profit / price) * 100;
+    box.hidden = false;
+    box.textContent = `Lãi gộp ước tính: ${HV.vnd(profit)} / phần · Biên lợi nhuận: ${pct.toFixed(1)}%`;
   }
 
   function resizeImageFileToDataUrl(file) {
@@ -577,15 +964,11 @@
           let out = '';
           try {
             out = canvas.toDataURL('image/webp', 0.8);
-            if (!out.startsWith('data:image/webp')) {
-              out = canvas.toDataURL('image/jpeg', 0.82);
-            }
+            if (!out.startsWith('data:image/webp')) out = canvas.toDataURL('image/jpeg', 0.82);
           } catch (_) {
             out = canvas.toDataURL('image/jpeg', 0.82);
           }
-          if (out.length > 480000) {
-            out = canvas.toDataURL('image/jpeg', 0.68);
-          }
+          if (out.length > 480000) out = canvas.toDataURL('image/jpeg', 0.68);
           if (out.length > 1200000) {
             reject(new Error('Ảnh sau khi nén vẫn quá lớn, vui lòng chọn ảnh nhỏ hơn'));
             return;
@@ -601,19 +984,14 @@
   function populateImageKeySelect(selectedKey = 'pho_bo') {
     const sel = $('dish-image-key');
     if (!sel) return;
-
     const map = new Map(DEFAULT_IMAGE_OPTIONS);
     for (const d of state.menu) {
-      if (d.image_key && !map.has(d.image_key)) {
-        map.set(d.image_key, `${d.name} (${d.image_key})`);
-      }
+      if (d.image_key && !map.has(d.image_key)) map.set(d.image_key, `${d.name} (${d.image_key})`);
     }
-
     sel.innerHTML = Array.from(map.entries())
       .map(([k, label]) => `<option value="${esc(k)}">${esc(label)}</option>`)
       .join('');
     sel.value = map.has(selectedKey) ? selectedKey : 'pho_bo';
-
     const thumbs = $('dish-image-thumbs');
     if (thumbs) {
       thumbs.innerHTML = Array.from(map.entries())
@@ -631,14 +1009,11 @@
   function renderMenuTable() {
     const tbody = $('adm-menu-tbody');
     if (!tbody) return;
-
     const activeItems = state.menu.filter((d) => d.active === undefined || Boolean(d.active));
     const availCount = activeItems.filter((d) => isAvail(d.available)).length;
-    const soldOutCount = activeItems.length - availCount;
-
     if ($('adm-menu-total')) $('adm-menu-total').textContent = String(activeItems.length);
     if ($('adm-menu-avail')) $('adm-menu-avail').textContent = String(availCount);
-    if ($('adm-menu-soldout')) $('adm-menu-soldout').textContent = String(soldOutCount);
+    if ($('adm-menu-soldout')) $('adm-menu-soldout').textContent = String(activeItems.length - availCount);
 
     const qFold = HV.fold(state.menuSearch);
     const filtered = activeItems.filter((d) => {
@@ -646,15 +1021,12 @@
       const avail = isAvail(d.available);
       if (state.stockFilter === 'avail' && !avail) return false;
       if (state.stockFilter === 'soldout' && avail) return false;
-      if (qFold) {
-        const hay = HV.fold(`${d.name} ${d.cat || ''} ${d.tab || ''} ${d.id || ''}`);
-        if (!hay.includes(qFold)) return false;
-      }
+      if (qFold && !HV.fold(`${d.name} ${d.cat || ''} ${d.tab || ''} ${d.id || ''}`).includes(qFold)) return false;
       return true;
     });
 
     if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:28px;" class="hv-muted">Không có món ăn nào khớp bộ lọc tìm kiếm.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:28px;" class="hv-muted">Không có món ăn nào khớp bộ lọc tìm kiếm.</td></tr>`;
       return;
     }
 
@@ -662,38 +1034,36 @@
       .map((d) => {
         const avail = isAvail(d.available);
         const imgUrl = HV.dishImageSrc ? HV.dishImageSrc(d) : HV.imgSrc(d.image_key);
+        const price = num(d.price);
+        const hasCost = d.cost_price !== null && d.cost_price !== undefined && num(d.cost_price) > 0;
+        const cost = hasCost ? num(d.cost_price) : Math.round(price * 0.36);
+        const marginPct = price > 0 ? ((price - cost) / price) * 100 : 0;
+        const mCls = marginPct >= 60 ? 'is-high' : marginPct >= 45 ? 'is-mid' : 'is-low';
         return `
           <tr data-id="${esc(d.id)}" data-available="${avail ? '1' : '0'}" class="${avail ? '' : 'is-sold-out'}">
             <td>
               <div class="adm-dish-cell">
-                <img class="adm-dish-thumb" src="${esc(imgUrl)}" alt="${esc(d.name)}" width="46" height="46" loading="lazy">
+                <img class="adm-dish-thumb" src="${esc(imgUrl)}" alt="${esc(d.name)}" width="44" height="44" loading="lazy">
                 <div class="adm-dish-info">
                   <strong>${esc(d.name)}</strong>
                   ${d.description ? `<small>${esc(d.description)}</small>` : ''}
                 </div>
               </div>
             </td>
-            <td>
-              <div>${esc(d.tab)}</div>
-              <small class="adm-muted-sm">${esc(d.cat)}</small>
-            </td>
+            <td><div>${esc(d.tab)}</div><small class="adm-muted-sm">${esc(d.cat)}</small></td>
             <td>${esc(d.portion || '1 phần')}</td>
-            <td class="is-num"><strong class="hv-num">${esc(HV.vnd(d.price))}</strong></td>
+            <td class="is-num"><strong class="hv-num">${esc(HV.vnd(price))}</strong></td>
+            <td class="is-num">
+              <div class="hv-num" style="font-size:0.8rem">${hasCost ? '' : '~'}${esc(HV.vnd(cost))}</div>
+              <span class="adm-margin-badge ${mCls} hv-num">LN ${marginPct.toFixed(0)}%</span>
+            </td>
             <td>
-              <button
-                type="button"
-                role="switch"
-                aria-checked="${avail ? 'true' : 'false'}"
-                data-available="${avail ? '1' : '0'}"
-                data-act="toggle-stock"
-                data-id="${esc(d.id)}"
-                class="adm-stock-switch"
-              >${avail ? 'Còn hàng' : 'Hết món'}</button>
+              <button type="button" role="switch" aria-checked="${avail ? 'true' : 'false'}" data-available="${avail ? '1' : '0'}" data-act="toggle-stock" data-id="${esc(d.id)}" class="adm-stock-switch">${avail ? 'Còn hàng' : 'Hết món'}</button>
             </td>
             <td class="is-end">
               <div class="adm-row-actions">
                 <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-dish" data-id="${esc(d.id)}">Sửa / Ảnh</button>
-                <button type="button" class="adm-more-btn" data-act="more-dish" data-id="${esc(d.id)}" aria-label="Tuỳ chọn khác cho ${esc(d.name)}">${HV.morphIcon ? HV.morphIcon('more', { size: 16 }) : '⋯'}</button>
+                <button type="button" class="adm-more-btn" data-act="more-dish" data-id="${esc(d.id)}" aria-label="Tuỳ chọn khác cho ${esc(d.name)}">${icon('more', 16) || '⋯'}</button>
               </div>
             </td>
           </tr>
@@ -707,24 +1077,13 @@
     if (!dish) return;
     const nextAvail = isAvail(dish.available) ? 0 : 1;
     try {
-      const res = await HV.patch(`/api/admin/menu/${encodeURIComponent(dish.id)}`, {
-        available: nextAvail,
-      });
-      if (Array.isArray(res.items)) {
-        state.menu = res.items;
-      } else if (res.item) {
-        dish.available = res.item.available;
-      } else {
-        dish.available = nextAvail;
-      }
+      const res = await HV.patch(`/api/admin/menu/${encodeURIComponent(dish.id)}`, { available: nextAvail });
+      if (Array.isArray(res.items)) state.menu = res.items;
+      else if (res.item) dish.available = res.item.available;
+      else dish.available = nextAvail;
       renderMenuTable();
       notifyCatalogChanged();
-      HV.toast(
-        nextAvail
-          ? `Đã mở bán lại "${dish.name}" (Còn hàng)`
-          : `Đã báo hết "${dish.name}" (Hết món)`,
-        'info'
-      );
+      HV.toast(nextAvail ? `Đã mở bán lại "${dish.name}"` : `Đã báo hết "${dish.name}"`, 'info');
     } catch (err) {
       HV.toast(err.message || 'Không thể cập nhật trạng thái món', 'error');
     }
@@ -733,11 +1092,8 @@
   async function resetAllStock() {
     try {
       const res = await HV.post('/api/admin/menu/reset-stock', { available: 1 });
-      if (Array.isArray(res.items)) {
-        state.menu = res.items;
-      } else {
-        await refreshMenu();
-      }
+      if (Array.isArray(res.items)) state.menu = res.items;
+      else await refreshMenu();
       renderMenuTable();
       notifyCatalogChanged();
       HV.toast('Đã đặt lại tất cả món sang trạng thái Còn hàng', 'success');
@@ -757,7 +1113,10 @@
     $('dish-tab').value = dish && dish.tab ? dish.tab : 'Phở & Bún';
     $('dish-cat').value = dish && dish.cat ? dish.cat : 'Đặc sản';
     $('dish-portion').value = dish && dish.portion ? dish.portion : '1 phần';
-    $('dish-price').value = dish ? String(Number(dish.price) || '') : '';
+    $('dish-price').value = dish ? String(num(dish.price) || '') : '';
+    if ($('dish-cost-price')) {
+      $('dish-cost-price').value = dish && dish.cost_price != null ? String(num(dish.cost_price)) : '';
+    }
     $('dish-description').value = dish ? String(dish.description || '') : '';
     const existingUrl = dish && dish.image_url ? String(dish.image_url).trim() : '';
     $('dish-image-url').value = existingUrl;
@@ -770,9 +1129,9 @@
         ? `Đang dùng ảnh tải lên (${Math.round(existingUrl.length / 1024)} KB). Chọn ảnh mới để thay thế.`
         : 'Tự động nén về ≤ 800px (WebP/JPEG) khi tải ảnh lên.';
     }
-    const dz = $('dish-danger-zone');
-    if (dz) dz.hidden = !dish;
+    if ($('dish-danger-zone')) $('dish-danger-zone').hidden = !dish;
     syncDishImageStudioPreview();
+    updateDishMarginPreview();
     openDialog(dlg);
     setTimeout(() => $('dish-name')?.focus(), 30);
   }
@@ -792,18 +1151,18 @@
     } else if (rawCustomUrl) {
       finalImageUrl = rawCustomUrl;
     }
-
+    const costRaw = ($('dish-cost-price')?.value || '').trim();
     const payload = {
       name: $('dish-name').value.trim(),
       tab: $('dish-tab').value,
       cat: $('dish-cat').value.trim() || 'Đặc sản',
       portion: $('dish-portion').value.trim() || '1 phần',
-      price: Number($('dish-price').value),
+      price: num($('dish-price').value),
+      cost_price: costRaw === '' ? null : Math.max(0, Math.round(num(costRaw))),
       image_key: $('dish-image-key').value || 'pho_bo',
       image_url: finalImageUrl,
       description: $('dish-description').value.trim(),
     };
-
     try {
       if (editId) {
         await HV.patch(`/api/admin/menu/${encodeURIComponent(editId)}`, payload);
@@ -855,10 +1214,7 @@
           HV.toast(`Đã xoá món "${dish.name}" khỏi thực đơn`, {
             type: 'warn',
             duration: 8000,
-            action: {
-              label: 'Hoàn tác',
-              onClick: () => restoreDish(dish.id, dish.name),
-            },
+            action: { label: 'Hoàn tác', onClick: () => restoreDish(dish.id, dish.name) },
           });
         } catch (err) {
           HV.toast(err.message || 'Không thể xoá món ăn', 'error');
@@ -875,276 +1231,52 @@
     }
   }
 
-  /* ========================================================================
-     4. REVENUE ANALYTICS, SVG CHART, INVOICES & .XLSX EXPORT (TAB 3)
-     ======================================================================== */
-  function initRevenuePickers(bDate) {
-    const today = bDate || new Date().toISOString().slice(0, 10);
-    state.businessDate = today;
-    state.revDate = today;
-    state.revMonth = today.slice(0, 7);
-    state.revYear = today.slice(0, 4);
-    state.revFrom = `${today.slice(0, 7)}-01`;
-    state.revTo = today;
-
-    if ($('adm-business-date')) $('adm-business-date').textContent = `Ngày KD: ${today}`;
-    if ($('rev-date-input')) $('rev-date-input').value = state.revDate;
-    if ($('rev-month-input')) $('rev-month-input').value = state.revMonth;
-    if ($('rev-year-input')) $('rev-year-input').value = state.revYear;
-    if ($('rev-from-input')) $('rev-from-input').value = state.revFrom;
-    if ($('rev-to-input')) $('rev-to-input').value = state.revTo;
-    syncRevenuePeriodPickerVisibility();
-  }
-
-  function syncRevenuePeriodPickerVisibility() {
-    const p = state.revPeriod;
-    if ($('wrap-rev-day')) $('wrap-rev-day').hidden = p !== 'day';
-    if ($('wrap-rev-month')) $('wrap-rev-month').hidden = p !== 'month';
-    if ($('wrap-rev-year')) $('wrap-rev-year').hidden = p !== 'year';
-    if ($('wrap-rev-custom')) $('wrap-rev-custom').hidden = p !== 'custom';
-
-    const chips = document.querySelectorAll('#rev-period-chips [data-period]');
-    for (const c of chips) {
-      const active = c.dataset.period === p;
-      c.classList.toggle('is-active', active);
-      c.setAttribute('aria-pressed', active ? 'true' : 'false');
-    }
-  }
-
-  function buildRevenueQueryParams() {
-    const p = state.revPeriod;
-    const params = { period: p };
-    if (p === 'day' && state.revDate) params.date = state.revDate;
-    else if (p === 'month' && state.revMonth) params.month = state.revMonth;
-    else if (p === 'year' && state.revYear) params.year = state.revYear;
-    else if (p === 'custom') {
-      if (state.revFrom) params.from = state.revFrom;
-      if (state.revTo) params.to = state.revTo;
-    }
-    return params;
-  }
-
-  let revReqSeq = 0;
-
-  async function loadRevenueReport(opts = {}) {
-    const seq = ++revReqSeq;
+  // Sub-tab: Khẩu vị & Topping
+  async function loadModifiers(opts = {}) {
     try {
-      const params = buildRevenueQueryParams();
-      const rep = await HV.get('/api/admin/revenue', params);
-      if (seq !== revReqSeq) return;
-      state.revenueReport = rep;
-      renderRevenueReport();
+      const res = await HV.get('/api/admin/modifiers');
+      state.modifiers = Array.isArray(res.modifiers)
+        ? res.modifiers
+        : Array.isArray(res.items)
+        ? res.items
+        : [];
+      renderModifiersTable();
     } catch (err) {
-      if (seq !== revReqSeq) return;
-      if (!opts.silent) {
-        HV.toast(err.message || 'Không thể tải báo cáo doanh thu', 'error');
-      }
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải danh sách topping', 'error');
     }
   }
 
-  function formatCompactVnd(val) {
-    const n = Number(val) || 0;
-    if (n >= 1000000) return `${(n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1)}tr`;
-    if (n >= 1000) return `${Math.round(n / 1000)}k`;
-    return String(n);
-  }
-
-  function renderRevenueSvgChart(series) {
-    const svg = $('rev-svg-chart');
-    if (!svg) return;
-
-    const pts = Array.isArray(series) ? series : [];
-    const W = 880;
-    const H = 260;
-    const padL = 64;
-    const padR = 20;
-    const padT = 26;
-    const padB = 42;
-    const plotW = W - padL - padR;
-    const plotH = H - padT - padB;
-
-    const maxRev = Math.max(100000, ...pts.map((p) => Number(p.revenue) || 0));
-
-    // Horizontal grid lines (4 steps)
-    const gridLines = [];
-    for (let i = 0; i <= 4; i++) {
-      const ratio = i / 4;
-      const y = Math.round(padT + plotH * (1 - ratio));
-      const val = Math.round(maxRev * ratio);
-      gridLines.push(
-        `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${i === 0 ? '#cbd5e1' : '#e2e8f0'}" stroke-dasharray="${i === 0 ? '' : '4 4'}"/>` +
-          `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#64748b" font-size="11">${esc(formatCompactVnd(val))}</text>`
-      );
-    }
-
-    if (pts.length === 0) {
-      svg.innerHTML =
-        gridLines.join('') +
-        `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#64748b" font-size="13">Chưa có dữ liệu doanh thu trong kỳ này</text>`;
-      return;
-    }
-
-    const slotW = plotW / pts.length;
-    const barW = Math.max(6, Math.min(38, Math.floor(slotW * 0.62)));
-    const labelStep = pts.length > 20 ? 2 : 1;
-    const lastIdx = pts.length - 1;
-
-    const bars = pts.map((pt, idx) => {
-      const rev = Number(pt.revenue) || 0;
-      const h = rev > 0 ? Math.max(4, Math.round((rev / maxRev) * plotH)) : 2;
-      const x = Math.round(padL + idx * slotW + (slotW - barW) / 2);
-      const y = padT + plotH - h;
-      const cx = Math.round(padL + idx * slotW + slotW / 2);
-      const fill = rev > 0 ? 'url(#hvRevGrad)' : '#e2e8f0';
-      const tooCloseToEnd = labelStep > 1 && idx !== lastIdx && lastIdx - idx < labelStep;
-      const showLabel = (idx % labelStep === 0 && !tooCloseToEnd) || idx === lastIdx;
-      const valTag =
-        rev > 0 && pts.length <= 16
-          ? `<text x="${cx}" y="${Math.max(14, y - 6)}" text-anchor="middle" fill="#0f766e" font-size="10.5" font-weight="700">${esc(formatCompactVnd(rev))}</text>`
-          : '';
-      const xLabel = showLabel
-        ? `<text x="${cx}" y="${H - 14}" text-anchor="middle" fill="#475569" font-size="10.5">${esc(pt.label || '')}</text>`
-        : '';
-      return (
-        `<g>` +
-        `<title>${esc(`${pt.label}: ${HV.vnd(rev)} (${pt.orders || 0} đơn)`)}</title>` +
-        `<rect class="adm-chart-bar" data-bar-label="${esc(pt.label || '')}" data-bar-rev="${rev}" data-bar-orders="${pt.orders || 0}" x="${x}" y="${y}" width="${barW}" height="${h}" rx="4" fill="${fill}"/>` +
-        valTag +
-        xLabel +
-        `</g>`
-      );
+  function renderModifiersTable() {
+    const tbody = $('adm-mod-tbody');
+    if (!tbody) return;
+    const qFold = HV.fold(state.modSearch);
+    const list = state.modifiers.filter((m) => {
+      if (state.modKind !== 'all' && m.kind !== state.modKind) return false;
+      if (qFold && !HV.fold(`${m.label} ${m.id}`).includes(qFold)) return false;
+      return true;
     });
 
-    svg.innerHTML = `
-      <defs>
-        <linearGradient id="hvRevGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#0f766e"/>
-          <stop offset="100%" stop-color="#14b8a6"/>
-        </linearGradient>
-      </defs>
-      ${gridLines.join('')}
-      ${bars.join('')}
-    `;
-  }
-
-  function renderRevenueReport() {
-    const rep = state.revenueReport;
-    if (!rep) return;
-
-    const kpis = rep.kpis || {};
-    if ($('rev-range-label')) {
-      $('rev-range-label').textContent = rep.range?.label
-        ? `Kỳ báo cáo: ${rep.range.label} (${rep.range.from} → ${rep.range.to})`
-        : `Từ ${rep.range?.from || ''} đến ${rep.range?.to || ''}`;
-    }
-
-    if ($('kpi-revenue')) $('kpi-revenue').textContent = HV.vnd(kpis.revenue || 0);
-    if ($('kpi-invoices')) $('kpi-invoices').textContent = HV.vndNumber(kpis.invoiceCount || 0);
-    if ($('kpi-aov')) $('kpi-aov').textContent = HV.vnd(kpis.avgOrderValue || 0);
-    if ($('kpi-items')) $('kpi-items').textContent = HV.vndNumber(kpis.itemsSold || 0);
-    if ($('kpi-discount')) $('kpi-discount').textContent = HV.vnd(kpis.discountTotal || 0);
-    if ($('kpi-tax-service')) {
-      $('kpi-tax-service').textContent = HV.vnd(kpis.taxAndServiceTotal || 0);
-    }
-
-    renderRevenueSvgChart(rep.series || []);
-
-    // Top Dishes
-    const topBody = $('rev-top-dishes-tbody');
-    if (topBody) {
-      const top = (rep.topDishes || []).slice(0, 15);
-      if (top.length === 0) {
-        topBody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:20px;" class="hv-muted">Chưa có món bán ra trong kỳ.</td></tr>`;
-      } else {
-        topBody.innerHTML = top
-          .map(
-            (d, idx) => `
-            <tr>
-              <td class="hv-num">${idx + 1}</td>
-              <td>
-                <strong>${esc(d.dish_name)}</strong>
-                ${d.cat ? `<div class="adm-muted-sm">${esc(d.cat)}</div>` : ''}
-              </td>
-              <td class="is-num hv-num">${HV.vndNumber(d.qty)}</td>
-              <td class="is-num hv-num"><strong>${esc(HV.vnd(d.revenue))}</strong></td>
-              <td class="is-num hv-num">${Number(d.sharePercent || 0).toFixed(1)}%</td>
-            </tr>
-          `
-          )
-          .join('');
-      }
-    }
-
-    // Payment Breakdown
-    const pmList = $('rev-payment-list');
-    if (pmList) {
-      const pms = Array.isArray(rep.paymentBreakdown) ? rep.paymentBreakdown : [];
-      pmList.innerHTML = pms
-        .map((pm) => {
-          const pct = Math.max(0, Math.min(100, Number(pm.sharePercent) || 0));
-          const label = pm.label || HV.PAYMENT_LABELS[pm.method] || pm.method;
-          return `
-            <div class="adm-pm-row" data-method="${esc(pm.method)}">
-              <div class="adm-pm-top">
-                <span class="adm-pm-name">${esc(label)}</span>
-                <strong class="hv-num">${esc(HV.vnd(pm.revenue || 0))}</strong>
-              </div>
-              <div class="adm-pm-top">
-                <span class="adm-pm-meta"><span class="hv-num">${Number(pm.count) || 0}</span> hoá đơn</span>
-                <span class="adm-pm-meta hv-num">${pct.toFixed(1)}%</span>
-              </div>
-              <div class="adm-pm-bar"><i style="width:${pct}%"></i></div>
-            </div>
-          `;
-        })
-        .join('');
-    }
-
-    renderInvoicesTable();
-  }
-
-  function renderInvoicesTable() {
-    const tbody = $('rev-invoices-tbody');
-    if (!tbody) return;
-    const allInvoices = Array.isArray(state.revenueReport?.invoices)
-      ? state.revenueReport.invoices
-      : [];
-
-    const qFold = HV.fold(state.invoiceSearch);
-    const filtered = qFold
-      ? allInvoices.filter((inv) => {
-          const pmLabel = HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method || '';
-          const tblLabel = inv.table_code ? `Bàn ${inv.table_code} ${inv.table_name || ''}` : 'Mang về';
-          const hay = HV.fold(
-            `${inv.invoice_code} ${tblLabel} ${inv.zone || ''} ${inv.cashier_name || ''} ${pmLabel}`
-          );
-          return hay.includes(qFold);
-        })
-      : allInvoices;
-
-    if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;" class="hv-muted">Không có hoá đơn nào khớp điều kiện lọc.</td></tr>`;
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:24px;" class="hv-muted">Không có topping / khẩu vị khớp bộ lọc.</td></tr>`;
       return;
     }
 
-    tbody.innerHTML = filtered
-      .map((inv) => {
-        const tableDisplay = inv.table_code
-          ? `Bàn ${inv.table_code}${inv.zone ? ` · ${inv.zone}` : ''}`
-          : 'Đơn mang về';
-        const pmLabel = HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method || 'Tiền mặt';
+    tbody.innerHTML = list
+      .map((m) => {
+        const avail = m.available === undefined ? true : isAvail(m.available);
+        const isTopping = m.kind === 'topping';
         return `
-          <tr data-invoice-code="${esc(inv.invoice_code)}" data-invoice-id="${inv.id}">
-            <td><strong class="hv-num">${esc(inv.invoice_code)}</strong></td>
-            <td class="hv-num">${esc(HV.formatDateTime(inv.paid_at))}</td>
-            <td>${esc(tableDisplay)}</td>
-            <td class="is-num hv-num">${Number(inv.item_count) || 0}</td>
-            <td>${esc(pmLabel)}</td>
-            <td class="is-num hv-num"><strong>${esc(HV.vnd(inv.grand_total))}</strong></td>
+          <tr data-mod-id="${esc(m.id)}" class="${avail ? '' : 'is-sold-out'}">
+            <td><strong>${esc(m.label)}</strong><div class="adm-muted-sm">${esc(m.id)}</div></td>
+            <td><span class="adm-status-pill ${isTopping ? 'st-info' : 'st-empty'}">${isTopping ? 'Topping / Ăn kèm' : 'Khẩu vị'}</span></td>
+            <td class="is-num">
+              <input type="number" class="adm-inline-price hv-num" data-mod-price="${esc(m.id)}" min="0" step="1000" value="${num(m.price)}" aria-label="Giá ${esc(m.label)}">
+            </td>
+            <td>
+              <button type="button" role="switch" aria-checked="${avail ? 'true' : 'false'}" data-act="toggle-mod" data-id="${esc(m.id)}" class="adm-stock-switch">${avail ? 'Đang bán' : 'Tạm hết'}</button>
+            </td>
             <td class="is-end">
-              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="view-invoice" data-id="${inv.id}">
-                Xem / In lại
-              </button>
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="save-mod-price" data-id="${esc(m.id)}">Lưu giá</button>
             </td>
           </tr>
         `;
@@ -1152,52 +1284,1100 @@
       .join('');
   }
 
-  function exportRevenueXlsx() {
-    const params = buildRevenueQueryParams();
-    const sp = new URLSearchParams();
-    for (const [k, v] of Object.entries(params)) {
-      if (v !== undefined && v !== null && v !== '') sp.append(k, String(v));
+  /* ========================================================================
+     5. MODULE 4: KHO NGUYÊN LIỆU & LỊCH SỬ NHẬP/XUẤT
+     ======================================================================== */
+  async function loadInventory(opts = {}) {
+    try {
+      const res = await HV.get('/api/admin/inventory');
+      state.inventory = Array.isArray(res.ingredients)
+        ? res.ingredients
+        : Array.isArray(res.items)
+        ? res.items
+        : [];
+      state.inventoryLogs = Array.isArray(res.logs) ? res.logs : [];
+      populateInventoryCategories();
+      renderInventory();
+      updateSidebarBadges();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải dữ liệu kho nguyên liệu', 'error');
     }
-    const url = `/api/admin/revenue/export.xlsx?${sp.toString()}`;
-    const a = document.createElement('a');
-    a.href = url;
-    a.setAttribute('download', '');
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
   }
 
+  function populateInventoryCategories() {
+    const sel = $('inv-category-filter');
+    if (!sel) return;
+    const cats = Array.from(new Set(state.inventory.map((i) => i.category).filter(Boolean)));
+    const prev = state.invCategory;
+    sel.innerHTML =
+      `<option value="all">Tất cả nhóm</option>` +
+      cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    sel.value = cats.includes(prev) ? prev : 'all';
+    state.invCategory = sel.value;
+  }
+
+  function renderInventory() {
+    const tbody = $('inv-tbody');
+    const logsBody = $('inv-logs-tbody');
+    const total = state.inventory.length;
+    const lowItems = state.inventory.filter((i) => num(i.stock_qty) <= num(i.min_qty));
+    const totalValue = state.inventory.reduce((sum, i) => sum + num(i.stock_qty) * num(i.unit_cost), 0);
+
+    if ($('inv-kpi-total')) $('inv-kpi-total').textContent = String(total);
+    if ($('inv-kpi-low')) $('inv-kpi-low').textContent = String(lowItems.length);
+    if ($('inv-kpi-value')) $('inv-kpi-value').textContent = HV.vnd(Math.round(totalValue));
+
+    if (tbody) {
+      const qFold = HV.fold(state.invSearch);
+      const list = state.inventory.filter((i) => {
+        const isLow = num(i.stock_qty) <= num(i.min_qty);
+        if (state.invFilter === 'low' && !isLow) return false;
+        if (state.invFilter === 'ok' && isLow) return false;
+        if (state.invCategory !== 'all' && i.category !== state.invCategory) return false;
+        if (qFold && !HV.fold(`${i.name} ${i.category || ''} ${i.supplier || ''}`).includes(qFold)) return false;
+        return true;
+      });
+
+      if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:24px;" class="hv-muted">Không có nguyên liệu khớp bộ lọc.</td></tr>`;
+      } else {
+        tbody.innerHTML = list
+          .map((i) => {
+            const isLow = num(i.stock_qty) <= num(i.min_qty);
+            const isCrit = num(i.stock_qty) <= num(i.min_qty) * 0.5;
+            return `
+              <tr class="${isLow ? 'is-low-stock' : ''}" data-ing-id="${i.id}">
+                <td><strong>${esc(i.name)}</strong></td>
+                <td>${esc(i.category || 'Chung')}</td>
+                <td class="is-num hv-num"><strong style="color:${isCrit ? 'var(--hv-danger-text)' : isLow ? 'var(--hv-amber-text)' : 'var(--hv-ink)'}">${num(i.stock_qty)}</strong> ${esc(i.unit || 'kg')}</td>
+                <td class="is-num hv-num">${num(i.min_qty)} ${esc(i.unit || 'kg')}</td>
+                <td>${esc(i.supplier || '—')}</td>
+                <td class="is-num hv-num">${esc(HV.vnd(i.unit_cost || 0))}</td>
+                <td><span class="adm-status-pill ${isCrit ? 'st-danger' : isLow ? 'st-warn' : 'st-ok'}">${isCrit ? 'Cảnh báo gấp' : isLow ? 'Sắp hết' : 'Đủ dùng'}</span></td>
+                <td class="is-end">
+                  <div class="adm-row-actions">
+                    <button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-act="adjust-ing" data-id="${i.id}">Nhập / Xuất</button>
+                    <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-ing" data-id="${i.id}">Sửa</button>
+                    <button type="button" class="adm-more-btn" data-act="delete-ing" data-id="${i.id}" aria-label="Xoá ${esc(i.name)}">${icon('trash', 14) || '×'}</button>
+                  </div>
+                </td>
+              </tr>
+            `;
+          })
+          .join('');
+      }
+    }
+
+    if (logsBody) {
+      const ingMap = new Map(state.inventory.map((i) => [String(i.id), i]));
+      if (state.inventoryLogs.length === 0) {
+        logsBody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:18px;" class="hv-muted">Chưa có lịch sử nhập/xuất kho.</td></tr>`;
+      } else {
+        logsBody.innerHTML = state.inventoryLogs.slice(0, 30).map((lg) => {
+          const ing = ingMap.get(String(lg.ingredient_id));
+          const delta = num(lg.delta_qty);
+          const lbl = INV_LOG_LABELS[lg.reason] || lg.reason || 'Điều chỉnh';
+          const pillCls = lg.reason === 'import' ? 'st-ok' : lg.reason === 'waste' ? 'st-danger' : 'st-info';
+          return `
+            <tr>
+              <td class="hv-num" style="font-size:0.78rem">${esc(HV.formatDateTime(lg.created_at))}</td>
+              <td><strong>${esc(lg.ingredient_name || ing?.name || `#${lg.ingredient_id}`)}</strong></td>
+              <td><span class="adm-status-pill ${pillCls}">${esc(lbl)}</span></td>
+              <td class="is-num hv-num" style="font-weight:700;color:${delta >= 0 ? 'var(--hv-green-text)' : 'var(--hv-danger-text)'}">${delta > 0 ? '+' : ''}${delta} ${esc(ing?.unit || lg.unit || '')}</td>
+              <td>${esc(lg.note || '—')}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+  }
+
+  function openIngredientDialog(ing = null) {
+    state.editingIngredient = ing;
+    $('dlg-ing-title').textContent = ing ? `Chỉnh sửa: ${ing.name}` : 'Thêm nguyên liệu mới';
+    $('ing-edit-id').value = ing ? String(ing.id) : '';
+    $('ing-name').value = ing ? String(ing.name || '') : '';
+    $('ing-category').value = ing ? String(ing.category || '') : 'Thịt & Hải sản';
+    $('ing-unit').value = ing && ing.unit ? ing.unit : 'kg';
+    $('ing-stock').value = ing ? String(num(ing.stock_qty)) : '0';
+    $('ing-min').value = ing ? String(num(ing.min_qty)) : '2';
+    $('ing-cost').value = ing ? String(num(ing.unit_cost)) : '0';
+    $('ing-supplier').value = ing ? String(ing.supplier || '') : '';
+    openDialog($('dlg-adm-ingredient'));
+  }
+
+  async function submitIngredientForm() {
+    const id = $('ing-edit-id').value.trim();
+    const payload = {
+      name: $('ing-name').value.trim(),
+      category: $('ing-category').value.trim() || 'Nguyên liệu',
+      unit: $('ing-unit').value || 'kg',
+      stock_qty: num($('ing-stock').value),
+      min_qty: num($('ing-min').value),
+      unit_cost: Math.round(num($('ing-cost').value)),
+      supplier: $('ing-supplier').value.trim(),
+    };
+    if (!payload.name) {
+      HV.toast('Vui lòng nhập tên nguyên liệu', 'error');
+      return;
+    }
+    try {
+      if (id) {
+        await HV.patch(`/api/admin/inventory/${encodeURIComponent(id)}`, payload);
+        HV.toast(`Đã cập nhật "${payload.name}"`, 'success');
+      } else {
+        await HV.post('/api/admin/inventory', payload);
+        HV.toast(`Đã thêm nguyên liệu "${payload.name}"`, 'success');
+      }
+      closeDialog($('dlg-adm-ingredient'));
+      await loadInventory();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu nguyên liệu', 'error');
+    }
+  }
+
+  function openInvAdjustDialog(ing) {
+    if (!ing) return;
+    $('inv-adj-id').value = String(ing.id);
+    $('dlg-inv-adj-title').textContent = `Nhập / Xuất: ${ing.name}`;
+    $('inv-adj-info').innerHTML = `Tồn hiện tại: <strong class="hv-num">${num(ing.stock_qty)} ${esc(ing.unit || 'kg')}</strong> · Mức tối thiểu: <span class="hv-num">${num(ing.min_qty)} ${esc(ing.unit || 'kg')}</span>`;
+    $('inv-adj-reason').value = 'import';
+    $('inv-adj-qty').value = '5';
+    $('inv-adj-note').value = '';
+    openDialog($('dlg-adm-inv-adjust'));
+  }
+
+  async function submitInvAdjustForm() {
+    const id = $('inv-adj-id').value.trim();
+    const ing = state.inventory.find((x) => String(x.id) === id);
+    if (!ing) return;
+    const reason = $('inv-adj-reason').value;
+    const qty = Math.max(0, num($('inv-adj-qty').value));
+    const note = ($('inv-adj-note')?.value || '').trim();
+    let delta = qty;
+    if (reason === 'usage' || reason === 'waste') delta = -qty;
+    else if (reason === 'adjust') delta = Number((qty - num(ing.stock_qty)).toFixed(3));
+    try {
+      const payload = {
+        delta_qty: delta,
+        delta,
+        reason,
+        note,
+      };
+      if (reason === 'adjust') payload.new_stock_qty = qty;
+      await HV.post(`/api/admin/inventory/${encodeURIComponent(id)}/adjust`, payload);
+      closeDialog($('dlg-adm-inv-adjust'));
+      HV.toast(`Đã cập nhật tồn kho "${ing.name}"`, 'success');
+      await loadInventory();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể điều chỉnh tồn kho', 'error');
+    }
+  }
+
+  function promptDeleteIngredient(ing) {
+    if (!ing) return;
+    openConfirmDialog({
+      title: 'Xác nhận xoá nguyên liệu',
+      entityName: ing.name,
+      message: `Nguyên liệu "${ing.name}" cùng lịch sử theo dõi tồn kho sẽ bị xoá khỏi danh mục quản lý.`,
+      onConfirm: async () => {
+        try {
+          await HV.del(`/api/admin/inventory/${encodeURIComponent(ing.id)}`);
+          HV.toast(`Đã xoá nguyên liệu "${ing.name}"`, 'success');
+          await loadInventory();
+        } catch (err) {
+          HV.toast(err.message || 'Không thể xoá nguyên liệu', 'error');
+        }
+      },
+    });
+  }
+
+  /* ========================================================================
+     6. MODULE 5: ĐẶT BÀN & KHÁCH HÀNG (CRM)
+     ======================================================================== */
+  async function loadReservations(opts = {}) {
+    try {
+      const res = await HV.get('/api/reservations');
+      state.reservations = Array.isArray(res.reservations) ? res.reservations : [];
+      renderReservations();
+      updateSidebarBadges();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải lịch đặt bàn', 'error');
+    }
+  }
+
+  function renderReservations() {
+    const tbody = $('resv-tbody');
+    if (!tbody) return;
+    const qFold = HV.fold(state.resvSearch);
+    const tblMap = new Map(state.tables.map((t) => [String(t.id), t]));
+    const list = state.reservations.filter((r) => {
+      if (state.resvStatus !== 'all' && r.status !== state.resvStatus) return false;
+      if (qFold && !HV.fold(`${r.reservation_code || ''} ${r.customer_name || ''} ${r.phone || ''}`).includes(qFold)) return false;
+      return true;
+    });
+
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;" class="hv-muted">Chưa có lịch đặt bàn phù hợp bộ lọc.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = list
+      .map((r) => {
+        const assigned = r.table_id ? tblMap.get(String(r.table_id)) : null;
+        const stLabel = RESV_STATUS_LABELS[r.status] || r.status;
+        const stClass = `st-${r.status || 'confirmed'}`;
+        return `
+          <tr data-resv-id="${r.id}">
+            <td>
+              <strong class="hv-num">${esc(r.reservation_code || `#${r.id}`)}</strong>
+              <div class="adm-muted-sm hv-num">${esc(r.booking_date || '')} · ${esc(r.booking_time || '')}</div>
+            </td>
+            <td><strong>${esc(r.customer_name)}</strong><div class="adm-muted-sm hv-num">${esc(r.phone || '')}</div></td>
+            <td class="is-num hv-num">${num(r.guest_count)}</td>
+            <td>${esc(r.zone || 'Trong nhà')}${assigned ? `<div><strong class="hv-num">Bàn ${esc(assigned.code)}</strong></div>` : ''}</td>
+            <td>${esc(r.note || r.occasion || '—')}</td>
+            <td><span class="adm-status-pill ${stClass}">${esc(stLabel)}</span></td>
+            <td class="is-end">
+              <div class="adm-row-actions">
+                ${r.status === 'confirmed' ? `<button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-act="resv-checkin" data-id="${r.id}">Xếp bàn</button>` : ''}
+                ${r.status === 'checked_in' ? `<button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="resv-complete" data-id="${r.id}">Hoàn tất</button>` : ''}
+                ${r.status === 'confirmed' ? `<button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="resv-cancel" data-id="${r.id}">Hủy</button>` : ''}
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  function openReservationDialog() {
+    const sel = $('resv-table-code');
+    if (sel) {
+      const empties = state.tables.filter((t) => t.status === 'empty' && !t.active_order_id);
+      sel.innerHTML =
+        `<option value="">Chưa gán bàn (xếp sau)</option>` +
+        empties.map((t) => `<option value="${esc(t.code)}">Bàn ${esc(t.code)} (${esc(t.zone)} · ${num(t.seats)} ghế)</option>`).join('');
+    }
+    if ($('resv-name')) $('resv-name').value = '';
+    if ($('resv-phone')) $('resv-phone').value = '';
+    if ($('resv-date')) $('resv-date').value = state.businessDate || new Date().toISOString().slice(0, 10);
+    if ($('resv-time')) $('resv-time').value = '19:00';
+    if ($('resv-guests')) $('resv-guests').value = '4';
+    if ($('resv-note')) $('resv-note').value = '';
+    openDialog($('dlg-adm-reservation'));
+  }
+
+  async function submitReservationForm() {
+    const payload = {
+      customer_name: $('resv-name').value.trim(),
+      phone: $('resv-phone').value.trim(),
+      booking_date: $('resv-date').value,
+      booking_time: $('resv-time').value,
+      guest_count: num($('resv-guests').value, 2),
+      zone: $('resv-zone').value,
+      table_code: $('resv-table-code').value || undefined,
+      note: $('resv-note').value.trim(),
+    };
+    try {
+      await HV.post('/api/reservations', payload);
+      closeDialog($('dlg-adm-reservation'));
+      HV.toast(`Đã tạo lịch đặt bàn cho "${payload.customer_name}"`, 'success');
+      await Promise.all([loadReservations(), refreshTables()]);
+    } catch (err) {
+      HV.toast(err.message || 'Không thể tạo lịch đặt bàn', 'error');
+    }
+  }
+
+  async function loadCustomers(opts = {}) {
+    try {
+      const res = await HV.get('/api/admin/customers');
+      state.customers = Array.isArray(res.customers) ? res.customers : Array.isArray(res.items) ? res.items : [];
+      renderCustomers();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải danh sách khách hàng', 'error');
+    }
+  }
+
+  function renderCustomers() {
+    const tbody = $('cust-tbody');
+    if (!tbody) return;
+    const qFold = HV.fold(state.custSearch);
+    const list = state.customers.filter((c) => {
+      if (state.custTier !== 'all' && c.tier !== state.custTier) return false;
+      if (qFold && !HV.fold(`${c.name} ${c.phone || ''} ${c.favorite_dish || ''}`).includes(qFold)) return false;
+      return true;
+    });
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;" class="hv-muted">Không tìm thấy khách hàng phù hợp.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = list
+      .map((c) => {
+        const tier = String(c.tier || 'regular').toLowerCase();
+        return `
+          <tr data-cust-id="${c.id}">
+            <td>
+              <div class="adm-avatar-cell">
+                <span class="adm-avatar-circle">${esc(initials(c.name))}</span>
+                <div>
+                  <strong>${esc(c.name)}</strong>
+                  <div class="adm-muted-sm hv-num">${esc(c.phone || '')}</div>
+                </div>
+              </div>
+            </td>
+            <td><span class="adm-tier-pill tier-${esc(tier)}">${esc(TIER_LABELS[tier] || tier)}</span></td>
+            <td class="is-num hv-num">${num(c.visits)}</td>
+            <td class="is-num hv-num"><strong>${esc(HV.vnd(c.total_spent || 0))}</strong></td>
+            <td class="is-num hv-num">${HV.vndNumber(c.points || 0)}</td>
+            <td>${esc(c.favorite_dish || '—')}${c.notes ? `<div class="adm-muted-sm">${esc(c.notes)}</div>` : ''}</td>
+            <td class="is-end">
+              <div class="adm-row-actions">
+                <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-cust" data-id="${c.id}">Sửa</button>
+                <button type="button" class="adm-more-btn" data-act="delete-cust" data-id="${c.id}" aria-label="Xoá ${esc(c.name)}">${icon('trash', 14) || '×'}</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  function openCustomerDialog(c = null) {
+    state.editingCustomer = c;
+    $('dlg-cust-title').textContent = c ? `Hồ sơ: ${c.name}` : 'Thêm khách hàng hội viên';
+    $('cust-edit-id').value = c ? String(c.id) : '';
+    $('cust-name').value = c ? String(c.name || '') : '';
+    $('cust-phone').value = c ? String(c.phone || '') : '';
+    $('cust-tier').value = c && c.tier ? c.tier : 'regular';
+    $('cust-visits').value = c ? String(num(c.visits)) : '1';
+    $('cust-points').value = c ? String(num(c.points)) : '0';
+    $('cust-favorite').value = c ? String(c.favorite_dish || '') : '';
+    $('cust-notes').value = c ? String(c.notes || '') : '';
+    openDialog($('dlg-adm-customer'));
+  }
+
+  async function submitCustomerForm() {
+    const id = $('cust-edit-id').value.trim();
+    const payload = {
+      name: $('cust-name').value.trim(),
+      phone: $('cust-phone').value.trim(),
+      tier: $('cust-tier').value,
+      visits: num($('cust-visits').value),
+      points: num($('cust-points').value),
+      favorite_dish: $('cust-favorite').value.trim(),
+      notes: $('cust-notes').value.trim(),
+    };
+    if (!payload.name) {
+      HV.toast('Vui lòng nhập tên khách hàng', 'error');
+      return;
+    }
+    try {
+      if (id) {
+        await HV.patch(`/api/admin/customers/${encodeURIComponent(id)}`, payload);
+        HV.toast(`Đã cập nhật khách "${payload.name}"`, 'success');
+      } else {
+        await HV.post('/api/admin/customers', payload);
+        HV.toast(`Đã thêm khách hàng "${payload.name}"`, 'success');
+      }
+      closeDialog($('dlg-adm-customer'));
+      await loadCustomers();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu khách hàng', 'error');
+    }
+  }
+
+  function promptDeleteCustomer(c) {
+    if (!c) return;
+    openConfirmDialog({
+      title: 'Xác nhận xoá khách hàng',
+      entityName: `${c.name} (${c.phone || ''})`,
+      message: 'Hồ sơ hội viên và điểm tích luỹ của khách hàng này sẽ bị gỡ khỏi danh sách CRM.',
+      onConfirm: async () => {
+        try {
+          await HV.del(`/api/admin/customers/${encodeURIComponent(c.id)}`);
+          HV.toast(`Đã xoá hồ sơ "${c.name}"`, 'success');
+          await loadCustomers();
+        } catch (err) {
+          HV.toast(err.message || 'Không thể xoá khách hàng', 'error');
+        }
+      },
+    });
+  }
+
+  /* ========================================================================
+     7. MODULE 6: NHÂN VIÊN & CA TRỰC
+     ======================================================================== */
+  async function loadStaff(opts = {}) {
+    try {
+      const res = await HV.get('/api/admin/staff');
+      state.staff = Array.isArray(res.staff) ? res.staff : Array.isArray(res.items) ? res.items : [];
+      renderStaff();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải danh sách nhân viên', 'error');
+    }
+  }
+
+  function renderStaff() {
+    const tbody = $('staff-tbody');
+    const total = state.staff.length;
+    const active = state.staff.filter((s) => isAvail(s.active)).length;
+    const sc = { morning: 0, afternoon: 0, evening: 0, full: 0 };
+    for (const s of state.staff) {
+      if (sc[s.shift] !== undefined) sc[s.shift]++;
+    }
+    if ($('staff-kpi-total')) $('staff-kpi-total').textContent = String(total);
+    if ($('staff-kpi-active')) $('staff-kpi-active').textContent = String(active);
+    if ($('staff-kpi-shifts')) {
+      $('staff-kpi-shifts').textContent = `${sc.morning} / ${sc.afternoon} / ${sc.evening} / ${sc.full}`;
+    }
+
+    if (!tbody) return;
+    const qFold = HV.fold(state.staffSearch);
+    const list = state.staff.filter((s) => {
+      if (state.staffRole !== 'all') {
+        if (state.staffRole === 'chef' && s.role !== 'chef' && s.role !== 'kitchen') return false;
+        else if (state.staffRole !== 'chef' && s.role !== state.staffRole) return false;
+      }
+      if (qFold && !HV.fold(`${s.name} ${s.phone || ''} ${ROLE_LABELS[s.role] || ''}`).includes(qFold)) return false;
+      return true;
+    });
+
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;" class="hv-muted">Không có nhân viên khớp bộ lọc.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = list
+      .map((s) => {
+        const on = isAvail(s.active);
+        const role = s.role || 'hall';
+        return `
+          <tr data-staff-id="${s.id}" class="${on ? '' : 'is-sold-out'}">
+            <td>
+              <div class="adm-avatar-cell">
+                <span class="adm-avatar-circle">${esc(initials(s.name))}</span>
+                <strong>${esc(s.name)}</strong>
+              </div>
+            </td>
+            <td><span class="adm-role-badge role-${esc(role)}">${esc(ROLE_LABELS[role] || role)}</span></td>
+            <td class="hv-num">${esc(s.phone || '—')}</td>
+            <td>${esc(SHIFT_LABELS[s.shift] || s.shift || '—')}</td>
+            <td>${esc(s.salary_note || '—')}</td>
+            <td>
+              <button type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" data-act="toggle-staff" data-id="${s.id}" class="adm-stock-switch">${on ? 'Đang làm' : 'Tạm nghỉ'}</button>
+            </td>
+            <td class="is-end">
+              <div class="adm-row-actions">
+                <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-staff" data-id="${s.id}">Sửa</button>
+                <button type="button" class="adm-more-btn" data-act="delete-staff" data-id="${s.id}" aria-label="Xoá ${esc(s.name)}">${icon('trash', 14) || '×'}</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  function openStaffDialog(s = null) {
+    state.editingStaff = s;
+    $('dlg-staff-title').textContent = s ? `Chỉnh sửa: ${s.name}` : 'Thêm nhân viên mới';
+    $('staff-edit-id').value = s ? String(s.id) : '';
+    $('staff-name').value = s ? String(s.name || '') : '';
+    $('staff-role').value = s && s.role ? (s.role === 'kitchen' ? 'chef' : s.role) : 'hall';
+    $('staff-shift').value = s && s.shift ? s.shift : 'morning';
+    $('staff-phone').value = s ? String(s.phone || '') : '';
+    $('staff-salary-note').value = s ? String(s.salary_note || '') : '';
+    openDialog($('dlg-adm-staff'));
+  }
+
+  async function submitStaffForm() {
+    const id = $('staff-edit-id').value.trim();
+    const payload = {
+      name: $('staff-name').value.trim(),
+      role: $('staff-role').value,
+      shift: $('staff-shift').value,
+      phone: $('staff-phone').value.trim(),
+      salary_note: $('staff-salary-note').value.trim(),
+    };
+    if (!payload.name) {
+      HV.toast('Vui lòng nhập họ tên nhân viên', 'error');
+      return;
+    }
+    try {
+      if (id) {
+        await HV.patch(`/api/admin/staff/${encodeURIComponent(id)}`, payload);
+        HV.toast(`Đã cập nhật nhân viên "${payload.name}"`, 'success');
+      } else {
+        await HV.post('/api/admin/staff', payload);
+        HV.toast(`Đã thêm nhân viên "${payload.name}"`, 'success');
+      }
+      closeDialog($('dlg-adm-staff'));
+      await loadStaff();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu thông tin nhân viên', 'error');
+    }
+  }
+
+  function promptDeleteStaff(s) {
+    if (!s) return;
+    openConfirmDialog({
+      title: 'Xác nhận xoá nhân viên',
+      entityName: `${s.name} — ${ROLE_LABELS[s.role] || s.role}`,
+      message: 'Nhân viên sẽ bị gỡ khỏi danh sách nhân sự. Nếu chỉ nghỉ tạm thời, khuyến nghị chuyển trạng thái sang "Tạm nghỉ".',
+      onConfirm: async () => {
+        try {
+          await HV.del(`/api/admin/staff/${encodeURIComponent(s.id)}`);
+          HV.toast(`Đã xoá nhân viên "${s.name}"`, 'success');
+          await loadStaff();
+        } catch (err) {
+          HV.toast(err.message || 'Không thể xoá nhân viên', 'error');
+        }
+      },
+    });
+  }
+
+  /* ========================================================================
+     8. MODULE 7: KHUYẾN MÃI & VOUCHER
+     ======================================================================== */
+  async function loadPromotions(opts = {}) {
+    try {
+      const res = await HV.get('/api/admin/promotions');
+      state.promotions = Array.isArray(res.promotions) ? res.promotions : Array.isArray(res.items) ? res.items : [];
+      renderPromotions();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải danh sách voucher', 'error');
+    }
+  }
+
+  function formatPromoValue(p) {
+    return p.type === 'percent' ? `Giảm ${num(p.value)}%` : `Giảm ${HV.vnd(num(p.value))}`;
+  }
+
+  function renderPromotions() {
+    const grid = $('promos-grid');
+    const tbody = $('promos-tbody');
+
+    if (grid) {
+      grid.innerHTML = state.promotions
+        .map((p) => {
+          const on = isAvail(p.active);
+          return `
+            <article class="adm-promo-card ${on ? '' : 'is-inactive'}">
+              <div class="adm-promo-top">
+                <span class="adm-promo-code">${esc(p.code)}</span>
+                <span class="adm-status-pill ${on ? 'st-ok' : 'st-inactive'}">${on ? 'Đang chạy' : 'Đã tắt'}</span>
+              </div>
+              <div class="adm-promo-val hv-num">${esc(formatPromoValue(p))}</div>
+              <div style="font-weight:600;font-size:0.86rem;color:var(--hv-ink)">${esc(p.name)}</div>
+              <div class="adm-promo-meta hv-num">Đơn tối thiểu: ${esc(HV.vnd(p.min_order || 0))} · Đã dùng: ${num(p.used_count)}</div>
+              ${p.expires_at ? `<div class="adm-promo-meta hv-num">HSD: ${esc(String(p.expires_at).slice(0, 10))}</div>` : ''}
+            </article>
+          `;
+        })
+        .join('');
+    }
+
+    if (tbody) {
+      if (state.promotions.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:24px;" class="hv-muted">Chưa có voucher khuyến mãi nào.</td></tr>`;
+      } else {
+        tbody.innerHTML = state.promotions
+          .map((p) => {
+            const on = isAvail(p.active);
+            return `
+              <tr data-promo-id="${p.id}" class="${on ? '' : 'is-sold-out'}">
+                <td><span class="adm-promo-code">${esc(p.code)}</span></td>
+                <td><strong>${esc(p.name)}</strong></td>
+                <td class="hv-num"><strong>${esc(formatPromoValue(p))}</strong>${p.max_discount ? `<div class="adm-muted-sm">Tối đa ${esc(HV.vnd(p.max_discount))}</div>` : ''}</td>
+                <td class="is-num hv-num">${esc(HV.vnd(p.min_order || 0))}</td>
+                <td class="is-num hv-num">${num(p.used_count)}</td>
+                <td class="hv-num">${esc(p.expires_at ? String(p.expires_at).slice(0, 10) : 'Không GH')}</td>
+                <td>
+                  <button type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" data-act="toggle-promo" data-id="${p.id}" class="adm-stock-switch">${on ? 'Đang bật' : 'Đã tắt'}</button>
+                </td>
+                <td class="is-end">
+                  <div class="adm-row-actions">
+                    <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-promo" data-id="${p.id}">Sửa</button>
+                    <button type="button" class="adm-more-btn" data-act="delete-promo" data-id="${p.id}" aria-label="Xoá ${esc(p.code)}">${icon('trash', 14) || '×'}</button>
+                  </div>
+                </td>
+              </tr>
+            `;
+          })
+          .join('');
+      }
+    }
+  }
+
+  function openPromoDialog(p = null) {
+    state.editingPromo = p;
+    $('dlg-promo-title').textContent = p ? `Chỉnh sửa voucher: ${p.code}` : 'Tạo voucher mới';
+    $('promo-edit-id').value = p ? String(p.id) : '';
+    $('promo-code').value = p ? String(p.code || '') : '';
+    $('promo-name').value = p ? String(p.name || '') : '';
+    $('promo-type').value = p && p.type === 'fixed' ? 'fixed' : 'percent';
+    $('promo-value').value = p ? String(num(p.value)) : '';
+    $('promo-min-order').value = p ? String(num(p.min_order)) : '0';
+    $('promo-max-discount').value = p && p.max_discount ? String(num(p.max_discount)) : '';
+    $('promo-expires').value = p && p.expires_at ? String(p.expires_at).slice(0, 10) : '';
+    openDialog($('dlg-adm-promo'));
+  }
+
+  async function submitPromoForm() {
+    const id = $('promo-edit-id').value.trim();
+    const maxRaw = ($('promo-max-discount')?.value || '').trim();
+    const payload = {
+      code: $('promo-code').value.trim().toUpperCase(),
+      name: $('promo-name').value.trim(),
+      type: $('promo-type').value,
+      value: num($('promo-value').value),
+      min_order: num($('promo-min-order').value),
+      max_discount: maxRaw === '' ? null : num(maxRaw),
+      expires_at: $('promo-expires').value || null,
+    };
+    if (!payload.code || !payload.name || payload.value <= 0) {
+      HV.toast('Vui lòng nhập đầy đủ mã, tên và giá trị giảm', 'error');
+      return;
+    }
+    try {
+      if (id) {
+        await HV.patch(`/api/admin/promotions/${encodeURIComponent(id)}`, payload);
+        HV.toast(`Đã cập nhật voucher "${payload.code}"`, 'success');
+      } else {
+        await HV.post('/api/admin/promotions', payload);
+        HV.toast(`Đã tạo voucher "${payload.code}"`, 'success');
+      }
+      closeDialog($('dlg-adm-promo'));
+      await loadPromotions();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu voucher', 'error');
+    }
+  }
+
+  function promptDeletePromo(p) {
+    if (!p) return;
+    openConfirmDialog({
+      title: 'Xác nhận xoá voucher',
+      entityName: `${p.code} — ${p.name}`,
+      message: 'Mã khuyến mãi sẽ bị xoá vĩnh viễn và không còn áp dụng được tại màn hình POS.',
+      onConfirm: async () => {
+        try {
+          await HV.del(`/api/admin/promotions/${encodeURIComponent(p.id)}`);
+          HV.toast(`Đã xoá voucher "${p.code}"`, 'success');
+          await loadPromotions();
+        } catch (err) {
+          HV.toast(err.message || 'Không thể xoá voucher', 'error');
+        }
+      },
+    });
+  }
+
+  /* ========================================================================
+     9. MODULE 8 (SECONDARY): BÀN & MÃ QR (PRESERVED + ORIGIN GUARD)
+     ======================================================================== */
+  function getEffectiveBaseUrl() {
+    const configured = String(state.settings?.qr_base_url || '').trim().replace(/\/+$/, '');
+    if (configured) return configured;
+    const fromNet = String(state.network?.effectiveQrBaseUrl || '').trim().replace(/\/+$/, '');
+    if (fromNet) return fromNet;
+    return String(window.location.origin || 'http://localhost:8080').replace(/\/+$/, '');
+  }
+
+  function isLocalhostOrigin(urlStr) {
+    return /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(urlStr || '').trim());
+  }
+
+  function buildTableQrUrl(tableCode) {
+    return `${getEffectiveBaseUrl()}/order?ban=${encodeURIComponent(String(tableCode))}`;
+  }
+
+  function renderNetworkConfig() {
+    const effective = getEffectiveBaseUrl();
+    const input = $('qr-base-url');
+    if (input && document.activeElement !== input) {
+      input.value = state.settings?.qr_base_url || effective;
+    }
+    const warnEl = $('localhost-warning');
+    if (warnEl) {
+      const rawConfigured = String(state.settings?.qr_base_url || '').trim();
+      warnEl.hidden = !isLocalhostOrigin(rawConfigured || effective);
+    }
+
+    const chipsWrap = $('lan-ip-chips');
+    if (chipsWrap) {
+      const port = Number(state.network?.port) || Number(window.location.port) || 8080;
+      const ips = Array.isArray(state.network?.detectedLanIps) ? state.network.detectedLanIps : [];
+      const candidates = [];
+      const seen = new Set();
+
+      for (const ip of ips) {
+        const u = `http://${ip}:${port}`;
+        if (!seen.has(u)) {
+          seen.add(u);
+          candidates.push({ url: u, label: `Wi-Fi LAN: ${u}` });
+        }
+      }
+      const curOrigin = String(window.location.origin || '').replace(/\/+$/, '');
+      if (curOrigin && /^https?:\/\//i.test(curOrigin) && !seen.has(curOrigin)) {
+        seen.add(curOrigin);
+        candidates.push({ url: curOrigin, label: `Trình duyệt hiện tại: ${curOrigin}` });
+      }
+      if (candidates.length === 0) {
+        chipsWrap.innerHTML = `<span class="adm-muted-sm">Nhập địa chỉ IPv4 LAN của máy chủ (ví dụ http://192.168.1.10:${port})</span>`;
+      } else {
+        chipsWrap.innerHTML = candidates
+          .map((c) => `<button type="button" class="hv-chip ${c.url === effective ? 'is-active' : ''}" data-lan-url="${esc(c.url)}">${esc(c.label)}</button>`)
+          .join('');
+      }
+    }
+  }
+
+  async function saveBaseUrl(rawUrl) {
+    const cleaned = String(rawUrl ?? '').trim().replace(/\/+$/, '');
+    try {
+      const res = await HV.put('/api/settings', { qr_base_url: cleaned });
+      if (res.settings) state.settings = res.settings;
+      if (res.network) state.network = res.network;
+      renderNetworkConfig();
+      renderTablesGrid();
+      if (state.lastPrintJob === 'batch_qr') populatePrintQrSheet(state.tables, false);
+      HV.toast('Đã lưu địa chỉ máy chủ Base URL cho mã QR', 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu cấu hình Base URL', 'error');
+    }
+  }
+
+  function compareTables(a, b) {
+    const sa = num(a.sort_order), sb = num(b.sort_order);
+    if (sa !== sb) return sa - sb;
+    return String(a.code).localeCompare(String(b.code), 'vi', { numeric: true });
+  }
+
+  function renderTablesGrid() {
+    const grid = $('adm-qr-grid');
+    if (!grid) return;
+    const sorted = [...state.tables].sort(compareTables);
+    const occupiedCount = sorted.filter((t) => t.status === 'occupied' || t.status === 'payment_requested' || t.active_order_id != null).length;
+    if ($('adm-tbl-total')) $('adm-tbl-total').textContent = String(sorted.length);
+    if ($('adm-tbl-occupied')) $('adm-tbl-occupied').textContent = String(occupiedCount);
+
+    const qFold = HV.fold(state.tableSearch);
+    const filtered = sorted.filter((t) => {
+      if (state.tableZone !== 'all' && t.zone !== state.tableZone) return false;
+      if (qFold && !HV.fold(`${t.code} ${t.name || ''} ${t.zone || ''} ban ${t.code}`).includes(qFold)) return false;
+      return true;
+    });
+    if (filtered.length === 0) {
+      grid.innerHTML = `<div class="hv-card hv-empty" style="grid-column:1/-1;padding:32px;text-align:center;">Không tìm thấy bàn phù hợp bộ lọc.</div>`;
+      return;
+    }
+
+    grid.innerHTML = filtered
+      .map((t) => {
+        const codeStr = String(t.code);
+        const customName = t.name && t.name.trim() && t.name.trim() !== `Bàn ${codeStr}` ? t.name.trim() : '';
+        const statusKey = t.status || 'empty';
+        const statusLabel = HV.TABLE_STATUS_LABELS[statusKey] || 'Trống';
+        const qrUrl = buildTableQrUrl(codeStr);
+        const svgMarkup = QR.toSVG(qrUrl, { ecc: 'Q', margin: 4, size: 196, dark: '#000000', light: '#ffffff' });
+        return `
+          <article class="adm-qr-card hv-card" data-code="${esc(codeStr)}" data-table-id="${t.id}">
+            <div class="adm-qr-card-top">
+              <div class="adm-qr-title-group">
+                <span class="adm-qr-code-tag">Bàn ${esc(codeStr)}</span>
+                ${customName ? `<strong class="adm-qr-custom-name">${esc(customName)}</strong>` : ''}
+              </div>
+              <span class="adm-status-pill st-${esc(statusKey)}">${esc(statusLabel)}</span>
+            </div>
+            <div class="adm-qr-meta">${esc(t.zone)} · <span class="hv-num">${num(t.seats, 4)}</span> ghế</div>
+            <div class="adm-qr-svg-box">${svgMarkup}</div>
+            <code class="adm-qr-url">${esc(qrUrl)}</code>
+            <div class="adm-qr-actions">
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-act="download-png" data-id="${t.id}">Tải ảnh QR</button>
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="print-one" data-id="${t.id}">In QR</button>
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-table" data-id="${t.id}">Sửa</button>
+              <button type="button" class="adm-more-btn" data-act="more-table" data-id="${t.id}" aria-label="Tuỳ chọn khác cho Bàn ${esc(codeStr)}">${icon('more', 16) || '⋯'}</button>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  function populatePrintQrSheet(tablesList, isSingle) {
+    const printArea = $('admin-print-area');
+    if (!printArea) return;
+    const list = [...tablesList].sort(compareTables);
+    const restName = state.storeSettings?.store_name || state.settings?.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT';
+    const baseUrl = getEffectiveBaseUrl();
+    const svgPx = isSingle ? 240 : 168;
+    const cardsHtml = list
+      .map((t) => {
+        const codeStr = String(t.code);
+        const customName = t.name && t.name.trim() && t.name.trim() !== `Bàn ${codeStr}` ? ` · ${t.name.trim()}` : '';
+        const qrUrl = buildTableQrUrl(codeStr);
+        const svgMarkup = QR.toSVG(qrUrl, { ecc: 'Q', margin: 4, size: svgPx, dark: '#000000', light: '#ffffff' });
+        return `
+          <article class="print-qr-card" data-code="${esc(codeStr)}">
+            <div class="print-qr-brand">${esc(restName)}</div>
+            <div class="print-qr-table">Bàn ${esc(codeStr)}${esc(customName)}</div>
+            <div class="print-qr-meta">${esc(t.zone)} · ${num(t.seats, 4)} ghế</div>
+            <div class="print-qr-svg">${svgMarkup}</div>
+            <div class="print-qr-hint">Quét mã QR để xem thực đơn &amp; gọi món</div>
+            <div class="print-qr-url">${esc(qrUrl)}</div>
+          </article>
+        `;
+      })
+      .join('');
+    printArea.innerHTML = `
+      <div class="print-sheet-header">
+        <h1>${esc(restName)} — BẢNG MÃ QR GỌI MÓN TẠI BÀN</h1>
+        <p>Máy chủ: ${esc(baseUrl)} · Tổng cộng: ${list.length} bàn</p>
+      </div>
+      <div class="print-qr-grid ${isSingle ? 'is-single' : ''}">${cardsHtml}</div>
+    `;
+  }
+
+  function downloadTableQrPng(table) {
+    if (!table) return;
+    const codeStr = String(table.code);
+    const qrUrl = buildTableQrUrl(codeStr);
+    const matrixObj = QR.encode(qrUrl, { ecc: 'Q' });
+    const restName = (state.storeSettings?.store_name || state.settings?.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT').toUpperCase();
+    const W = 600, H = 720;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 6; ctx.strokeRect(18, 18, W - 36, H - 36);
+    ctx.strokeStyle = '#0f766e'; ctx.lineWidth = 2; ctx.strokeRect(28, 28, W - 56, H - 56);
+    ctx.fillStyle = '#0f766e'; ctx.textAlign = 'center'; ctx.font = '700 22px "Be Vietnam Pro", system-ui, sans-serif';
+    ctx.fillText(restName, W / 2, 74);
+    const displayTitle = table.name && table.name.trim() && table.name.trim() !== `Bàn ${codeStr}` ? `BÀN ${codeStr} — ${table.name.trim()}` : `BÀN ${codeStr}`;
+    ctx.fillStyle = '#0f172a'; ctx.font = '800 34px "Be Vietnam Pro", system-ui, sans-serif'; ctx.fillText(displayTitle, W / 2, 118);
+    ctx.fillStyle = '#475569'; ctx.font = '500 19px "Be Vietnam Pro", system-ui, sans-serif'; ctx.fillText(`${table.zone} · ${num(table.seats, 4)} ghế`, W / 2, 148);
+    const quiet = 4, totalMods = matrixObj.size + quiet * 2, modPx = Math.max(6, Math.floor(420 / totalMods)), qrBoxPx = modPx * totalMods;
+    const ox = Math.floor((W - qrBoxPx) / 2), oy = 172;
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(ox, oy, qrBoxPx, qrBoxPx);
+    ctx.fillStyle = '#000000';
+    for (let r = 0; r < matrixObj.size; r++) {
+      for (let c = 0; c < matrixObj.size; c++) {
+        if (matrixObj.modules[r][c]) ctx.fillRect(ox + (c + quiet) * modPx, oy + (r + quiet) * modPx, modPx, modPx);
+      }
+    }
+    const footerY = Math.max(oy + qrBoxPx + 34, 624);
+    ctx.fillStyle = '#0f172a'; ctx.font = '700 20px "Be Vietnam Pro", system-ui, sans-serif'; ctx.fillText('Quét mã QR để xem thực đơn & gọi món tại bàn', W / 2, footerY);
+    ctx.fillStyle = '#475569'; ctx.font = '400 14px monospace'; ctx.fillText(qrUrl.length > 58 ? qrUrl.slice(0, 55) + '...' : qrUrl, W / 2, footerY + 28);
+    cv.toBlob((blob) => {
+      if (!blob) return;
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl; a.download = `QR-Ban-${codeStr.replace(/[^a-zA-Z0-9_-]+/g, '-')}.png`;
+      a.style.display = 'none'; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    }, 'image/png');
+  }
+
+  function openTableDialog(table = null) {
+    state.editingTable = table || null;
+    $('dlg-table-title').textContent = table ? `Chỉnh sửa Bàn ${table.code}` : 'Thêm bàn mới';
+    $('tbl-edit-id').value = table ? String(table.id) : '';
+    $('tbl-code').value = table ? String(table.code) : '';
+    $('tbl-name').value = table ? String(table.name || '') : '';
+    $('tbl-zone').value = table && table.zone ? table.zone : 'Sân vườn';
+    $('tbl-seats').value = table ? String(num(table.seats, 4)) : '4';
+    if ($('tbl-danger-zone')) $('tbl-danger-zone').hidden = !table;
+    openDialog($('dlg-table'));
+    setTimeout(() => $('tbl-code')?.focus(), 30);
+  }
+
+  async function submitTableForm(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    const editId = $('tbl-edit-id').value.trim();
+    const code = $('tbl-code').value.trim();
+    const name = $('tbl-name').value.trim();
+    const payload = { code, zone: $('tbl-zone').value, seats: num($('tbl-seats').value, 4) };
+    if (name) payload.name = name;
+    try {
+      if (editId) {
+        await HV.patch(`/api/admin/tables/${encodeURIComponent(editId)}`, payload);
+        HV.toast(`Đã cập nhật Bàn ${code}`, 'success');
+      } else {
+        await HV.post('/api/admin/tables', payload);
+        HV.toast(`Đã thêm Bàn ${code} mới`, 'success');
+      }
+      closeDialog($('dlg-table'));
+      await refreshTables();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu thông tin bàn', 'error');
+    }
+  }
+
+  function promptDeleteTable(table) {
+    if (!table) return;
+    openConfirmDialog({
+      title: 'Xác nhận xoá bàn',
+      entityName: `Bàn ${table.code} (${table.zone})`,
+      message: 'Bàn sẽ bị xoá khỏi sơ đồ nhà hàng và mã QR của bàn sẽ ngừng hoạt động. Bàn đang có khách chưa thanh toán sẽ được bảo vệ không cho xoá.',
+      onConfirm: async () => {
+        try {
+          await HV.del(`/api/admin/tables/${encodeURIComponent(table.id)}`);
+          HV.toast(`Đã xoá Bàn ${table.code}`, 'success');
+          await refreshTables();
+        } catch (err) {
+          HV.toast(err.message || `Không thể xoá Bàn ${table.code}`, 'error');
+        }
+      },
+    });
+  }
+
+  async function refreshTables() {
+    const res = await HV.get('/api/tables');
+    if (Array.isArray(res.tables)) {
+      state.tables = res.tables;
+      renderTablesGrid();
+      if (state.lastPrintJob === 'batch_qr') populatePrintQrSheet(state.tables, false);
+    }
+  }
+
+  /* ========================================================================
+     10. MODULE 9 (SECONDARY): CÀI ĐẶT QUÁN & OFFLINE VIETQR PREVIEW
+     ======================================================================== */
+  function emvTag(id, value) {
+    const v = String(value || '');
+    return id + String(v.length).padStart(2, '0') + v;
+  }
+
+  function crc16Ccitt(str) {
+    let crc = 0xffff;
+    for (let i = 0; i < str.length; i++) {
+      crc ^= str.charCodeAt(i) << 8;
+      for (let j = 0; j < 8; j++) {
+        crc = (crc & 0x8000) !== 0 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+      }
+    }
+    return crc.toString(16).toUpperCase().padStart(4, '0');
+  }
+
+  function buildVietQrPayload(bankBin, accountNo, amount, addInfo) {
+    const bin = String(bankBin || '970436').replace(/\D/g, '') || '970436';
+    const acct = String(accountNo || '0123456789').trim() || '0123456789';
+    const consumer = emvTag('00', bin) + emvTag('01', acct);
+    const merchant = emvTag('00', 'A000000727') + emvTag('01', consumer) + emvTag('02', 'QRIBFTTA');
+    let payload =
+      emvTag('00', '01') +
+      emvTag('01', '12') +
+      emvTag('38', merchant) +
+      emvTag('53', '704') +
+      (amount > 0 ? emvTag('54', String(Math.round(amount))) : '') +
+      emvTag('58', 'VN') +
+      (addInfo ? emvTag('62', emvTag('08', String(addInfo).slice(0, 25))) : '') +
+      '6304';
+    return payload + crc16Ccitt(payload);
+  }
+
+  function renderVietQrPreview() {
+    const bankCode = $('set-bank-name')?.value || state.storeSettings?.bank_name || 'VCB';
+    const bin = ($('set-bank-bin')?.value || BANK_BINS[bankCode]?.bin || '970436').trim();
+    const acct = ($('set-bank-account')?.value || state.storeSettings?.bank_account || '0123456789').trim();
+    const holder = ($('set-bank-holder')?.value || state.storeSettings?.bank_holder || 'NHA HANG HUONG VIET').trim();
+    const wifi = ($('set-wifi-name')?.value || state.storeSettings?.wifi_name || 'HuongViet_Guest').trim();
+    const wifiPass = ($('set-wifi-pass')?.value || state.storeSettings?.wifi_pass || '').trim();
+
+    if ($('vqr-prev-bank')) $('vqr-prev-bank').textContent = `${BANK_BINS[bankCode]?.name || bankCode} · BIN ${bin}`;
+    if ($('vqr-prev-acct')) $('vqr-prev-acct').textContent = acct || '—';
+    if ($('vqr-prev-holder')) $('vqr-prev-holder').textContent = holder || '—';
+    if ($('vqr-prev-wifi')) $('vqr-prev-wifi').textContent = wifiPass ? `${wifi} / ${wifiPass}` : wifi || '—';
+
+    const box = $('vqr-prev-svg');
+    if (box && QR && typeof QR.toSVG === 'function') {
+      const payload = buildVietQrPayload(bin, acct, 250000, 'HV BAN 08 250000');
+      box.innerHTML = QR.toSVG(payload, { ecc: 'M', margin: 3, size: 190, dark: '#0f172a', light: '#ffffff' });
+    }
+  }
+
+  async function loadStoreSettings(opts = {}) {
+    try {
+      const res = await HV.get('/api/admin/settings');
+      const s = res.settings || res || {};
+      state.storeSettings = s;
+      fillStoreSettingsForm(s);
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải cài đặt quán', 'error');
+      fillStoreSettingsForm(state.storeSettings);
+    }
+  }
+
+  function fillStoreSettingsForm(s = {}) {
+    if ($('set-store-name')) $('set-store-name').value = s.store_name || state.settings?.restaurant_name || 'Nhà Hàng Hương Việt';
+    if ($('set-phone')) $('set-phone').value = s.phone || state.settings?.restaurant_phone || '024 3825 8888';
+    if ($('set-address')) $('set-address').value = s.address || state.settings?.restaurant_address || '28 Hàng Bông, Hoàn Kiếm, Hà Nội';
+    if ($('set-wifi-name')) $('set-wifi-name').value = s.wifi_name || 'HuongViet_Guest';
+    if ($('set-wifi-pass')) $('set-wifi-pass').value = s.wifi_pass || 'huongviet2026';
+    if ($('set-vat-pct')) $('set-vat-pct').value = String(s.vat_percent ?? state.settings?.default_vat_rate ?? 8);
+    if ($('set-svc-pct')) $('set-svc-pct').value = String(s.service_charge_percent ?? state.settings?.default_service_rate ?? 0);
+    if ($('set-receipt-footer')) $('set-receipt-footer').value = s.receipt_footer || 'Cảm ơn Quý khách đã dùng bữa tại Hương Việt!';
+    if ($('set-bank-name')) $('set-bank-name').value = s.bank_name && BANK_BINS[s.bank_name] ? s.bank_name : 'VCB';
+    if ($('set-bank-bin')) $('set-bank-bin').value = s.bank_bin || BANK_BINS[$('set-bank-name')?.value || 'VCB']?.bin || '970436';
+    if ($('set-bank-account')) $('set-bank-account').value = s.bank_account || '0123456789';
+    if ($('set-bank-holder')) $('set-bank-holder').value = s.bank_holder || 'NHA HANG HUONG VIET';
+    renderVietQrPreview();
+  }
+
+  async function saveStoreSettings() {
+    const payload = {
+      store_name: $('set-store-name')?.value.trim() || 'Nhà Hàng Hương Việt',
+      phone: $('set-phone')?.value.trim() || '',
+      address: $('set-address')?.value.trim() || '',
+      wifi_name: $('set-wifi-name')?.value.trim() || '',
+      wifi_pass: $('set-wifi-pass')?.value.trim() || '',
+      vat_percent: num($('set-vat-pct')?.value, 8),
+      service_charge_percent: num($('set-svc-pct')?.value, 0),
+      receipt_footer: $('set-receipt-footer')?.value.trim() || '',
+      bank_name: $('set-bank-name')?.value || 'VCB',
+      bank_bin: $('set-bank-bin')?.value.trim() || '970436',
+      bank_account: $('set-bank-account')?.value.trim() || '',
+      bank_holder: $('set-bank-holder')?.value.trim().toUpperCase() || '',
+    };
+    try {
+      const res = await HV.patch('/api/admin/settings', payload);
+      state.storeSettings = res.settings || payload;
+      renderVietQrPreview();
+      HV.toast('Đã lưu cài đặt quán & cấu hình VietQR', 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu cài đặt quán', 'error');
+    }
+  }
+
+  /* ========================================================================
+     11. RECEIPT PREVIEW, CONFIRM GUARD & OVERFLOW MENU
+     ======================================================================== */
   function buildReceiptPaperHtml(inv) {
-    const restName = state.settings?.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT';
-    const restAddr = state.settings?.restaurant_address || 'Phố Cổ, Hoàn Kiếm, Hà Nội';
-    const restPhone = state.settings?.restaurant_phone || '024 3825 8888';
-    const tblText = inv.table_code
-      ? `Bàn ${inv.table_code}${inv.zone ? ` (${inv.zone})` : ''}`
-      : 'Khách mua mang về';
+    const restName = state.storeSettings?.store_name || state.settings?.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT';
+    const restAddr = state.storeSettings?.address || state.settings?.restaurant_address || 'Phố Cổ, Hoàn Kiếm, Hà Nội';
+    const restPhone = state.storeSettings?.phone || state.settings?.restaurant_phone || '024 3825 8888';
+    const footer = state.storeSettings?.receipt_footer || 'Cảm ơn Quý khách đã dùng bữa!';
+    const tblText = inv.table_code ? `Bàn ${inv.table_code}${inv.zone ? ` (${inv.zone})` : ''}` : 'Khách mua mang về';
     const pmLabel = HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method || 'Tiền mặt';
     const items = Array.isArray(inv.items) ? inv.items : [];
-
     const rowsHtml = items
       .map(
         (it) => `
         <tr>
           <td>${esc(it.dish_name)}</td>
-          <td class="r-num">${Number(it.qty) || 1}</td>
+          <td class="r-num">${num(it.qty, 1)}</td>
           <td class="r-num">${esc(HV.vnd(it.unit_price))}</td>
-          <td class="r-num">${esc(HV.vnd(it.line_total ?? Number(it.unit_price) * Number(it.qty)))}</td>
+          <td class="r-num">${esc(HV.vnd(it.line_total ?? num(it.unit_price) * num(it.qty)))}</td>
         </tr>
       `
       )
       .join('');
-
     return `
       <article class="adm-receipt-paper" data-print="receipt">
         <h3>${esc(restName)}</h3>
-        <div class="adm-receipt-sub">
-          ${esc(restAddr)} · ĐT: ${esc(restPhone)}<br>
-          <strong>PHIẾU THANH TOÁN (BẢN LƯU)</strong>
-        </div>
+        <div class="adm-receipt-sub">${esc(restAddr)} · ĐT: ${esc(restPhone)}<br><strong>PHIẾU THANH TOÁN (BẢN LƯU)</strong></div>
         <div class="adm-receipt-meta">
           <div><span>Mã HĐ:</span><strong>${esc(inv.invoice_code)}</strong></div>
           <div><span>Thời gian:</span><span>${esc(HV.formatDateTime(inv.paid_at))}</span></div>
@@ -1206,44 +2386,18 @@
           ${inv.cashier_name ? `<div><span>Thu ngân:</span><span>${esc(inv.cashier_name)}</span></div>` : ''}
         </div>
         <table class="adm-receipt-items">
-          <thead>
-            <tr>
-              <th>Món</th>
-              <th class="r-num">SL</th>
-              <th class="r-num">Đ.Giá</th>
-              <th class="r-num">T.Tiền</th>
-            </tr>
-          </thead>
+          <thead><tr><th>Món</th><th class="r-num">SL</th><th class="r-num">Đ.Giá</th><th class="r-num">T.Tiền</th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table>
         <div class="adm-receipt-totals">
           <div><span>Tạm tính:</span><span>${esc(HV.vnd(inv.subtotal))}</span></div>
-          ${
-            Number(inv.discount_amount) > 0
-              ? `<div><span>Giảm giá:</span><span>-${esc(HV.vnd(inv.discount_amount))}</span></div>`
-              : ''
-          }
-          ${
-            Number(inv.service_amount) > 0
-              ? `<div><span>Phí phục vụ (${Number(inv.service_rate || 0)}%):</span><span>+${esc(HV.vnd(inv.service_amount))}</span></div>`
-              : ''
-          }
-          ${
-            Number(inv.vat_amount) > 0
-              ? `<div><span>Thuế VAT (${Number(inv.vat_rate || 0)}%):</span><span>+${esc(HV.vnd(inv.vat_amount))}</span></div>`
-              : ''
-          }
-          <div class="adm-receipt-grand">
-            <span>TỔNG THANH TOÁN:</span>
-            <span>${esc(HV.vnd(inv.grand_total))}</span>
-          </div>
-          ${
-            inv.payment_method === 'cash' && Number(inv.cash_tendered) > 0
-              ? `<div><span>Khách đưa:</span><span>${esc(HV.vnd(inv.cash_tendered))}</span></div>
-                 <div><span>Tiền thừa:</span><span>${esc(HV.vnd(inv.change_due || 0))}</span></div>`
-              : ''
-          }
+          ${num(inv.discount_amount) > 0 ? `<div><span>Giảm giá:</span><span>-${esc(HV.vnd(inv.discount_amount))}</span></div>` : ''}
+          ${num(inv.service_amount) > 0 ? `<div><span>Phí phục vụ (${num(inv.service_rate)}%):</span><span>+${esc(HV.vnd(inv.service_amount))}</span></div>` : ''}
+          ${num(inv.vat_amount) > 0 ? `<div><span>Thuế VAT (${num(inv.vat_rate)}%):</span><span>+${esc(HV.vnd(inv.vat_amount))}</span></div>` : ''}
+          <div class="adm-receipt-grand"><span>TỔNG THANH TOÁN:</span><span>${esc(HV.vnd(inv.grand_total))}</span></div>
+          ${inv.payment_method === 'cash' && num(inv.cash_tendered) > 0 ? `<div><span>Khách đưa:</span><span>${esc(HV.vnd(inv.cash_tendered))}</span></div><div><span>Tiền thừa:</span><span>${esc(HV.vnd(inv.change_due || 0))}</span></div>` : ''}
         </div>
+        <div class="adm-receipt-sub" style="margin:10px 0 0;border-top:1px dashed #aaa;padding-top:7px">${esc(footer)}</div>
       </article>
     `;
   }
@@ -1254,9 +2408,7 @@
       const inv = res.invoice || res;
       state.activeInvoiceDetail = inv;
       const html = buildReceiptPaperHtml(inv);
-      if ($('dlg-adm-receipt-title')) {
-        $('dlg-adm-receipt-title').textContent = `Chi tiết hoá đơn ${inv.invoice_code}`;
-      }
+      if ($('dlg-adm-receipt-title')) $('dlg-adm-receipt-title').textContent = `Chi tiết hoá đơn ${inv.invoice_code}`;
       if ($('adm-receipt-preview')) $('adm-receipt-preview').innerHTML = html;
       if ($('admin-print-area')) {
         $('admin-print-area').innerHTML = `<div class="print-receipt-wrap">${html}</div>`;
@@ -1268,9 +2420,6 @@
     }
   }
 
-  /* ========================================================================
-     5. CONFIRMATION DIALOG HELPER
-     ======================================================================== */
   function openConfirmDialog({ title, entityName, message, onConfirm, onHideInstead }) {
     const dlg = $('dlg-confirm');
     if (!dlg) return;
@@ -1281,48 +2430,30 @@
       $('dlg-confirm-entity').hidden = !entityName;
     }
     $('dlg-confirm-msg').textContent = message || 'Bạn có chắc chắn muốn tiếp tục?';
-
-    const chk = $('confirm-safety-chk');
-    const okBtn = $('btn-confirm-ok');
-    if (chk) chk.checked = false;
-    if (okBtn) okBtn.disabled = true;
-
-    const hideBtn = $('btn-confirm-hide');
+    if ($('confirm-safety-chk')) $('confirm-safety-chk').checked = false;
+    if ($('btn-confirm-ok')) $('btn-confirm-ok').disabled = true;
     state.confirmHideAction = typeof onHideInstead === 'function' ? onHideInstead : null;
-    if (hideBtn) hideBtn.hidden = !state.confirmHideAction;
-
+    if ($('btn-confirm-hide')) $('btn-confirm-hide').hidden = !state.confirmHideAction;
     state.confirmAction = onConfirm;
     openDialog(dlg);
   }
 
   function closeMoreMenu() {
     const menu = $('adm-more-menu');
-    if (menu) {
-      menu.hidden = true;
-      menu.innerHTML = '';
-    }
+    if (menu) { menu.hidden = true; menu.innerHTML = ''; }
   }
 
   function openMoreMenu(anchorBtn, items) {
     const menu = $('adm-more-menu');
     if (!menu || !anchorBtn) return;
     menu.innerHTML = items
-      .map(
-        (it, idx) =>
-          `<button type="button" class="adm-more-item${it.danger ? ' is-danger' : ''}" data-more-idx="${idx}">${it.icon || ''}<span>${esc(it.label)}</span></button>`
-      )
+      .map((it, idx) => `<button type="button" class="adm-more-item${it.danger ? ' is-danger' : ''}" data-more-idx="${idx}">${it.icon || ''}<span>${esc(it.label)}</span></button>`)
       .join('');
     menu.hidden = false;
-
     const rect = anchorBtn.getBoundingClientRect();
-    const mw = menu.offsetWidth || 196;
-    const mh = menu.offsetHeight || 110;
-    const left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.right - mw));
-    const top =
-      rect.bottom + mh + 8 > window.innerHeight ? Math.max(8, rect.top - mh - 6) : rect.bottom + 4;
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
-
+    const mw = menu.offsetWidth || 196, mh = menu.offsetHeight || 110;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, rect.right - mw))}px`;
+    menu.style.top = `${rect.bottom + mh + 8 > window.innerHeight ? Math.max(8, rect.top - mh - 6) : rect.bottom + 4}px`;
     menu.onclick = (ev) => {
       const btn = ev.target.closest('[data-more-idx]');
       if (!btn) return;
@@ -1333,109 +2464,139 @@
   }
 
   /* ========================================================================
-     6. EVENT WIRING & LIVE WEBSOCKET SYNC
+     12. EVENT WIRING
      ======================================================================== */
   function bindEvents() {
-    // Top-level ARIA tabs + Left/Right keyboard support
+    // Sidebar tabs
     const tabList = document.querySelector('.adm-tabs[role="tablist"]');
     if (tabList) {
       tabList.addEventListener('click', (e) => {
         const btn = e.target.closest('.admin-tab[data-tab]');
         if (btn) switchTab(btn.dataset.tab);
       });
-      tabList.addEventListener('keydown', (e) => {
-        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-        const tabs = [...tabList.querySelectorAll('.admin-tab[role="tab"]')];
-        const idx = tabs.indexOf(document.activeElement);
-        if (idx < 0) return;
-        e.preventDefault();
-        const nextIdx =
-          e.key === 'ArrowRight' ? (idx + 1) % tabs.length : (idx - 1 + tabs.length) % tabs.length;
-        tabs[nextIdx].focus();
-        switchTab(tabs[nextIdx].dataset.tab);
-      });
     }
 
-    const admScopeRoot =
-      ($('panel-tables') && ($('panel-tables').closest('.hv-scr-admin') || $('panel-tables').closest('.adm-page'))) ||
-      document;
+    // Sub-tabs
+    document.addEventListener('click', (e) => {
+      const invSub = e.target.closest('[data-inv-subtab]');
+      if (invSub) switchInvSubtab(invSub.dataset.invSubtab);
+      const menuSub = e.target.closest('[data-menu-subtab]');
+      if (menuSub) switchMenuSubtab(menuSub.dataset.menuSubtab);
+      const crmSub = e.target.closest('[data-crm-subtab]');
+      if (crmSub) switchCrmSubtab(crmSub.dataset.crmSubtab);
 
-    // Close dialog buttons
-    admScopeRoot.addEventListener('click', (e) => {
       const closeBtn = e.target.closest('[data-close-dialog]');
-      if (closeBtn) {
-        const dlgId = closeBtn.getAttribute('data-close-dialog');
-        closeDialog($(dlgId) || closeBtn.closest('dialog'));
-      }
+      if (closeBtn) closeDialog($(closeBtn.getAttribute('data-close-dialog')) || closeBtn.closest('dialog'));
+
+      if (!e.target.closest('#adm-more-menu') && !e.target.closest('.adm-more-btn')) closeMoreMenu();
     });
 
-    // Interactive hover/tap tooltip on Revenue SVG Chart
-    const chartSvg = $('rev-svg-chart');
-    const chartTip = $('rev-chart-tooltip');
+    // Global form submit blocker (sandbox safety; Enter key support)
+    for (const f of document.querySelectorAll('form')) {
+      f.addEventListener('submit', (e) => e.preventDefault());
+    }
+
+    // Confirm modal guard
+    $('confirm-safety-chk')?.addEventListener('change', (e) => {
+      if ($('btn-confirm-ok')) $('btn-confirm-ok').disabled = !e.target.checked;
+    });
+    $('btn-confirm-hide')?.addEventListener('click', async () => {
+      const fn = state.confirmHideAction; state.confirmHideAction = null; state.confirmAction = null;
+      closeDialog($('dlg-confirm'));
+      if (fn) await fn();
+    });
+    $('btn-confirm-ok')?.addEventListener('click', async () => {
+      if ($('confirm-safety-chk') && !$('confirm-safety-chk').checked) return;
+      const fn = state.confirmAction; state.confirmAction = null; state.confirmHideAction = null;
+      closeDialog($('dlg-confirm'));
+      if (fn) await fn();
+    });
+
+    // Revenue chart tooltip & filters
+    const chartSvg = $('rev-svg-chart'), chartTip = $('rev-chart-tooltip');
     if (chartSvg && chartTip) {
       const showTip = (target) => {
         const bar = target && target.closest && target.closest('.adm-chart-bar');
-        if (!bar) {
-          chartTip.hidden = true;
-          return;
-        }
-        const lbl = bar.getAttribute('data-bar-label') || '';
-        const rev = Number(bar.getAttribute('data-bar-rev')) || 0;
-        const orders = Number(bar.getAttribute('data-bar-orders')) || 0;
-        chartTip.innerHTML = `<strong>${esc(HV.vnd(rev))}</strong> · ${esc(lbl)} (${orders} đơn)`;
+        if (!bar) { chartTip.hidden = true; return; }
+        chartTip.innerHTML = `<strong>${esc(HV.vnd(bar.getAttribute('data-bar-rev')))}</strong> · ${esc(bar.getAttribute('data-bar-label'))} (${bar.getAttribute('data-bar-orders')} đơn)`;
         chartTip.hidden = false;
       };
       chartSvg.addEventListener('pointerover', (e) => showTip(e.target));
       chartSvg.addEventListener('click', (e) => showTip(e.target));
-      chartSvg.addEventListener('pointerleave', () => {
-        chartTip.hidden = true;
-      });
+      chartSvg.addEventListener('pointerleave', () => { chartTip.hidden = true; });
     }
-
-    // Dismiss overflow menu on outside click
-    admScopeRoot.addEventListener('click', (e) => {
-      if (!e.target.closest('#adm-more-menu') && !e.target.closest('.adm-more-btn')) {
-        closeMoreMenu();
+    $('rev-period-chips')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-period]');
+      if (!chip) return;
+      state.revPeriod = chip.dataset.period;
+      syncRevenuePeriodPickerVisibility();
+      loadRevenueReport();
+    });
+    $('rev-date-input')?.addEventListener('change', (e) => { state.revDate = e.target.value; loadRevenueReport(); });
+    $('rev-month-input')?.addEventListener('change', (e) => { state.revMonth = e.target.value; loadRevenueReport(); });
+    $('rev-year-input')?.addEventListener('change', (e) => { state.revYear = e.target.value; loadRevenueReport(); });
+    $('rev-from-input')?.addEventListener('change', (e) => { state.revFrom = e.target.value; loadRevenueReport(); });
+    $('rev-to-input')?.addEventListener('change', (e) => { state.revTo = e.target.value; loadRevenueReport(); });
+    $('btn-export-xlsx')?.addEventListener('click', exportRevenueXlsx);
+    $('adm-inv-search')?.addEventListener('input', (e) => { state.invoiceSearch = e.target.value; renderInvoicesTable(); });
+    $('btn-goto-invoices')?.addEventListener('click', () => switchTab('invoices'));
+    $('rev-invoices-tbody')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-act="view-invoice"]');
+      const tr = e.target.closest('tr[data-invoice-id]');
+      const id = btn?.getAttribute('data-id') || tr?.getAttribute('data-invoice-id');
+      if (id) openInvoiceDetail(id);
+    });
+    $('btn-reprint-invoice')?.addEventListener('click', () => {
+      if (state.activeInvoiceDetail && $('admin-print-area')) {
+        $('admin-print-area').innerHTML = `<div class="print-receipt-wrap">${buildReceiptPaperHtml(state.activeInvoiceDetail)}</div>`;
+        state.lastPrintJob = 'receipt';
       }
+      window.print();
     });
 
-    // 2-step delete confirmation safety checkbox & safe alternative
-    $('confirm-safety-chk')?.addEventListener('change', (e) => {
-      if ($('btn-confirm-ok')) $('btn-confirm-ok').disabled = !e.target.checked;
+    // Module 2: Invoices Ledger & Shifts
+    $('btn-refresh-invoices-shifts')?.addEventListener('click', () => {
+      loadLedgerInvoices();
+      loadShifts();
     });
-
-    $('btn-confirm-hide')?.addEventListener('click', async () => {
-      const fn = state.confirmHideAction;
-      state.confirmHideAction = null;
-      state.confirmAction = null;
-      closeDialog($('dlg-confirm'));
-      if (typeof fn === 'function') await fn();
+    $('ledger-search')?.addEventListener('input', (e) => { state.ledgerSearch = e.target.value; renderLedgerInvoices(); });
+    $('ledger-status-chips')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-inv-status]');
+      if (!chip) return;
+      state.ledgerStatus = chip.dataset.invStatus;
+      for (const b of document.querySelectorAll('#ledger-status-chips [data-inv-status]')) {
+        const on = b === chip; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      renderLedgerInvoices();
     });
-
-    // Confirm modal OK (gated behind checkbox)
-    $('btn-confirm-ok')?.addEventListener('click', async () => {
-      if ($('confirm-safety-chk') && !$('confirm-safety-chk').checked) return;
-      const fn = state.confirmAction;
-      state.confirmAction = null;
-      state.confirmHideAction = null;
-      closeDialog($('dlg-confirm'));
-      if (typeof fn === 'function') await fn();
+    $('ledger-method-filter')?.addEventListener('change', (e) => { state.ledgerMethod = e.target.value; renderLedgerInvoices(); });
+    $('ledger-tbody')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-act="view-invoice"]');
+      const tr = e.target.closest('tr[data-invoice-id]');
+      const id = btn?.getAttribute('data-id') || tr?.getAttribute('data-invoice-id');
+      if (id) openInvoiceDetail(id);
     });
-
-    // Danger zone buttons inside Edit modals
-    $('btn-tbl-delete-inside')?.addEventListener('click', () => {
-      const t = state.editingTable;
-      closeDialog($('dlg-table'));
-      if (t) promptDeleteTable(t);
+    $('shift-current-card')?.addEventListener('click', (e) => {
+      if (e.target.closest('#btn-open-close-shift')) openCloseShiftDialog();
+      if (e.target.closest('#btn-open-new-shift')) openDialog($('dlg-adm-shift-open'));
     });
+    $('shift-counted-cash')?.addEventListener('input', updateShiftVariancePreview);
+    $('btn-submit-shift-close')?.addEventListener('click', submitCloseShift);
+    $('btn-submit-shift-open')?.addEventListener('click', submitOpenShift);
 
+    // Module 3: Menu & Modifiers
+    $('btn-reset-stock')?.addEventListener('click', resetAllStock);
+    $('btn-add-dish')?.addEventListener('click', () => openDishDialog(null));
+    $('btn-submit-dish')?.addEventListener('click', () => {
+      const form = $('form-dish');
+      if (form && typeof form.reportValidity === 'function' && !form.reportValidity()) return;
+      submitDishForm(null);
+    });
     $('btn-dish-delete-inside')?.addEventListener('click', () => {
-      const d = state.editingDish;
-      closeDialog($('dlg-dish'));
-      if (d) promptDeleteDish(d);
+      const d = state.editingDish; closeDialog($('dlg-dish')); if (d) promptDeleteDish(d);
     });
-
-    // Dish Photo Studio interactions
+    $('dish-price')?.addEventListener('input', updateDishMarginPreview);
+    $('dish-cost-price')?.addEventListener('input', updateDishMarginPreview);
     $('dish-image-file')?.addEventListener('change', async (e) => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
@@ -1444,58 +2605,275 @@
         const dataUrl = await resizeImageFileToDataUrl(file);
         if ($('dish-image-url')) $('dish-image-url').value = dataUrl;
         if ($('dish-image-url-input')) $('dish-image-url-input').value = '';
-        if ($('dish-img-hint')) {
-          $('dish-img-hint').textContent = `Đã sẵn sàng tải lên (${Math.round(dataUrl.length / 1024)} KB). Nhấn "Lưu món" để áp dụng.`;
-        }
+        if ($('dish-img-hint')) $('dish-img-hint').textContent = `Đã sẵn sàng tải lên (${Math.round(dataUrl.length / 1024)} KB).`;
         syncDishImageStudioPreview();
       } catch (err) {
         if ($('dish-img-hint')) $('dish-img-hint').textContent = err.message || 'Không thể xử lý ảnh';
         HV.toast(err.message || 'Không thể xử lý tệp ảnh', 'error');
       }
     });
-
     $('dish-image-url-input')?.addEventListener('input', (e) => {
       const val = (e.target.value || '').trim();
-      if ($('dish-image-url')) {
-        $('dish-image-url').value = val && HV.isSafeImageUrl(val) ? val : '';
-      }
+      if ($('dish-image-url')) $('dish-image-url').value = val && HV.isSafeImageUrl(val) ? val : '';
       syncDishImageStudioPreview();
     });
-
     $('dish-image-key')?.addEventListener('change', () => {
       if ($('dish-image-url')) $('dish-image-url').value = '';
       if ($('dish-image-url-input')) $('dish-image-url-input').value = '';
       syncDishImageStudioPreview();
     });
-
     $('dish-image-thumbs')?.addEventListener('click', (e) => {
       const pick = e.target.closest('.adm-thumb-pick[data-key]');
       if (!pick) return;
-      const key = pick.getAttribute('data-key');
-      if ($('dish-image-key')) $('dish-image-key').value = key;
+      if ($('dish-image-key')) $('dish-image-key').value = pick.getAttribute('data-key');
       if ($('dish-image-url')) $('dish-image-url').value = '';
       if ($('dish-image-url-input')) $('dish-image-url-input').value = '';
       if ($('dish-image-file')) $('dish-image-file').value = '';
       syncDishImageStudioPreview();
     });
-
     $('btn-dish-img-reset')?.addEventListener('click', () => {
       if ($('dish-image-url')) $('dish-image-url').value = '';
       if ($('dish-image-url-input')) $('dish-image-url-input').value = '';
       if ($('dish-image-file')) $('dish-image-file').value = '';
-      if ($('dish-img-hint')) $('dish-img-hint').textContent = 'Đã đặt lại về ảnh thư viện mặc định.';
       syncDishImageStudioPreview();
     });
-
-    // Tab: Base URL save & LAN chips
-    $('form-base-url')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      saveBaseUrl($('qr-base-url')?.value || '');
+    $('adm-menu-search')?.addEventListener('input', (e) => { state.menuSearch = e.target.value; renderMenuTable(); });
+    $('adm-menu-tab-chips')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-menu-tab]');
+      if (!chip) return;
+      state.menuTab = chip.getAttribute('data-menu-tab');
+      for (const b of document.querySelectorAll('#adm-menu-tab-chips [data-menu-tab]')) {
+        const on = b === chip; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      renderMenuTable();
     });
-    $('btn-save-base-url')?.addEventListener('click', () => {
-      saveBaseUrl($('qr-base-url')?.value || '');
+    $('adm-stock-chips')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-stock]');
+      if (!chip) return;
+      state.stockFilter = chip.getAttribute('data-stock');
+      for (const b of document.querySelectorAll('#adm-stock-chips [data-stock]')) {
+        const on = b === chip; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      renderMenuTable();
+    });
+    $('adm-menu-tbody')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const dish = state.menu.find((d) => d.id === btn.getAttribute('data-id'));
+      if (!dish) return;
+      const act = btn.getAttribute('data-act');
+      if (act === 'toggle-stock') toggleDishStock(dish.id);
+      else if (act === 'edit-dish') openDishDialog(dish);
+      else if (act === 'more-dish') {
+        const avail = isAvail(dish.available);
+        openMoreMenu(btn, [
+          { label: 'Sửa / Đổi ảnh món', icon: icon('image'), onClick: () => openDishDialog(dish) },
+          { label: avail ? 'Tạm ẩn (Hết hàng)' : 'Mở bán lại (Còn hàng)', icon: icon('eyeOff'), onClick: () => toggleDishStock(dish.id) },
+          { label: 'Xoá món khỏi menu…', danger: true, icon: icon('trash'), onClick: () => promptDeleteDish(dish) },
+        ]);
+      }
+    });
+    $('mod-search')?.addEventListener('input', (e) => { state.modSearch = e.target.value; renderModifiersTable(); });
+    $('mod-kind-chips')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-mod-kind]');
+      if (!chip) return;
+      state.modKind = chip.dataset.modKind;
+      for (const b of document.querySelectorAll('#mod-kind-chips [data-mod-kind]')) {
+        const on = b === chip; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      renderModifiersTable();
+    });
+    $('adm-mod-tbody')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const id = btn.dataset.id;
+      const mod = state.modifiers.find((m) => m.id === id);
+      if (!mod) return;
+      try {
+        if (btn.dataset.act === 'toggle-mod') {
+          const next = !(mod.available === undefined || isAvail(mod.available));
+          await HV.patch(`/api/admin/modifiers/${encodeURIComponent(id)}`, { available: next });
+          mod.available = next ? 1 : 0;
+          renderModifiersTable();
+          HV.toast(next ? `Đã mở lại "${mod.label}"` : `Đã tạm hết "${mod.label}"`, 'info');
+        } else if (btn.dataset.act === 'save-mod-price') {
+          const input = document.querySelector(`[data-mod-price="${CSS.escape ? CSS.escape(id) : id}"]`);
+          const price = Math.max(0, Math.round(num(input?.value)));
+          await HV.patch(`/api/admin/modifiers/${encodeURIComponent(id)}`, { price });
+          mod.price = price;
+          HV.toast(`Đã lưu giá "${mod.label}": ${HV.vnd(price)}`, 'success');
+        }
+      } catch (err) {
+        HV.toast(err.message || 'Không thể cập nhật topping', 'error');
+      }
     });
 
+    // Module 4: Inventory
+    $('btn-toggle-inv-logs')?.addEventListener('click', () => {
+      state.invLogsVisible = !state.invLogsVisible;
+      if ($('inv-logs-section')) $('inv-logs-section').hidden = !state.invLogsVisible;
+    });
+    $('btn-add-ingredient')?.addEventListener('click', () => openIngredientDialog(null));
+    $('btn-submit-ingredient')?.addEventListener('click', submitIngredientForm);
+    $('btn-submit-inv-adjust')?.addEventListener('click', submitInvAdjustForm);
+    $('inv-search')?.addEventListener('input', (e) => { state.invSearch = e.target.value; renderInventory(); });
+    $('inv-status-chips')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-inv-filter]');
+      if (!chip) return;
+      state.invFilter = chip.dataset.invFilter;
+      for (const b of document.querySelectorAll('#inv-status-chips [data-inv-filter]')) {
+        const on = b === chip; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      renderInventory();
+    });
+    $('inv-category-filter')?.addEventListener('change', (e) => { state.invCategory = e.target.value; renderInventory(); });
+    $('inv-tbody')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const ing = state.inventory.find((i) => String(i.id) === btn.dataset.id);
+      if (!ing) return;
+      if (btn.dataset.act === 'adjust-ing') openInvAdjustDialog(ing);
+      else if (btn.dataset.act === 'edit-ing') openIngredientDialog(ing);
+      else if (btn.dataset.act === 'delete-ing') promptDeleteIngredient(ing);
+    });
+
+    // Module 5: CRM (Reservations & Customers)
+    $('btn-add-reservation')?.addEventListener('click', openReservationDialog);
+    $('btn-submit-reservation')?.addEventListener('click', submitReservationForm);
+    $('resv-search')?.addEventListener('input', (e) => { state.resvSearch = e.target.value; renderReservations(); });
+    $('resv-status-chips')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-resv-status]');
+      if (!chip) return;
+      state.resvStatus = chip.dataset.resvStatus;
+      for (const b of document.querySelectorAll('#resv-status-chips [data-resv-status]')) {
+        const on = b === chip; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      renderReservations();
+    });
+    $('resv-tbody')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const r = state.reservations.find((x) => String(x.id) === btn.dataset.id);
+      if (!r) return;
+      const act = btn.dataset.act;
+      if (act === 'resv-checkin') {
+        const emptyTbl = r.table_id
+          ? state.tables.find((t) => String(t.id) === String(r.table_id))
+          : state.tables.find((t) => t.status === 'empty' && !t.active_order_id);
+        if (!emptyTbl) {
+          HV.toast('Không còn bàn trống để xếp khách', 'error');
+          return;
+        }
+        try {
+          await HV.post(`/api/reservations/${encodeURIComponent(r.id)}/check-in`, { table_code: emptyTbl.code });
+          HV.toast(`Đã xếp ${r.customer_name} vào Bàn ${emptyTbl.code}`, 'success');
+          await Promise.all([loadReservations(), refreshTables()]);
+        } catch (err) {
+          HV.toast(err.message || 'Không thể xếp bàn', 'error');
+        }
+      } else if (act === 'resv-complete') {
+        try {
+          await HV.patch(`/api/reservations/${encodeURIComponent(r.id)}`, { status: 'completed' });
+          HV.toast(`Đã hoàn tất phiếu đặt bàn ${r.customer_name}`, 'success');
+          await loadReservations();
+        } catch (err) {
+          HV.toast(err.message || 'Không thể hoàn tất', 'error');
+        }
+      } else if (act === 'resv-cancel') {
+        openConfirmDialog({
+          title: 'Xác nhận hủy đặt bàn',
+          entityName: `${r.customer_name} (${r.booking_date} ${r.booking_time})`,
+          message: 'Phiếu đặt bàn sẽ chuyển sang trạng thái Đã hủy và giải phóng bàn đã giữ (nếu có).',
+          onConfirm: async () => {
+            try {
+              await HV.patch(`/api/reservations/${encodeURIComponent(r.id)}`, { status: 'cancelled' });
+              HV.toast(`Đã hủy đặt bàn của ${r.customer_name}`, 'info');
+              await Promise.all([loadReservations(), refreshTables()]);
+            } catch (err) {
+              HV.toast(err.message || 'Không thể hủy đặt bàn', 'error');
+            }
+          },
+        });
+      }
+    });
+
+    $('btn-add-customer')?.addEventListener('click', () => openCustomerDialog(null));
+    $('btn-submit-customer')?.addEventListener('click', submitCustomerForm);
+    $('cust-search')?.addEventListener('input', (e) => { state.custSearch = e.target.value; renderCustomers(); });
+    $('cust-tier-chips')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-tier]');
+      if (!chip) return;
+      state.custTier = chip.dataset.tier;
+      for (const b of document.querySelectorAll('#cust-tier-chips [data-tier]')) {
+        const on = b === chip; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      renderCustomers();
+    });
+    $('cust-tbody')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const c = state.customers.find((x) => String(x.id) === btn.dataset.id);
+      if (!c) return;
+      if (btn.dataset.act === 'edit-cust') openCustomerDialog(c);
+      else if (btn.dataset.act === 'delete-cust') promptDeleteCustomer(c);
+    });
+
+    // Module 6: Staff
+    $('btn-add-staff')?.addEventListener('click', () => openStaffDialog(null));
+    $('btn-submit-staff')?.addEventListener('click', submitStaffForm);
+    $('staff-search')?.addEventListener('input', (e) => { state.staffSearch = e.target.value; renderStaff(); });
+    $('staff-role-chips')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-role]');
+      if (!chip) return;
+      state.staffRole = chip.dataset.role;
+      for (const b of document.querySelectorAll('#staff-role-chips [data-role]')) {
+        const on = b === chip; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      renderStaff();
+    });
+    $('staff-tbody')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const s = state.staff.find((x) => String(x.id) === btn.dataset.id);
+      if (!s) return;
+      if (btn.dataset.act === 'toggle-staff') {
+        const next = isAvail(s.active) ? 0 : 1;
+        try {
+          await HV.patch(`/api/admin/staff/${encodeURIComponent(s.id)}`, { active: next });
+          s.active = next;
+          renderStaff();
+          HV.toast(`${s.name}: ${next ? 'Đang làm việc' : 'Tạm nghỉ'}`, 'info');
+        } catch (err) {
+          HV.toast(err.message || 'Không thể cập nhật trạng thái nhân viên', 'error');
+        }
+      } else if (btn.dataset.act === 'edit-staff') openStaffDialog(s);
+      else if (btn.dataset.act === 'delete-staff') promptDeleteStaff(s);
+    });
+
+    // Module 7: Promotions
+    $('btn-add-promo')?.addEventListener('click', () => openPromoDialog(null));
+    $('btn-submit-promo')?.addEventListener('click', submitPromoForm);
+    $('promos-tbody')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const p = state.promotions.find((x) => String(x.id) === btn.dataset.id);
+      if (!p) return;
+      if (btn.dataset.act === 'toggle-promo') {
+        const next = isAvail(p.active) ? 0 : 1;
+        try {
+          await HV.patch(`/api/admin/promotions/${encodeURIComponent(p.id)}`, { active: next });
+          p.active = next;
+          renderPromotions();
+          HV.toast(`Voucher ${p.code}: ${next ? 'Đã bật' : 'Đã tắt'}`, 'info');
+        } catch (err) {
+          HV.toast(err.message || 'Không thể cập nhật trạng thái voucher', 'error');
+        }
+      } else if (btn.dataset.act === 'edit-promo') openPromoDialog(p);
+      else if (btn.dataset.act === 'delete-promo') promptDeletePromo(p);
+    });
+
+    // Module 8: Tables & QR
+    $('btn-save-base-url')?.addEventListener('click', () => saveBaseUrl($('qr-base-url')?.value || ''));
     $('lan-ip-chips')?.addEventListener('click', (e) => {
       const chip = e.target.closest('[data-lan-url]');
       if (!chip) return;
@@ -1503,239 +2881,95 @@
       if ($('qr-base-url')) $('qr-base-url').value = url;
       saveBaseUrl(url);
     });
-
     $('btn-add-table')?.addEventListener('click', () => openTableDialog(null));
-    $('form-table')?.addEventListener('submit', submitTableForm);
     $('btn-submit-table')?.addEventListener('click', () => {
       const form = $('form-table');
       if (form && typeof form.reportValidity === 'function' && !form.reportValidity()) return;
       submitTableForm(null);
     });
-
-    $('btn-print-all-qr')?.addEventListener('click', () => {
-      state.lastPrintJob = 'batch_qr';
-      populatePrintQrSheet(state.tables, false);
-      window.print();
+    $('btn-tbl-delete-inside')?.addEventListener('click', () => {
+      const t = state.editingTable; closeDialog($('dlg-table')); if (t) promptDeleteTable(t);
     });
-
+    $('btn-print-all-qr')?.addEventListener('click', () => {
+      state.lastPrintJob = 'batch_qr'; populatePrintQrSheet(state.tables, false); window.print();
+    });
     $('adm-table-zone-chips')?.addEventListener('click', (e) => {
       const chip = e.target.closest('[data-zone]');
       if (!chip) return;
       state.tableZone = chip.dataset.zone;
       for (const b of document.querySelectorAll('#adm-table-zone-chips [data-zone]')) {
-        const on = b === chip;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        const on = b === chip; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
       }
       renderTablesGrid();
     });
-
-    $('adm-table-search')?.addEventListener('input', (e) => {
-      state.tableSearch = e.target.value;
-      renderTablesGrid();
-    });
-
+    $('adm-table-search')?.addEventListener('input', (e) => { state.tableSearch = e.target.value; renderTablesGrid(); });
     $('adm-qr-grid')?.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-act]');
       if (!btn) return;
-      const id = Number(btn.dataset.id);
-      const table = state.tables.find((t) => Number(t.id) === id);
+      const table = state.tables.find((t) => Number(t.id) === Number(btn.dataset.id));
       if (!table) return;
-
       const act = btn.dataset.act;
-      if (act === 'download-png') {
-        downloadTableQrPng(table);
-      } else if (act === 'print-one') {
-        state.lastPrintJob = 'single_qr';
-        populatePrintQrSheet([table], true);
-        window.print();
-      } else if (act === 'edit-table') {
-        openTableDialog(table);
-      } else if (act === 'delete-table') {
-        promptDeleteTable(table);
-      } else if (act === 'more-table') {
+      if (act === 'download-png') downloadTableQrPng(table);
+      else if (act === 'print-one') { state.lastPrintJob = 'single_qr'; populatePrintQrSheet([table], true); window.print(); }
+      else if (act === 'edit-table') openTableDialog(table);
+      else if (act === 'more-table') {
         openMoreMenu(btn, [
-          { label: 'Sửa thông tin bàn', icon: HV.morphIcon ? HV.morphIcon('edit', { size: 14 }) : '', onClick: () => openTableDialog(table) },
-          { label: 'In mã QR bàn này', icon: HV.morphIcon ? HV.morphIcon('printer', { size: 14 }) : '', onClick: () => { state.lastPrintJob = 'single_qr'; populatePrintQrSheet([table], true); window.print(); } },
-          { label: 'Xoá bàn…', danger: true, icon: HV.morphIcon ? HV.morphIcon('trash', { size: 14 }) : '', onClick: () => promptDeleteTable(table) },
+          { label: 'Sửa thông tin bàn', icon: icon('edit'), onClick: () => openTableDialog(table) },
+          { label: 'In mã QR bàn này', icon: icon('printer'), onClick: () => { state.lastPrintJob = 'single_qr'; populatePrintQrSheet([table], true); window.print(); } },
+          { label: 'Xoá bàn…', danger: true, icon: icon('trash'), onClick: () => promptDeleteTable(table) },
         ]);
       }
     });
 
-    // Tab: Menu filters, stock toggles & Dish CRUD
-    $('btn-reset-stock')?.addEventListener('click', resetAllStock);
-    $('btn-add-dish')?.addEventListener('click', () => openDishDialog(null));
-    $('form-dish')?.addEventListener('submit', submitDishForm);
-    $('btn-submit-dish')?.addEventListener('click', () => {
-      const form = $('form-dish');
-      if (form && typeof form.reportValidity === 'function' && !form.reportValidity()) return;
-      submitDishForm(null);
+    // Module 9: Store Settings & Live VietQR Preview
+    $('set-bank-name')?.addEventListener('change', (e) => {
+      const info = BANK_BINS[e.target.value];
+      if (info && $('set-bank-bin')) $('set-bank-bin').value = info.bin;
+      renderVietQrPreview();
     });
-
-    $('adm-menu-search')?.addEventListener('input', (e) => {
-      state.menuSearch = e.target.value;
-      renderMenuTable();
-    });
-
-    $('adm-menu-tab-chips')?.addEventListener('click', (e) => {
-      const chip = e.target.closest('[data-menu-tab]');
-      if (!chip) return;
-      state.menuTab = chip.getAttribute('data-menu-tab');
-      for (const b of document.querySelectorAll('#adm-menu-tab-chips [data-menu-tab]')) {
-        const on = b === chip;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      }
-      renderMenuTable();
-    });
-
-    $('adm-stock-chips')?.addEventListener('click', (e) => {
-      const chip = e.target.closest('[data-stock]');
-      if (!chip) return;
-      state.stockFilter = chip.getAttribute('data-stock');
-      for (const b of document.querySelectorAll('#adm-stock-chips [data-stock]')) {
-        const on = b === chip;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      }
-      renderMenuTable();
-    });
-
-    $('adm-menu-tbody')?.addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-act]');
-      if (!btn) return;
-      const dishId = btn.getAttribute('data-id');
-      const dish = state.menu.find((d) => d.id === dishId);
-      if (!dish) return;
-
-      const act = btn.getAttribute('data-act');
-      if (act === 'toggle-stock') {
-        toggleDishStock(dishId);
-      } else if (act === 'edit-dish') {
-        openDishDialog(dish);
-      } else if (act === 'delete-dish') {
-        promptDeleteDish(dish);
-      } else if (act === 'more-dish') {
-        const avail = isAvail(dish.available);
-        openMoreMenu(btn, [
-          { label: 'Sửa / Đổi ảnh món', icon: HV.morphIcon ? HV.morphIcon('image', { size: 14 }) : '', onClick: () => openDishDialog(dish) },
-          { label: avail ? 'Tạm ẩn (Hết hàng)' : 'Mở bán lại (Còn hàng)', icon: HV.morphIcon ? HV.morphIcon('eyeOff', { size: 14 }) : '', onClick: () => toggleDishStock(dishId) },
-          { label: 'Xoá món khỏi menu…', danger: true, icon: HV.morphIcon ? HV.morphIcon('trash', { size: 14 }) : '', onClick: () => promptDeleteDish(dish) },
-        ]);
-      }
-    });
-
-    // Tab 3: Revenue controls, Excel export & Invoice reprint
-    $('rev-period-chips')?.addEventListener('click', (e) => {
-      const chip = e.target.closest('[data-period]');
-      if (!chip) return;
-      state.revPeriod = chip.dataset.period;
-      syncRevenuePeriodPickerVisibility();
-      loadRevenueReport();
-    });
-
-    $('rev-date-input')?.addEventListener('change', (e) => {
-      state.revDate = e.target.value;
-      loadRevenueReport();
-    });
-    $('rev-month-input')?.addEventListener('change', (e) => {
-      state.revMonth = e.target.value;
-      loadRevenueReport();
-    });
-    $('rev-year-input')?.addEventListener('change', (e) => {
-      state.revYear = e.target.value;
-      loadRevenueReport();
-    });
-    $('rev-from-input')?.addEventListener('change', (e) => {
-      state.revFrom = e.target.value;
-      loadRevenueReport();
-    });
-    $('rev-to-input')?.addEventListener('change', (e) => {
-      state.revTo = e.target.value;
-      loadRevenueReport();
-    });
-
-    $('btn-export-xlsx')?.addEventListener('click', exportRevenueXlsx);
-
-    $('adm-inv-search')?.addEventListener('input', (e) => {
-      state.invoiceSearch = e.target.value;
-      renderInvoicesTable();
-    });
-
-    $('rev-invoices-tbody')?.addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-act="view-invoice"]');
-      if (btn) {
-        openInvoiceDetail(btn.getAttribute('data-id'));
-        return;
-      }
-      const tr = e.target.closest('tr[data-invoice-id]');
-      if (tr) {
-        openInvoiceDetail(tr.getAttribute('data-invoice-id'));
-      }
-    });
-
-    $('btn-reprint-invoice')?.addEventListener('click', () => {
-      if (state.activeInvoiceDetail && $('admin-print-area')) {
-        $('admin-print-area').innerHTML = `<div class="print-receipt-wrap">${buildReceiptPaperHtml(state.activeInvoiceDetail)}</div>`;
-        state.lastPrintJob = 'receipt';
-      }
-      window.print();
-    });
+    for (const id of ['set-bank-bin', 'set-bank-account', 'set-bank-holder', 'set-wifi-name', 'set-wifi-pass']) {
+      $(id)?.addEventListener('input', renderVietQrPreview);
+    }
+    $('btn-save-settings')?.addEventListener('click', saveStoreSettings);
   }
 
   function setupWebSocket() {
     const ws = HV.connectWS();
-
     ws.on('tables:updated', (payload) => {
       if (payload && Array.isArray(payload.tables)) {
         state.tables = payload.tables;
         renderTablesGrid();
-        if (state.lastPrintJob === 'batch_qr') {
-          populatePrintQrSheet(state.tables, false);
-        }
-      } else {
-        refreshTables().catch(() => {});
-      }
+        if (state.lastPrintJob === 'batch_qr') populatePrintQrSheet(state.tables, false);
+      } else refreshTables().catch(() => {});
     });
-
     ws.on('order:created', () => refreshTables().catch(() => {}));
     ws.on('order:updated', () => refreshTables().catch(() => {}));
-
     ws.on('menu:updated', (payload) => {
-      if (payload && Array.isArray(payload.items)) {
-        state.menu = payload.items;
-        renderMenuTable();
-      } else {
-        refreshMenu().catch(() => {});
-      }
+      if (payload && Array.isArray(payload.items)) { state.menu = payload.items; renderMenuTable(); }
+      else refreshMenu().catch(() => {});
     });
-
     ws.on('settings:updated', (payload) => {
       if (payload?.settings) state.settings = payload.settings;
       if (payload?.network) state.network = payload.network;
       renderNetworkConfig();
       renderTablesGrid();
-      if (state.lastPrintJob === 'batch_qr') {
-        populatePrintQrSheet(state.tables, false);
-      }
+      if (state.lastPrintJob === 'batch_qr') populatePrintQrSheet(state.tables, false);
     });
-
+    ws.on('reservation:created', () => loadReservations({ silent: true }));
+    ws.on('reservation:updated', () => loadReservations({ silent: true }));
     ws.on('invoice:paid', () => {
       refreshTables().catch(() => {});
       loadRevenueReport({ silent: true });
+      loadShifts({ silent: true });
+      if (state.activeTab === 'invoices') loadLedgerInvoices({ silent: true });
     });
   }
 
   async function init() {
     bindEvents();
-
-    // Check URL hash or query param for initial tab (?tab=menu | ?tab=revenue)
     try {
-      const sp = new URLSearchParams(window.location.search);
-      const qTab = sp.get('tab');
-      if (qTab && ['tables', 'menu', 'revenue'].includes(qTab)) {
-        switchTab(qTab);
-      }
+      const qTab = new URLSearchParams(window.location.search).get('tab');
+      if (qTab && ALL_TABS.includes(qTab)) switchTab(qTab);
     } catch (_) {}
 
     try {
@@ -1751,7 +2985,15 @@
       populatePrintQrSheet(state.tables, false);
       renderMenuTable();
 
-      await loadRevenueReport({ silent: true });
+      // Load initial back-office datasets in parallel (silent graceful fallback)
+      await Promise.allSettled([
+        loadRevenueReport({ silent: true }),
+        loadInventory({ silent: true }),
+        loadShifts({ silent: true }),
+        loadReservations({ silent: true }),
+        loadStoreSettings({ silent: true }),
+      ]);
+      updateSidebarBadges();
     } catch (err) {
       HV.toast(err.message || 'Không thể kết nối máy chủ Quản trị', 'error');
     }
@@ -1759,9 +3001,6 @@
     setupWebSocket();
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
-  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
