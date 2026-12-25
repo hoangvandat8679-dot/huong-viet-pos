@@ -251,7 +251,7 @@ function createAppServer(options = {}) {
   } catch (_) {}
 
   const configuredPort = resolvePort(options.port);
-  const configuredHost = options.host || process.env.HOST || '0.0.0.0';
+  const configuredHost = options.host || process.env.HOST || undefined;
   const dbPath =
     options.dbPath ||
     process.env.HV_DB_PATH ||
