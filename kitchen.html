@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Bếp KDS — Hương Việt</title>
-  <meta name="theme-color" content="#171110">
+  <meta name="theme-color" content="#140f0d">
   <link rel="icon" href="/favicon.ico">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -12,11 +12,14 @@
   <link rel="stylesheet" href="/shared/ops.css">
   <link rel="stylesheet" href="/kitchen.css">
 </head>
-<body class="hv-app kds-page">
+<body class="hv-app kds-page" data-hv-screen="kitchen">
   <header class="hv-topbar">
     <div class="hv-topbar-brand">
       <a href="/" class="hv-brand">HƯƠNG VIỆT</a>
-      <span class="hv-role-tag">Bếp · KDS</span>
+      <span class="hv-role-tag">
+        <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 13.8A4 4 0 0 1 7.4 6a5 5 0 0 1 9.2 0A4 4 0 0 1 18 13.8V19H6z"/><path d="M6 16h12"/></svg>
+        Bếp · KDS
+      </span>
     </div>
 
     <nav class="hv-screen-nav" aria-label="Điều hướng hệ thống">
@@ -29,10 +32,12 @@
 
     <div class="hv-topbar-end">
       <button type="button" id="kds-sound-btn" class="hv-btn hv-btn-sm hv-btn-outline" aria-pressed="true">
-        🔔 Âm báo: Bật
+        <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span>Âm báo: Bật</span>
       </button>
       <button type="button" id="kds-refresh-btn" class="hv-btn hv-btn-sm hv-btn-outline" aria-label="Làm mới hàng đợi bếp">
-        ↻ Làm mới
+        <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        <span>Làm mới</span>
       </button>
       <span id="ws-status" class="hv-ws-badge is-connecting" data-hv-ws-status>Đang kết nối…</span>
     </div>
@@ -42,27 +47,42 @@
     <section class="kds-toolbar" aria-label="Bộ lọc và chế độ hiển thị bếp">
       <div class="kds-stats" id="kds-stats">
         <div class="kds-stat is-pending">
-          <span class="kds-stat-label">Chờ nấu</span>
+          <div class="kds-stat-meta">
+            <span class="kds-stat-dot" aria-hidden="true"></span>
+            <span class="kds-stat-label">Chờ nấu</span>
+          </div>
           <strong class="kds-stat-val hv-num" id="stat-pending">0</strong>
         </div>
         <div class="kds-stat is-cooking">
-          <span class="kds-stat-label">Đang nấu</span>
+          <div class="kds-stat-meta">
+            <span class="kds-stat-dot" aria-hidden="true"></span>
+            <span class="kds-stat-label">Đang nấu</span>
+          </div>
           <strong class="kds-stat-val hv-num" id="stat-cooking">0</strong>
         </div>
         <div class="kds-stat is-ready">
-          <span class="kds-stat-label">Đã ra món</span>
+          <div class="kds-stat-meta">
+            <span class="kds-stat-dot" aria-hidden="true"></span>
+            <span class="kds-stat-label">Đã ra món</span>
+          </div>
           <strong class="kds-stat-val hv-num" id="stat-ready">0</strong>
         </div>
       </div>
 
       <div class="kds-controls">
         <div class="hv-seg" role="group" aria-label="Chế độ xem phiếu bếp">
-          <button type="button" id="view-ticket" class="is-active" data-view="ticket" aria-pressed="true">Theo phiếu</button>
-          <button type="button" id="view-dish" data-view="dish" aria-pressed="false">Gộp theo món</button>
+          <button type="button" id="view-ticket" class="is-active" data-view="ticket" aria-pressed="true">
+            <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2v20l2-1.2L8 22l2-1.2L12 22l2-1.2L16 22l2-1.2L20 22V2l-2 1.2L16 2l-2 1.2L12 2l-2 1.2L8 2l-2 1.2z"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+            Theo phiếu
+          </button>
+          <button type="button" id="view-dish" data-view="dish" aria-pressed="false">
+            <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+            Gộp theo món
+          </button>
         </div>
 
         <label class="hv-search kds-search">
-          <span aria-hidden="true">⌕</span>
+          <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
           <input type="search" id="kds-search" name="kdsSearch" placeholder="Tìm bàn, tên món, ghi chú…" autocomplete="off" aria-label="Tìm phiếu bếp">
         </label>
       </div>
@@ -79,6 +99,9 @@
     <section class="kds-board-section" aria-label="Danh sách món cần chế biến">
       <div id="kds-grid" class="kds-grid"></div>
       <div id="kds-empty" class="hv-card hv-empty" hidden>
+        <div class="hv-empty-icon">
+          <svg class="hv-mi hv-mi-lg" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+        </div>
         <strong class="kds-empty-title">Bếp hiện đã ra hết tất cả phiếu món</strong>
         <p>Đơn mới từ mã QR tại bàn hoặc máy Thu ngân POS sẽ hiển thị tức thì kèm âm báo.</p>
       </div>

@@ -228,12 +228,15 @@
     dom.alertsStrip.innerHTML = pending
       .map((al) => {
         const isBill = al.type === 'request_bill';
-        const label = isBill ? '💳 Yêu cầu thanh toán' : '🔔 Gọi nhân viên';
+        const labelText = isBill ? 'Yêu cầu thanh toán' : 'Gọi nhân viên';
+        const labelIcon = HV.morphIcon ? HV.morphIcon(isBill ? 'receipt' : 'bell', { size: 14 }) : '';
+        const rawMsg = String(al.message || '').trim();
+        const showMsg = rawMsg && fold(rawMsg) !== fold(labelText);
         return `
           <div class="hv-alert-banner pos-alert-row" data-code="${esc(al.table_code)}">
             <div>
-              <strong>Bàn ${esc(al.table_code)}</strong> · <span>${label}</span>
-              ${al.message ? ` — <span>${esc(al.message)}</span>` : ''}
+              <strong>Bàn ${esc(al.table_code)}</strong> · <span>${labelIcon}${labelText}</span>
+              ${showMsg ? ` — <span>${esc(rawMsg)}</span>` : ''}
             </div>
             <div class="hv-chips">
               <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-jump-table="${esc(al.table_code)}">Mở bàn</button>
@@ -314,22 +317,40 @@
             ? `${t.name} (${t.code})`
             : `Bàn ${t.code}`;
 
+        const hasPendingAlert = state.alerts.some(
+          (a) => a && a.status === 'pending' && String(a.table_code) === String(t.code)
+        );
+        const bellDot = hasPendingAlert
+          ? `<span class="pos-t-alert-dot" title="Có yêu cầu từ bàn">${HV.morphIcon ? HV.morphIcon('bell', { size: 12, cls: 'hv-mi-ring' }) : '!'}</span>`
+          : '';
+
         let servedInfo = `${t.seats || 4} ghế`;
+        let progressPct = -1;
         if (openOrd && Array.isArray(openOrd.items)) {
           const activeItems = openOrd.items.filter((i) => i.status !== 'cancelled');
           const servedItems = activeItems.filter((i) => i.status === 'served');
           servedInfo = `${servedItems.length}/${activeItems.length} món đã ra`;
+          if (activeItems.length > 0) {
+            progressPct = Math.round((servedItems.length / activeItems.length) * 100);
+          }
         } else if (summaryOrd && summaryOrd.item_count) {
           servedInfo = `${summaryOrd.served_count || 0}/${summaryOrd.item_count} món`;
+          progressPct = Math.round(((summaryOrd.served_count || 0) / summaryOrd.item_count) * 100);
         }
+
+        const progressHtml = progressPct >= 0
+          ? `<div class="pos-t-progress" aria-hidden="true"><i style="width:${progressPct}%"></i></div>`
+          : '';
 
         return `
           <button type="button" class="pos-table-card is-${esc(t.status)}${isSelected ? ' is-selected' : ''}" data-code="${esc(t.code)}" data-select-table="${esc(t.code)}">
             <div class="pos-t-top">
               <span class="pos-t-code">${esc(customTitle)}</span>
+              ${bellDot}
             </div>
             <span class="hv-badge ${badgeClass}">${esc(statusLabel)}</span>
             <span class="pos-t-zone">${esc(t.zone)} · ${esc(servedInfo)}</span>
+            ${progressHtml}
             ${runningSubtotal > 0 ? `<span class="pos-t-total">${HV.vnd(runningSubtotal)}</span>` : '<span class="pos-t-sub">Sẵn sàng mở bàn</span>'}
           </button>
         `;
@@ -535,6 +556,85 @@
     dom.billServiceAmt.textContent = HV.vnd(tot.service_amount);
     dom.billVatAmt.textContent = HV.vnd(tot.vat_amount);
     dom.billGrandTotal.textContent = HV.vnd(tot.grand_total);
+
+    // Sync quick discount preset highlight
+    const qdWrap = document.getElementById('pos-quick-discounts');
+    if (qdWrap) {
+      for (const chip of qdWrap.querySelectorAll('.pos-qd-chip')) {
+        const ct = chip.getAttribute('data-qd-type');
+        const cv = Number(chip.getAttribute('data-qd-val')) || 0;
+        const match =
+          (cv === 0 && Number(tot.discount_value || 0) === 0) ||
+          (tot.discount_type === ct && Number(tot.discount_value) === cv && cv > 0);
+        chip.classList.toggle('is-active', match);
+      }
+    }
+
+    renderLiveReceiptPreview(ord, tot, activeItems);
+  }
+
+  function renderLiveReceiptPreview(ord, tot, activeItems) {
+    const box = document.getElementById('pos-live-rcp-preview');
+    if (!box) return;
+    if (!ord || activeItems.length === 0) {
+      box.innerHTML = '';
+      return;
+    }
+    const tbl = ord.order_type === 'takeaway' ? 'Mang về' : `Bàn ${ord.table_code}`;
+    const linesHtml = activeItems
+      .map((it) => {
+        const q = Math.max(1, Number(it.qty) || 1);
+        const amt = Math.round(Number(it.unit_price || 0) * q);
+        return `<div style="display:flex;justify-content:space-between;gap:8px;"><span>${q}× ${esc(it.dish_name)}</span><span>${esc(HV.vnd(amt))}</span></div>`;
+      })
+      .join('');
+    box.innerHTML = `
+      <div style="text-align:center;font-weight:700;letter-spacing:0.06em;">${esc(state.settings.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT')}</div>
+      <div style="text-align:center;font-size:0.66rem;opacity:0.75;margin-bottom:6px;">PHIẾU TẠM TÍNH · ${esc(tbl)}</div>
+      <div style="border-top:1px dashed #666;border-bottom:1px dashed #666;padding:6px 0;margin:6px 0;display:flex;flex-direction:column;gap:3px;">${linesHtml}</div>
+      <div style="display:flex;justify-content:space-between;"><span>Tạm tính</span><span>${esc(HV.vnd(tot.subtotal))}</span></div>
+      ${tot.discount_amount > 0 ? `<div style="display:flex;justify-content:space-between;"><span>Giảm giá</span><span>-${esc(HV.vnd(tot.discount_amount))}</span></div>` : ''}
+      ${tot.service_amount > 0 ? `<div style="display:flex;justify-content:space-between;"><span>Phí PV (${tot.service_rate}%)</span><span>${esc(HV.vnd(tot.service_amount))}</span></div>` : ''}
+      ${tot.vat_amount > 0 ? `<div style="display:flex;justify-content:space-between;"><span>VAT (${tot.vat_rate}%)</span><span>${esc(HV.vnd(tot.vat_amount))}</span></div>` : ''}
+      <div style="display:flex;justify-content:space-between;font-weight:800;font-size:0.82rem;border-top:1px solid #222;padding-top:5px;margin-top:5px;"><span>TỔNG CỘNG</span><span>${esc(HV.vnd(tot.grand_total))}</span></div>
+      <div style="text-align:center;font-size:0.64rem;opacity:0.7;margin-top:7px;">Cảm ơn quý khách · Hẹn gặp lại!</div>
+    `;
+  }
+
+  function syncMobileTabs() {
+    const occEl = document.getElementById('pos-tab-occ-count');
+    if (occEl) {
+      const occ = state.tables.filter(
+        (t) => t.status === 'occupied' || t.status === 'payment_requested' || t.active_order_id != null
+      ).length;
+      occEl.textContent = String(occ);
+    }
+    const badgeEl = document.getElementById('pos-tab-bill-badge');
+    if (badgeEl) {
+      const ord = state.activeOrder;
+      const tot = ord ? getTotals(ord).grand_total : 0;
+      if (tot > 0) {
+        badgeEl.hidden = false;
+        badgeEl.textContent = `${Math.round(tot / 1000)}k`;
+      } else {
+        badgeEl.hidden = true;
+      }
+    }
+  }
+
+  function setPosMobilePane(pane) {
+    const layout = document.querySelector('.pos-layout');
+    if (!layout) return;
+    const valid = ['floor', 'menu', 'bill'].includes(pane) ? pane : 'floor';
+    layout.setAttribute('data-active-pane', valid);
+    const tabs = document.getElementById('pos-mobile-tabs');
+    if (tabs) {
+      for (const b of tabs.querySelectorAll('[data-pos-tab]')) {
+        const on = b.getAttribute('data-pos-tab') === valid;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-selected', String(on));
+      }
+    }
   }
 
   function renderReservationsBadge() {
@@ -549,9 +649,12 @@
     renderMenuCatalog();
     renderActiveBill();
     renderReservationsBadge();
+    syncMobileTabs();
   }
 
   /* ---------------- Data Loading & Selection ---------------- */
+  let didAutoSelectTable = false;
+
   async function loadPosBootstrap() {
     try {
       const [boot, ordRes, alertRes, rsvRes] = await Promise.all([
@@ -566,6 +669,21 @@
       state.openOrders = Array.isArray(ordRes.orders) ? ordRes.orders : [];
       state.alerts = Array.isArray(alertRes.alerts) ? alertRes.alerts : [];
       state.reservations = Array.isArray(rsvRes.reservations) ? rsvRes.reservations : [];
+
+      if (!didAutoSelectTable && !state.selection) {
+        didAutoSelectTable = true;
+        const payTable = state.tables.find((t) => t.status === 'payment_requested');
+        const occTable =
+          payTable ||
+          state.tables.find(
+            (t) => t.status === 'occupied' || state.openOrders.some((o) => String(o.table_code) === String(t.code))
+          );
+        if (occTable) {
+          state.selection = { kind: 'table', tableCode: String(occTable.code) };
+          reconcileActiveOrderFromState();
+        }
+      }
+
       renderAll();
     } catch (err) {
       HV.toast(err.message || 'Không thể tải dữ liệu POS', 'error');
@@ -578,6 +696,10 @@
     renderFloorGrid();
     renderTakeawayStrip();
     renderActiveBill();
+    syncMobileTabs();
+    if (window.innerWidth <= 760) {
+      setPosMobilePane('bill');
+    }
 
     try {
       const sess = await HV.get(`/api/tables/${encodeURIComponent(code)}/session`);
@@ -1326,14 +1448,40 @@
   document.getElementById('btn-close-receipt').addEventListener('click', closeReceipt);
   document.getElementById('btn-close-receipt-x').addEventListener('click', closeReceipt);
 
+  const posMobileTabs = document.getElementById('pos-mobile-tabs');
+  if (posMobileTabs) {
+    posMobileTabs.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pos-tab]');
+      if (!btn) return;
+      setPosMobilePane(btn.getAttribute('data-pos-tab'));
+    });
+  }
+
+  const posQuickDiscounts = document.getElementById('pos-quick-discounts');
+  if (posQuickDiscounts) {
+    posQuickDiscounts.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-qd-val]');
+      if (!chip || !state.activeOrder) return;
+      dom.discountType.value = chip.getAttribute('data-qd-type') || 'percent';
+      dom.discountValue.value = chip.getAttribute('data-qd-val') || '0';
+      updatePricing();
+    });
+  }
+
   dom.soundBtn.addEventListener('click', () => {
     const next = !HV.isSoundEnabled();
     HV.setSoundEnabled(next);
     dom.soundBtn.setAttribute('aria-pressed', String(next));
+    const icon = HV.morphIcon ? HV.morphIcon(next ? 'bell' : 'bell-off', { size: 14 }) : '';
+    dom.soundBtn.innerHTML = `${icon}<span>${next ? 'Âm báo' : 'Tắt âm'}</span>`;
     if (next) HV.playChime('ready');
   });
 
-  document.addEventListener('click', async (e) => {
+  const posScopeRoot =
+    (dom.floorGrid && (dom.floorGrid.closest('.hv-scr-pos') || dom.floorGrid.closest('.pos-page'))) ||
+    document;
+
+  posScopeRoot.addEventListener('click', async (e) => {
     const closeBtn = e.target.closest('[data-close-dlg]');
     if (closeBtn) {
       closeDialog(document.getElementById(closeBtn.getAttribute('data-close-dlg')));

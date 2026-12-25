@@ -38,7 +38,8 @@
   function syncSoundButton() {
     const on = HV.isSoundEnabled();
     dom.soundBtn.setAttribute('aria-pressed', String(on));
-    dom.soundBtn.textContent = on ? '🔔 Âm báo: Bật' : '🔕 Âm báo: Tắt';
+    const icon = HV.morphIcon ? HV.morphIcon(on ? 'bell' : 'bell-off', { size: 14 }) : '';
+    dom.soundBtn.innerHTML = `${icon}<span>${on ? 'Âm báo: Bật' : 'Âm báo: Tắt'}</span>`;
   }
 
   function applyTables(tables) {
@@ -129,11 +130,15 @@
       return;
     }
 
+    const checkSvg = HV.morphIcon ? HV.morphIcon('check', { size: 15 }) : '';
     dom.alertsWrap.hidden = false;
     dom.alertsList.innerHTML = pendingAlerts
       .map((alert) => {
         const isBill = alert.type === 'request_bill';
-        const typeLabel = isBill ? '💳 Yêu cầu thanh toán' : '🔔 Gọi nhân viên';
+        const typeIcon = HV.morphIcon
+          ? HV.morphIcon(isBill ? 'receipt' : 'bell', { size: 13, cls: isBill ? '' : 'hv-mi-ring' })
+          : '';
+        const typeLabel = isBill ? `${typeIcon}Yêu cầu thanh toán` : `${typeIcon}Gọi nhân viên`;
         const defaultMsg = isBill
           ? 'Khách yêu cầu kiểm tra hoá đơn & thanh toán tại bàn'
           : 'Khách cần nhân viên hỗ trợ tại bàn';
@@ -158,12 +163,15 @@
             <p class="hall-alert-msg">${esc(msg)}</p>
             <div class="hall-alert-foot">
               <span class="hv-muted">Lúc ${esc(HV.formatTime(alert.created_at))}</span>
-              <button type="button" class="hv-btn hv-btn-gold" data-resolve-alert="${alert.id}">Đã hỗ trợ</button>
+              <button type="button" class="hv-btn hv-btn-gold" data-resolve-alert="${alert.id}">${checkSvg}Đã hỗ trợ</button>
             </div>
           </article>
         `;
       })
       .join('');
+    if (HV.animateEnter) {
+      HV.animateEnter('.hall-alert', { root: dom.alertsList, stagger: 40, duration: 300 });
+    }
   }
 
   function renderQueue() {
@@ -270,7 +278,7 @@
                   </div>
                   ${custHtml}
                   <button type="button" class="hv-btn hv-btn-green hall-serve-btn" data-serve-item="${item.id}">
-                    Xác nhận đã đáp món cho khách
+                    ${HV.morphIcon ? HV.morphIcon('check', { size: 15 }) : ''}Xác nhận đã đáp món cho khách
                   </button>
                 </article>
               `;
@@ -292,7 +300,7 @@
                   </div>
                 </div>
                 <button type="button" class="hv-btn hv-btn-gold" data-serve-tray="${order.id}" data-tray-table="${esc(isTakeaway ? '' : order.table_code)}">
-                  Đáp tất cả
+                  ${HV.morphIcon ? HV.morphIcon('check', { size: 15 }) : ''}Đáp tất cả
                 </button>
               </header>
               <div class="hall-items">${itemsHtml}</div>
@@ -300,6 +308,10 @@
           `;
         })
         .join('');
+      if (!hasAnimatedHall && HV.animateEnter) {
+        hasAnimatedHall = true;
+        HV.animateEnter('.hall-tray', { root: dom.queue, stagger: 44, duration: 340 });
+      }
     }
 
     recentServed.sort(
@@ -334,13 +346,18 @@
     }
   }
 
+  let hasAnimatedHall = false;
+
   function render() {
     renderAlerts();
     renderQueue();
   }
 
   function updateLiveWaitTimers() {
-    const nodes = document.querySelectorAll('[data-wait-since]');
+    const root =
+      (dom.queue && (dom.queue.closest('.hv-scr-hall') || dom.queue.closest('.hall-main'))) ||
+      document;
+    const nodes = root.querySelectorAll('[data-wait-since]');
     for (const el of nodes) {
       const iso = el.getAttribute('data-wait-since');
       if (!iso) continue;
@@ -441,6 +458,10 @@
   }
 
   /* ---------------- Event Listeners ---------------- */
+  const scopeRoot =
+    (dom.queue && (dom.queue.closest('.hv-scr-hall') || dom.queue.closest('.hall-page') || dom.queue.closest('.hall-main'))) ||
+    document;
+
   dom.zones.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-zone]');
     if (!btn) return;
@@ -450,6 +471,7 @@
       chip.classList.toggle('is-active', active);
       chip.setAttribute('aria-pressed', String(active));
     }
+    hasAnimatedHall = false;
     renderQueue();
   });
 
@@ -469,9 +491,11 @@
     loadHallState();
   });
 
-  document.addEventListener('click', (e) => {
+  scopeRoot.addEventListener('click', (e) => {
     const serveBtn = e.target.closest('[data-serve-item]');
     if (serveBtn) {
+      const card = serveBtn.closest('.hall-item');
+      if (card) card.classList.add('is-completing');
       handleServeItem(serveBtn.getAttribute('data-serve-item'));
       return;
     }

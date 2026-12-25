@@ -354,7 +354,7 @@
 
     openSocket();
 
-    return {
+    const handle = {
       on(eventType, fn) {
         if (!listeners.has(eventType)) listeners.set(eventType, new Set());
         listeners.get(eventType).add(fn);
@@ -410,6 +410,12 @@
         return status;
       },
     };
+    if (typeof global.__HV_REGISTER_DISPOSE__ === 'function') {
+      try {
+        global.__HV_REGISTER_DISPOSE__(() => handle.close());
+      } catch (_) {}
+    }
+    return handle;
   }
 
   /* ---------------- Formatting, Vietnamese Fold, Escaping & Images ---------------- */
@@ -549,7 +555,13 @@
       } catch (_) {}
     };
     const id = setInterval(step, Math.max(200, Number(intervalMs) || 1000));
-    return () => clearInterval(id);
+    const stop = () => clearInterval(id);
+    if (typeof global.__HV_REGISTER_DISPOSE__ === 'function') {
+      try {
+        global.__HV_REGISTER_DISPOSE__(stop);
+      } catch (_) {}
+    }
+    return stop;
   }
 
   /* ---------------- Web Audio Synthesized Chime ---------------- */
@@ -860,10 +872,97 @@
     return [];
   }
 
-  function renderItemCustomizationHtml(item, order) {
+  /* ---------------- Inline SVG Morphicons (Zero External CDNs) ---------------- */
+  const MORPH_PATHS = Object.freeze({
+    chef: '<path d="M6 13.8A4 4 0 0 1 7.4 6a5 5 0 0 1 9.2 0A4 4 0 0 1 18 13.8V19H6z"/><path d="M6 16h12"/>',
+    bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+    'bell-off': '<path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="2" y1="2" x2="22" y2="22"/>',
+    check: '<polyline points="20 6 9 17 4 12"/>',
+    flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>',
+    ban: '<circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/>',
+    plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+    sparkle: '<path d="M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7z"/><path d="M19 3v3M20.5 4.5h-3"/>',
+    receipt: '<path d="M4 2v20l2-1.2L8 22l2-1.2L12 22l2-1.2L16 22l2-1.2L20 22V2l-2 1.2L16 2l-2 1.2L12 2l-2 1.2L8 2l-2 1.2z"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="13" y2="16"/>',
+    qr: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v1M14 20h1M17 17h4v4h-4z"/>',
+    chart: '<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/><line x1="3" y1="20" x2="21" y2="20"/>',
+    table: '<rect x="3" y="5" width="18" height="14" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="10" y1="10" x2="10" y2="19"/>',
+    dish: '<path d="M3 17h18"/><path d="M5 17a7 7 0 0 1 14 0"/><circle cx="12" cy="8" r="1.4"/><line x1="2" y1="20" x2="22" y2="20"/>',
+    refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+    printer: '<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8" rx="1"/>',
+    calendar: '<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
+    note: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>',
+    search: '<circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+    undo: '<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>',
+    alert: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+    card: '<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/>',
+    cash: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.8"/><path d="M6 12h.01M18 12h.01"/>',
+    arrowRight: '<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>',
+    layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+    trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6M9 6V4h6v2"/>',
+    edit: '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z"/>',
+  });
+
+  function morphIcon(name, opts = {}) {
+    const body = MORPH_PATHS[name] || MORPH_PATHS.sparkle;
+    const size = Number(opts.size) > 0 ? Number(opts.size) : 0;
+    const extraCls = opts.cls ? ` ${escapeHtml(opts.cls)}` : '';
+    const sizeAttr = size ? ` width="${size}" height="${size}" style="width:${size}px;height:${size}px"` : '';
+    return `<svg class="hv-mi${extraCls}" viewBox="0 0 24 24" aria-hidden="true"${sizeAttr}>${body}</svg>`;
+  }
+
+  /* ---------------- Motion.so / WAAPI Spring Stagger Helper ---------------- */
+  function prefersReducedMotion() {
+    return (
+      typeof global.matchMedia === 'function' &&
+      global.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  }
+
+  function animateEnter(selectorOrEls, opts = {}) {
+    if (typeof document === 'undefined' || prefersReducedMotion()) return;
+    let els = [];
+    if (typeof selectorOrEls === 'string') {
+      const root = opts.root || document;
+      els = Array.from(root.querySelectorAll(selectorOrEls));
+    } else if (selectorOrEls && typeof selectorOrEls.length === 'number') {
+      els = Array.from(selectorOrEls);
+    } else if (selectorOrEls) {
+      els = [selectorOrEls];
+    }
+    if (!els.length) return;
+    const maxItems = Number(opts.max) > 0 ? Number(opts.max) : 24;
+    const stagger = Number(opts.stagger) >= 0 ? Number(opts.stagger) : 34;
+    const duration = Number(opts.duration) > 0 ? Number(opts.duration) : 320;
+    const distance = Number(opts.y) >= 0 ? Number(opts.y) : 10;
+
+    els.slice(0, maxItems).forEach((el, idx) => {
+      if (!el || typeof el.animate !== 'function') return;
+      try {
+        el.animate(
+          [
+            { opacity: 0, transform: `translateY(${distance}px) scale(0.985)` },
+            { opacity: 1, transform: 'translateY(0px) scale(1)' },
+          ],
+          {
+            duration,
+            delay: Math.min(idx * stagger, 280),
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            fill: 'backwards',
+          }
+        );
+      } catch (_) {}
+    });
+  }
+
+  function renderItemCustomizationHtml(item, order, opts) {
     if (!item) return '';
+    const excludeOrderNote = Boolean(opts && opts.excludeOrderNote);
     const mods = extractModifiers(item);
-    const roundOrOrderNote = String(item.round_note || (order && order.note) || '').trim();
+    const roundOrOrderNote = excludeOrderNote
+      ? ''
+      : String(item.round_note || (order && order.note) || '').trim();
 
     if (mods.length > 0) {
       const pills = mods
@@ -872,12 +971,14 @@
           if (!label) return '';
           const price = Number(m.price) || 0;
           if (m.kind === 'topping') {
-            const pTag = price > 0 ? ` (+${Math.round(price / 1000)}k)` : ' (Miễn phí)';
-            return `<span class="hv-mod-pill is-top">➕ ${escapeHtml(label + pTag)}</span>`;
+            const pTag = price > 0
+              ? ` <span class="hv-mod-price">(+${Math.round(price / 1000)}k)</span>`
+              : ` <span class="hv-mod-price">(Miễn phí)</span>`;
+            return `<span class="hv-mod-pill is-top">${morphIcon('plus', { size: 12 })}<span>${escapeHtml(label)}</span>${pTag}</span>`;
           }
-          const isExcl = /^(không|ít|đổi)\b/i.test(label);
-          const icon = isExcl ? '🚫 ' : '✨ ';
-          return `<span class="hv-mod-pill ${isExcl ? 'is-excl' : 'is-pref'}">${icon}${escapeHtml(label)}</span>`;
+          const isExcl = /^(không|ít|đổi|giảm|bớt)\b/i.test(label);
+          const iconSvg = morphIcon(isExcl ? 'ban' : 'sparkle', { size: 12 });
+          return `<span class="hv-mod-pill ${isExcl ? 'is-excl' : 'is-pref'}">${iconSvg}<span>${escapeHtml(label)}</span></span>`;
         })
         .filter(Boolean)
         .join('');
@@ -889,7 +990,7 @@
 
       return (
         (pills ? `<div class="hv-mods-wrap">${pills}</div>` : '') +
-        (extraNotes ? `<div class="hv-note-callout">📝 Ghi chú: ${escapeHtml(extraNotes)}</div>` : '')
+        (extraNotes ? `<div class="hv-note-callout">${morphIcon('note', { size: 14 })}<span><strong>Ghi chú:</strong> ${escapeHtml(extraNotes)}</span></div>` : '')
       );
     }
 
@@ -897,7 +998,9 @@
     const combined = n1 && roundOrOrderNote && n1 !== roundOrOrderNote
       ? `${n1} (${roundOrOrderNote})`
       : n1 || roundOrOrderNote;
-    return combined ? `<div class="hv-note-callout">Ghi chú: ${escapeHtml(combined)}</div>` : '';
+    return combined
+      ? `<div class="hv-note-callout">${morphIcon('note', { size: 14 })}<span><strong>Ghi chú:</strong> ${escapeHtml(combined)}</span></div>`
+      : '';
   }
 
   const PAYMENT_LABELS = Object.freeze({
@@ -906,7 +1009,7 @@
     card: 'Thẻ ngân hàng',
   });
 
-  global.HVClient = {
+  const apiExport = {
     HVApiError,
     STATUS_LABELS,
     TABLE_STATUS_LABELS,
@@ -926,6 +1029,8 @@
     escapeHtml,
     extractModifiers,
     renderItemCustomizationHtml,
+    morphIcon,
+    animateEnter,
     setTimezone,
     syncServerTime,
     formatTime,
@@ -940,4 +1045,7 @@
     playChime,
     toast,
   };
+
+  global.HVClient = apiExport;
+  global.HV = apiExport;
 })(typeof window !== 'undefined' ? window : globalThis);

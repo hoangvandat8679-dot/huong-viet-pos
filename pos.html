@@ -12,11 +12,14 @@
   <link rel="stylesheet" href="/shared/ops.css">
   <link rel="stylesheet" href="/pos.css">
 </head>
-<body class="hv-app pos-page">
+<body class="hv-app pos-page" data-hv-screen="pos">
   <header class="hv-topbar hv-no-print">
     <div class="hv-topbar-brand">
       <a href="/" class="hv-brand">HƯƠNG VIỆT</a>
-      <span class="hv-role-tag">Thu ngân · POS</span>
+      <span class="hv-role-tag">
+        <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2v20l2-1.2L8 22l2-1.2L12 22l2-1.2L16 22l2-1.2L20 22V2l-2 1.2L16 2l-2 1.2L12 2l-2 1.2L8 2l-2 1.2z"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+        Thu ngân · POS
+      </span>
     </div>
 
     <nav class="hv-screen-nav" aria-label="Điều hướng hệ thống">
@@ -29,13 +32,16 @@
 
     <div class="hv-topbar-end">
       <button type="button" id="btn-open-reservations" class="hv-btn hv-btn-sm hv-btn-outline">
-        📅 Đặt trước (<span id="pos-rsv-count" class="hv-num">0</span>)
+        <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        Đặt trước (<span id="pos-rsv-count" class="hv-num">0</span>)
       </button>
       <button type="button" id="btn-open-history" class="hv-btn hv-btn-sm hv-btn-outline">
-        🧾 Hoá đơn hôm nay
+        <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2v20l2-1.2L8 22l2-1.2L12 22l2-1.2L16 22l2-1.2L20 22V2l-2 1.2L16 2l-2 1.2L12 2l-2 1.2L8 2l-2 1.2z"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+        Hoá đơn hôm nay
       </button>
       <button type="button" id="pos-sound-btn" class="hv-btn hv-btn-sm hv-btn-outline" aria-pressed="true">
-        🔔 Âm báo
+        <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span>Âm báo</span>
       </button>
       <span id="ws-status" class="hv-ws-badge is-connecting" data-hv-ws-status>Đang kết nối…</span>
     </div>
@@ -45,7 +51,14 @@
     <!-- Alerts Strip -->
     <section id="pos-alerts-strip" class="pos-alerts-strip" aria-label="Thông báo từ bàn khách" hidden></section>
 
-    <div class="pos-layout">
+    <!-- Mobile Segmented View Switcher (visible only <= 760px) -->
+    <div id="pos-mobile-tabs" class="hv-seg pos-mobile-tabs" role="tablist" aria-label="Chuyển màn hình POS">
+      <button type="button" role="tab" class="is-active" data-pos-tab="floor" aria-selected="true">Bàn (<span id="pos-tab-occ-count" class="hv-num">0</span>)</button>
+      <button type="button" role="tab" data-pos-tab="menu" aria-selected="false">Thực đơn</button>
+      <button type="button" role="tab" data-pos-tab="bill" aria-selected="false">Hoá đơn <span id="pos-tab-bill-badge" class="pos-tab-mini-badge hv-num" hidden></span></button>
+    </div>
+
+    <div class="pos-layout" data-active-pane="floor">
       <!-- Column 1: Floor Plan & Takeaway List -->
       <section class="pos-col pos-floor-col hv-card" aria-label="Sơ đồ bàn và đơn mang về">
         <div class="pos-col-head">
@@ -164,6 +177,14 @@
                 <input type="number" id="discount-value" name="discount_value" class="hv-input pos-mini-input" min="0" step="1" value="0" aria-label="Giảm giá">
                 <button type="button" id="btn-apply-discount" class="hv-btn hv-btn-sm hv-btn-outline">Áp dụng</button>
               </div>
+              <div class="pos-quick-discounts" id="pos-quick-discounts" role="group" aria-label="Giảm giá nhanh">
+                <button type="button" class="pos-qd-chip" data-qd-type="percent" data-qd-val="0">0%</button>
+                <button type="button" class="pos-qd-chip" data-qd-type="percent" data-qd-val="5">5%</button>
+                <button type="button" class="pos-qd-chip" data-qd-type="percent" data-qd-val="10">10%</button>
+                <button type="button" class="pos-qd-chip" data-qd-type="percent" data-qd-val="15">15%</button>
+                <button type="button" class="pos-qd-chip" data-qd-type="amount" data-qd-val="20000">-20k</button>
+                <button type="button" class="pos-qd-chip" data-qd-type="amount" data-qd-val="50000">-50k</button>
+              </div>
             </div>
 
             <div class="pos-service-group" id="pos-service-group">
@@ -201,6 +222,14 @@
             <button type="button" id="btn-open-checkout" class="hv-btn hv-btn-lg hv-btn-gold pos-pay-btn">
               Thanh toán
             </button>
+
+            <details class="pos-live-rcp" id="pos-live-rcp-details">
+              <summary class="pos-live-rcp-toggle">
+                <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2v20l2-1.2L8 22l2-1.2L12 22l2-1.2L16 22l2-1.2L20 22V2l-2 1.2L16 2l-2 1.2L12 2l-2 1.2L8 2l-2 1.2z"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+                <span>Xem trước phiếu tạm tính (80mm)</span>
+              </summary>
+              <div id="pos-live-rcp-preview" class="pos-live-rcp-paper"></div>
+            </details>
           </div>
         </div>
       </section>
@@ -350,10 +379,22 @@
 
         <div class="hv-field">
           <span class="hv-label">Phương thức thanh toán</span>
-          <div class="hv-chips" id="checkout-method-chips">
-            <button type="button" class="hv-chip is-active" data-pay-method="cash" data-method="cash">Tiền mặt</button>
-            <button type="button" class="hv-chip" data-pay-method="transfer" data-method="transfer">Chuyển khoản</button>
-            <button type="button" class="hv-chip" data-pay-method="card" data-method="card">Thẻ ngân hàng</button>
+          <div class="pos-method-cards" id="checkout-method-chips">
+            <button type="button" class="pos-method-card is-active" data-pay-method="cash" data-method="cash">
+              <svg class="hv-mi hv-mi-lg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.8"/><path d="M6 12h.01M18 12h.01"/></svg>
+              <strong>Tiền mặt</strong>
+              <span>Tính tiền thừa</span>
+            </button>
+            <button type="button" class="pos-method-card" data-pay-method="transfer" data-method="transfer">
+              <svg class="hv-mi hv-mi-lg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v1M14 20h1M17 17h4v4h-4z"/></svg>
+              <strong>Chuyển khoản</strong>
+              <span>Quét mã VietQR</span>
+            </button>
+            <button type="button" class="pos-method-card" data-pay-method="card" data-method="card">
+              <svg class="hv-mi hv-mi-lg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+              <strong>Thẻ ngân hàng</strong>
+              <span>Máy quẹt POS</span>
+            </button>
           </div>
         </div>
 

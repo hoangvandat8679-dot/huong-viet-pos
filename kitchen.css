@@ -1,11 +1,12 @@
 /* ==========================================================================
    Hương Việt — Kitchen Display System Styles (kitchen.css)
+   Hallmark · Impeccable · 21st.dev · Uiverse · Motion.so (No border-left stripes)
    ========================================================================== */
 
 .kds-main {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
   max-width: 1920px;
   margin-inline: auto;
 }
@@ -14,63 +15,101 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px 18px;
+  padding: 15px 16px;
   border-radius: var(--hv-r-lg);
-  background: var(--hv-surface-1);
+  background: linear-gradient(180deg, rgba(32, 24, 20, 0.94), rgba(22, 16, 14, 0.96));
   border: 1px solid var(--hv-line);
+  box-shadow: var(--hv-shadow-sm);
 }
 
 .kds-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
 .kds-stat {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 14px;
-  border-radius: var(--hv-r-sm);
-  background: rgba(255, 255, 255, 0.04);
+  padding: 11px 14px;
+  border-radius: var(--hv-r-md);
+  background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--hv-line);
 }
 
-.kds-stat.is-pending {
-  border-left: 3px solid var(--hv-ink);
+.kds-stat::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  opacity: 0.85;
 }
 
-.kds-stat.is-cooking {
-  border-left: 3px solid var(--hv-amber);
+.kds-stat.is-pending::before {
+  background: linear-gradient(90deg, rgba(247, 239, 227, 0.65), transparent);
 }
 
-.kds-stat.is-ready {
-  border-left: 3px solid var(--hv-blue);
+.kds-stat.is-cooking::before {
+  background: linear-gradient(90deg, var(--hv-amber), transparent);
+}
+
+.kds-stat.is-ready::before {
+  background: linear-gradient(90deg, var(--hv-blue), transparent);
+}
+
+.kds-stat-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kds-stat-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--hv-ink);
+}
+
+.kds-stat.is-cooking .kds-stat-dot {
+  background: var(--hv-amber);
+  box-shadow: 0 0 10px var(--hv-amber);
+}
+
+.kds-stat.is-ready .kds-stat-dot {
+  background: var(--hv-blue);
+  box-shadow: 0 0 10px var(--hv-blue);
 }
 
 .kds-stat-label {
-  font-size: 0.82rem;
-  font-weight: 500;
+  font-size: 0.8rem;
+  font-weight: 600;
   color: var(--hv-muted);
+  white-space: nowrap;
 }
 
 .kds-stat-val {
-  font-size: 1.3rem;
+  font-size: 1.42rem;
   font-weight: 700;
+  line-height: 1;
 }
 
 .kds-controls {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
 .kds-search {
-  flex: 1 1 240px;
-  max-width: 460px;
+  flex: 1 1 220px;
+  max-width: 440px;
 }
 
 .kds-cats {
@@ -87,23 +126,46 @@
 /* Ticket & Aggregated Dish Cards Grid */
 .kds-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 350px), 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 345px), 1fr));
+  gap: 14px;
   align-items: start;
 }
 
 .kds-ticket {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   padding: 16px;
+  padding-top: 19px;
   border: 1px solid var(--hv-line-strong);
-  transition: border-color 0.25s, box-shadow 0.25s;
+  border-radius: var(--hv-r-lg);
+  transition: border-color 0.25s var(--hv-ease), box-shadow 0.25s var(--hv-ease), transform 0.22s var(--hv-ease-spring);
+}
+
+/* Live SLA Urgency Bar (fresh jade -> warm amber -> urgent vermilion) */
+.kds-ticket::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 4px;
+  background: linear-gradient(90deg, var(--hv-green), rgba(62, 203, 132, 0.35));
+}
+
+.kds-ticket.is-warn::before {
+  background: linear-gradient(90deg, var(--hv-amber), rgba(245, 158, 11, 0.35));
 }
 
 .kds-ticket.is-late {
-  border-color: rgba(239, 91, 76, 0.72);
-  box-shadow: 0 0 0 1px rgba(239, 91, 76, 0.35), var(--hv-shadow-sm);
+  border-color: rgba(239, 91, 76, 0.58);
+  box-shadow: 0 14px 32px -18px rgba(239, 91, 76, 0.55), inset 0 1px 0 rgba(255, 150, 140, 0.14);
+}
+
+.kds-ticket.is-late::before {
+  height: 5px;
+  background: linear-gradient(90deg, #ff6b57, #d93626);
+  animation: hvPulse 1.3s ease-in-out infinite;
 }
 
 .kds-ticket.is-new {
@@ -113,10 +175,10 @@
 
 @keyframes kdsFlash {
   0%, 100% {
-    box-shadow: 0 0 0 0 rgba(240, 180, 67, 0);
+    box-shadow: var(--hv-shadow-sm);
   }
   40% {
-    box-shadow: 0 0 0 4px rgba(240, 180, 67, 0.45);
+    box-shadow: 0 12px 34px -10px rgba(240, 180, 67, 0.55), inset 0 0 0 1px rgba(240, 180, 67, 0.5);
   }
 }
 
@@ -125,7 +187,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
-  padding-bottom: 12px;
+  padding-bottom: 11px;
   border-bottom: 1px solid var(--hv-line);
 }
 
@@ -145,22 +207,24 @@
 
 .kds-table-badge {
   font-family: var(--hv-slab);
-  font-size: 1.2rem;
+  font-size: 1.18rem;
   letter-spacing: 0.02em;
-  color: var(--hv-gold);
+  color: var(--hv-gold-hover);
+  line-height: 1.15;
 }
 
 .kds-round-pill {
-  padding: 3px 9px;
+  padding: 2px 9px;
   border-radius: var(--hv-r-pill);
-  background: rgba(255, 255, 255, 0.08);
-  font-size: 0.76rem;
-  font-weight: 600;
-  color: var(--hv-ink-2);
+  background: rgba(240, 180, 67, 0.12);
+  border: 1px solid rgba(240, 180, 67, 0.28);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #f8dfa4;
 }
 
 .kds-submeta {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--hv-muted);
   display: flex;
   align-items: center;
@@ -173,28 +237,34 @@
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .kds-item {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
+  gap: 8px;
+  padding: 11px 12px;
   border-radius: var(--hv-r-md);
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(246, 237, 224, 0.09);
+  background: rgba(0, 0, 0, 0.26);
+  border: 1px solid rgba(247, 239, 227, 0.09);
+  transition: background-color 0.22s var(--hv-ease), border-color 0.22s var(--hv-ease), transform 0.22s var(--hv-ease);
 }
 
 .kds-item.is-cooking {
-  background: rgba(245, 158, 11, 0.08);
-  border-color: rgba(245, 158, 11, 0.3);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(245, 158, 11, 0.04));
+  border-color: rgba(245, 158, 11, 0.36);
+}
+
+.kds-item.is-completing {
+  opacity: 0;
+  transform: translateX(18px) scale(0.96);
 }
 
 .kds-item-main {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: 11px;
 }
 
 .kds-item-info {
@@ -202,32 +272,42 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .kds-item-top {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 7px;
   flex-wrap: wrap;
 }
 
 .kds-qty {
-  font-size: 1.18rem;
-  font-weight: 700;
-  color: var(--hv-gold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  padding: 2px 7px;
+  border-radius: 8px;
+  background: rgba(240, 180, 67, 0.16);
+  border: 1px solid rgba(240, 180, 67, 0.35);
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: var(--hv-gold-hover);
   font-variant-numeric: tabular-nums;
+  line-height: 1.25;
 }
 
 .kds-dish-name {
-  font-size: 1rem;
-  font-weight: 600;
+  font-size: 0.98rem;
+  font-weight: 700;
   color: var(--hv-ink);
   overflow-wrap: break-word;
+  line-height: 1.25;
 }
 
 .kds-portion {
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   color: var(--hv-muted);
 }
 
@@ -236,11 +316,12 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  margin-top: 2px;
 }
 
 .kds-item-actions .hv-btn {
   flex: 1 1 120px;
-  min-height: var(--hv-tap-lg);
+  min-height: 44px;
 }
 
 .kds-ticket-foot {
@@ -249,31 +330,32 @@
   gap: 8px;
   flex-wrap: wrap;
   padding-top: 10px;
-  border-top: 1px dashed var(--hv-line);
+  border-top: 1px dashed rgba(247, 239, 227, 0.16);
 }
 
 .kds-ticket-foot .hv-btn {
-  flex: 1 1 140px;
-  min-height: var(--hv-tap-lg);
+  flex: 1 1 135px;
+  min-height: 46px;
 }
 
 /* Aggregated Dish View */
 .kds-agg-head {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding-bottom: 12px;
+  gap: 11px;
+  padding-bottom: 11px;
   border-bottom: 1px solid var(--hv-line);
 }
 
 .kds-agg-total {
   margin-left: auto;
-  padding: 6px 13px;
+  padding: 5px 12px;
   border-radius: var(--hv-r-pill);
   background: var(--hv-gold-soft);
-  color: var(--hv-gold);
-  font-size: 1.05rem;
-  font-weight: 700;
+  border: 1px solid var(--hv-border-gold);
+  color: var(--hv-gold-hover);
+  font-size: 0.96rem;
+  font-weight: 800;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -288,11 +370,11 @@
 .kds-agg-row {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   padding: 10px 12px;
   border-radius: var(--hv-r-sm);
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(246, 237, 224, 0.08);
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(247, 239, 227, 0.08);
 }
 
 .kds-agg-row-top {
@@ -308,7 +390,7 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 18px;
+  padding: 16px;
   border-radius: var(--hv-r-lg);
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--hv-line);
@@ -318,24 +400,24 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
 .kds-ready-title {
-  font-size: 1.12rem;
-  font-weight: 600;
+  font-size: 1.06rem;
+  font-weight: 700;
   margin-top: 2px;
   text-wrap: balance;
 }
 
 .kds-ready-hint {
-  font-size: 0.82rem;
+  font-size: 0.78rem;
 }
 
 .kds-ready-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 285px), 1fr));
   gap: 10px;
 }
 
@@ -359,17 +441,17 @@
 }
 
 .kds-ready-meta strong {
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   overflow-wrap: break-word;
 }
 
 .kds-ready-meta span {
-  font-size: 0.78rem;
+  font-size: 0.75rem;
   color: var(--hv-muted);
 }
 
 .kds-empty-title {
-  font-size: 1.12rem;
+  font-size: 1.08rem;
   color: var(--hv-ink);
   text-wrap: balance;
 }
@@ -379,7 +461,39 @@
     padding: 12px;
   }
 
+  .kds-stats {
+    gap: 7px;
+  }
+
+  .kds-stat {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 9px 10px;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .kds-stat-meta {
+    gap: 6px;
+    align-items: flex-start;
+  }
+
+  .kds-stat-dot {
+    margin-top: 4px;
+  }
+
+  .kds-stat-label {
+    white-space: normal;
+    font-size: 0.7rem;
+    line-height: 1.22;
+  }
+
+  .kds-stat-val {
+    font-size: 1.24rem;
+  }
+
   .kds-ticket {
     padding: 14px;
+    padding-top: 17px;
   }
 }

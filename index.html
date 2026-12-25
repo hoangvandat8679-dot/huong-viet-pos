@@ -282,69 +282,143 @@
 
 <!-- ============ DISH DETAIL & CUSTOMIZATION SHEET ============ -->
 <dialog id="dish-sheet" class="sheet" closedby="any" aria-labelledby="ds-name">
-  <button class="sheet-close" id="ds-close" aria-label="Đóng">✕</button>
-  <div class="ds-media" id="ds-media"><img id="ds-img" alt=""></div>
-  <div class="ds-body">
-    <div class="ds-head-info">
-      <p class="eyebrow" id="ds-cat"></p>
+  <span class="ds-grabber" aria-hidden="true"></span>
+  <button type="button" class="sheet-close" id="ds-close" aria-label="Đóng">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+  </button>
+
+  <div class="ds-media" id="ds-media">
+    <img id="ds-img" alt="">
+    <div class="ds-media-scrim" aria-hidden="true"></div>
+    <div class="ds-hero-overlay">
+      <div class="ds-hero-top">
+        <p class="eyebrow" id="ds-cat"></p>
+      </div>
       <h3 id="ds-name"></h3>
-      <p class="ds-meta"><span id="ds-portion"></span><strong id="ds-price"></strong></p>
-      <p class="ds-desc" id="ds-desc"></p>
+      <p class="ds-meta"><span id="ds-portion"></span><span class="ds-dot" aria-hidden="true">·</span><strong id="ds-price"></strong></p>
     </div>
+  </div>
+
+  <div class="ds-body" id="ds-body">
+    <p class="ds-desc" id="ds-desc"></p>
+
+    <nav class="ds-jump" id="ds-jump" aria-label="Nhảy nhanh tới mục tùy chọn">
+      <span class="ds-jump-pill" id="ds-jump-pill" aria-hidden="true"></span>
+      <button type="button" class="ds-jump-btn on" data-jump="prefs" id="ds-jump-prefs">
+        <span>Khẩu vị</span><em class="ds-jump-cnt" id="ds-cnt-prefs" hidden>0</em>
+      </button>
+      <button type="button" class="ds-jump-btn" data-jump="toppings" id="ds-jump-toppings">
+        <span>Topping</span><em class="ds-jump-cnt" id="ds-cnt-toppings" hidden>0</em>
+      </button>
+      <button type="button" class="ds-jump-btn" data-jump="note" id="ds-jump-note">
+        <span>Ghi chú</span><em class="ds-jump-cnt" id="ds-cnt-note" hidden>1</em>
+      </button>
+    </nav>
 
     <div class="ds-custom" id="ds-custom">
       <div class="ds-opt-section" id="ds-prefs-sec">
         <div class="ds-opt-head">
-          <span class="legend" id="ds-prefs-title">Tùy chọn khẩu vị</span>
-          <small class="ds-opt-tag">Miễn phí · Chọn nhiều</small>
+          <span class="ds-opt-title" id="ds-prefs-title">Tùy chọn khẩu vị</span>
+          <small class="ds-opt-tag is-free">Miễn phí</small>
         </div>
-        <div class="ds-pref-chips" id="ds-prefs"></div>
+        <div class="ds-pref-chips" id="ds-prefs" role="group" aria-labelledby="ds-prefs-title"></div>
       </div>
 
       <div class="ds-opt-section" id="ds-toppings-sec">
         <div class="ds-opt-head">
-          <span class="legend" id="ds-toppings-title">Thêm Topping &amp; Ăn kèm</span>
-          <small class="ds-opt-tag">Tùy chọn</small>
+          <span class="ds-opt-title" id="ds-toppings-title">Topping &amp; Ăn kèm</span>
+          <small class="ds-opt-tag">Chọn nhiều</small>
         </div>
-        <div class="ds-topping-list" id="ds-toppings"></div>
+        <div class="ds-topping-list" id="ds-toppings" role="group" aria-labelledby="ds-toppings-title"></div>
       </div>
 
-      <label class="ds-note-box" for="ds-item-note">
-        <span class="legend">Yêu cầu riêng cho bếp</span>
-        <input type="text" id="ds-item-note" maxlength="140" placeholder="VD: cắt nhỏ cho bé, nước dùng thật nóng, để riêng rau…">
-      </label>
-    </div>
-
-    <div class="ds-qty">
-      <span class="legend">Số suất</span>
-      <div class="stepper big">
-        <button type="button" class="round" id="ds-minus" aria-label="Bớt một suất">−</button>
-        <output id="ds-qty">1</output>
-        <button type="button" class="round" id="ds-plus" aria-label="Thêm một suất">+</button>
+      <div class="ds-opt-section ds-note-sec" id="ds-note-sec">
+        <div class="ds-opt-head">
+          <label class="ds-opt-title" for="ds-item-note">Ghi chú riêng cho bếp</label>
+          <small class="ds-opt-tag is-muted">Không bắt buộc</small>
+        </div>
+        <div class="ds-quick-notes" id="ds-quick-notes" aria-label="Gợi ý ghi chú nhanh"></div>
+        <div class="ds-note-box">
+          <span class="ds-note-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </span>
+          <input type="text" id="ds-item-note" maxlength="140" placeholder="VD: cắt nhỏ cho bé, nước dùng thật nóng…">
+          <button type="button" class="ds-note-clear" id="ds-note-clear" aria-label="Xóa ghi chú" hidden>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
       </div>
     </div>
-    <div class="ds-actions">
-      <button type="button" class="link-under ds-remove" id="ds-remove" hidden>Bỏ món này</button>
-      <button type="button" class="btn btn-gold ds-confirm" id="ds-confirm">Xác nhận · <span id="ds-total"></span></button>
+
+    <div class="ds-dock" id="ds-dock">
+      <div class="ds-summary-bar" id="ds-summary-bar" hidden aria-live="polite">
+        <span class="ds-summary-text" id="ds-summary-text"></span>
+        <button type="button" class="ds-summary-reset" id="ds-summary-reset">Bỏ chọn</button>
+      </div>
+      <div class="ds-remove-row" id="ds-remove-row" hidden>
+        <button type="button" class="link-under ds-remove" id="ds-remove" hidden>Bỏ món này khỏi giỏ</button>
+      </div>
+      <div class="ds-dock-row">
+        <div class="ds-qty" aria-label="Số suất">
+          <span class="legend ds-qty-label">Số suất</span>
+          <div class="stepper big">
+            <button type="button" class="round" id="ds-minus" aria-label="Bớt một suất">−</button>
+            <output id="ds-qty">1</output>
+            <button type="button" class="round" id="ds-plus" aria-label="Thêm một suất">+</button>
+          </div>
+        </div>
+        <div class="ds-actions">
+          <button type="button" class="btn btn-gold ds-confirm" id="ds-confirm">Thêm vào giỏ · <span id="ds-total"></span></button>
+        </div>
+      </div>
     </div>
   </div>
 </dialog>
 
 <!-- ============ QUICK WAITER & TABLE SERVICE DIALOG ============ -->
 <dialog id="service-sheet" class="confirm service-dialog" closedby="any" aria-labelledby="sv-title">
-  <button type="button" class="sheet-close" id="sv-close" aria-label="Đóng">✕</button>
-  <p class="eyebrow">Hỗ trợ tại bàn <span id="sv-table-label"></span></p>
-  <h3 id="sv-title">Gọi nhân viên hỗ trợ</h3>
+  <button type="button" class="sheet-close" id="sv-close" aria-label="Đóng">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+  </button>
+  <div class="sv-head">
+    <span class="sv-emblem" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+    </span>
+    <div>
+      <p class="eyebrow">Hỗ trợ tại bàn <span id="sv-table-label"></span></p>
+      <h3 id="sv-title">Gọi nhân viên hỗ trợ</h3>
+    </div>
+  </div>
   <p class="sv-sub">Chọn nhanh yêu cầu để nhân viên mang ngay tới bàn của bạn:</p>
   <div class="sv-presets" id="sv-presets">
-    <button type="button" class="sv-preset-btn" data-sv-type="call_waiter" data-sv-msg="Khách gọi nhân viên hỗ trợ tại bàn">🙋 Gọi nhân viên tới bàn</button>
-    <button type="button" class="sv-preset-btn" data-sv-type="call_waiter" data-sv-msg="Xin thêm bát, đũa, thìa">🥢 Xin thêm bát, đũa, thìa</button>
-    <button type="button" class="sv-preset-btn" data-sv-type="call_waiter" data-sv-msg="Xin thêm khăn giấy / trà đá">🧻 Xin thêm khăn giấy &amp; trà đá</button>
-    <button type="button" class="sv-preset-btn" data-sv-type="call_waiter" data-sv-msg="Xin thêm chanh, ớt tươi &amp; nước chấm">🌶️ Xin thêm chanh, ớt, nước chấm</button>
-    <button type="button" class="sv-preset-btn is-pay" data-sv-type="request_bill" data-sv-msg="Khách yêu cầu kiểm tra &amp; thanh toán hóa đơn tại bàn">💳 Yêu cầu mang hóa đơn thanh toán</button>
+    <button type="button" class="sv-preset-btn" data-sv-type="call_waiter" data-sv-msg="Khách gọi nhân viên hỗ trợ tại bàn">
+      <span class="sv-ic" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span>
+      <span class="sv-lbl"><b>Gọi nhân viên tới bàn</b><small>Tư vấn món hoặc hỗ trợ trực tiếp</small></span>
+      <svg class="sv-arr" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+    </button>
+    <button type="button" class="sv-preset-btn" data-sv-type="call_waiter" data-sv-msg="Xin thêm bát, đũa, thìa">
+      <span class="sv-ic" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20 19 4"/><path d="M8 20 21 7"/><path d="M12 12a4 4 0 0 1-5.6-5.6"/></svg></span>
+      <span class="sv-lbl"><b>Xin thêm bát, đũa, thìa</b><small>Bộ dụng cụ ăn uống sạch</small></span>
+      <svg class="sv-arr" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+    </button>
+    <button type="button" class="sv-preset-btn" data-sv-type="call_waiter" data-sv-msg="Xin thêm khăn giấy / trà đá">
+      <span class="sv-ic" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg></span>
+      <span class="sv-lbl"><b>Xin thêm khăn giấy &amp; trà đá</b><small>Tiếp nước miễn phí tại bàn</small></span>
+      <svg class="sv-arr" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+    </button>
+    <button type="button" class="sv-preset-btn" data-sv-type="call_waiter" data-sv-msg="Xin thêm chanh, ớt tươi &amp; nước chấm">
+      <span class="sv-ic" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg></span>
+      <span class="sv-lbl"><b>Xin thêm chanh, ớt &amp; nước chấm</b><small>Gia vị ăn kèm nóng sốt</small></span>
+      <svg class="sv-arr" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+    </button>
+    <button type="button" class="sv-preset-btn is-pay" data-sv-type="request_bill" data-sv-msg="Khách yêu cầu kiểm tra &amp; thanh toán hóa đơn tại bàn">
+      <span class="sv-ic" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg></span>
+      <span class="sv-lbl"><b>Yêu cầu mang hóa đơn thanh toán</b><small>Kiểm tra món &amp; thanh toán tại bàn</small></span>
+      <svg class="sv-arr" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+    </button>
   </div>
   <form id="sv-custom-form" class="sv-custom-form">
-    <input type="text" id="sv-custom-input" maxlength="140" placeholder="Hoặc nhập yêu cầu khác (VD: xin ghế trẻ em)…">
+    <input type="text" id="sv-custom-input" maxlength="140" placeholder="Yêu cầu khác (VD: ghế em bé)…">
     <button type="submit" class="btn btn-gold">Gửi</button>
   </form>
 </dialog>
@@ -353,22 +427,27 @@
 <section class="order-view" id="order-view" hidden aria-label="Gọi món tại bàn">
   <header class="ov-top">
     <div class="ov-top-row">
-      <button class="ov-back" id="ov-back">← <span>Trang chủ</span></button>
+      <button class="ov-back" id="ov-back" aria-label="Về trang chủ">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        <span>Trang chủ</span>
+      </button>
       <div class="ov-title"><p class="eyebrow">Hương Việt</p><h2>Gọi món tại bàn</h2></div>
-      <button class="table-chip" id="ov-table" aria-label="Đổi số bàn">Bàn <b id="ov-table-no">—</b> ▾</button>
+      <button class="table-chip" id="ov-table" aria-label="Đổi số bàn">Bàn <b id="ov-table-no">—</b>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
     </div>
     <div class="ov-quick-strip" role="toolbar" aria-label="Tác vụ bàn ăn">
       <button type="button" class="ov-qbtn" id="ov-quick-call">
-        <span aria-hidden="true">🔔</span>
-        <span>Gọi nhân viên</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+        <span>Gọi phục vụ</span>
       </button>
       <button type="button" class="ov-qbtn" id="ov-quick-history">
-        <span aria-hidden="true">📜</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h6"/></svg>
         <span>Đã gọi</span>
         <em class="ov-qbadge" id="ov-hist-badge">0</em>
       </button>
       <button type="button" class="ov-qbtn is-cart" id="ov-quick-cart">
-        <span aria-hidden="true">🛒</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
         <span>Giỏ món</span>
         <em class="ov-qbadge" id="ov-cart-badge">0</em>
       </button>
@@ -377,24 +456,34 @@
   <div class="ov-body">
     <div class="ov-main">
       <div class="ov-tools">
-        <label class="ov-search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" id="ov-search" placeholder="Tìm món: phở, bún, cà phê…" aria-label="Tìm món"></label>
+        <label class="ov-search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" id="ov-search" placeholder="Tìm món: phở, bún, cà phê…" aria-label="Tìm món"></label>
         <div class="ov-cats" id="ov-cats" role="tablist"></div>
       </div>
       <div class="ov-grid" id="ov-grid"></div>
-      <p class="ov-none" id="ov-none" hidden>Không tìm thấy món nào.</p>
+      <p class="ov-none" id="ov-none" hidden>Không tìm thấy món nào phù hợp.</p>
     </div>
     <aside class="ov-cart" id="ov-cart" aria-label="Giỏ món &amp; lịch sử gọi món của bàn">
+      <span class="ov-cart-grabber" aria-hidden="true"></span>
       <div class="ov-cart-head">
-        <div class="ov-cart-tabs" role="tablist">
-          <button type="button" class="ov-ctab on" id="ov-tab-cart" data-cart-tab="cart">🛒 Giỏ chọn (<span id="ov-tab-cart-cnt">0</span>)</button>
-          <button type="button" class="ov-ctab" id="ov-tab-hist" data-cart-tab="history">📜 Đã gọi (<span id="ov-tab-hist-cnt">0</span>)</button>
+        <div class="ov-cart-tabs" id="ov-cart-tabs" data-active="cart" role="tablist">
+          <span class="ov-ctab-pill" aria-hidden="true"></span>
+          <button type="button" class="ov-ctab on" id="ov-tab-cart" data-cart-tab="cart" role="tab" aria-selected="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/></svg>
+            <span>Giỏ chọn (<span id="ov-tab-cart-cnt">0</span>)</span>
+          </button>
+          <button type="button" class="ov-ctab" id="ov-tab-hist" data-cart-tab="history" role="tab" aria-selected="false">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h6"/></svg>
+            <span>Đã gọi (<span id="ov-tab-hist-cnt">0</span>)</span>
+          </button>
         </div>
-        <button class="sheet-close ov-cart-close" id="ov-cart-close" aria-label="Thu gọn">✕</button>
+        <button class="sheet-close ov-cart-close" id="ov-cart-close" aria-label="Thu gọn">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
       </div>
 
       <div class="ov-pane" id="ov-pane-cart">
         <ul class="ov-lines" id="ov-lines"></ul>
-        <p class="picked-empty" id="ov-empty">Chưa chọn món nào. Chạm vào món để chọn khẩu vị / topping hoặc bấm “+” để thêm nhanh.</p>
+        <p class="picked-empty" id="ov-empty">Chưa chọn món nào. Chạm vào món để chọn khẩu vị &amp; topping, hoặc bấm “+” để thêm nhanh.</p>
         <label class="field ov-note">Ghi chú chung cho lượt gọi này<textarea id="ov-note" rows="2" placeholder="Ví dụ: lên món khai vị trước, cho thêm 2 bát nhỏ…"></textarea></label>
         <div class="ov-sum"><span>Tạm tính giỏ này</span><strong id="ov-total">0đ</strong></div>
         <button class="btn btn-gold ov-send" id="ov-send" disabled>Gửi bếp</button>
@@ -409,8 +498,14 @@
         <div id="ov-round-list"></div>
         <div class="ov-bill"><span>Tổng tạm tính của bàn</span><strong id="ov-bill">0đ</strong></div>
         <div class="ov-service">
-          <button type="button" class="chip" id="ov-call">🔔 Gọi nhân viên</button>
-          <button type="button" class="chip" id="ov-pay">💳 Yêu cầu thanh toán</button>
+          <button type="button" class="chip" id="ov-call">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+            Gọi nhân viên
+          </button>
+          <button type="button" class="chip is-pay" id="ov-pay">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/></svg>
+            Yêu cầu thanh toán
+          </button>
         </div>
       </div>
     </aside>
@@ -418,7 +513,7 @@
   <div class="ov-bar show" id="ov-bar">
     <span><b id="ov-bar-count">0 món</b> · <span id="ov-bar-total">0đ</span></span>
     <div class="ov-bar-btns">
-      <button type="button" class="ov-bar-hist" id="ov-bar-hist" aria-label="Xem lịch sử và tổng tiền">📜 Đã gọi</button>
+      <button type="button" class="ov-bar-hist" id="ov-bar-hist" aria-label="Xem lịch sử và tổng tiền">Đã gọi</button>
       <button type="button" class="btn btn-gold" id="ov-bar-open">Xem giỏ</button>
     </div>
   </div>

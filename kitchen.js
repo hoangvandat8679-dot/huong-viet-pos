@@ -37,7 +37,8 @@
   function syncSoundButton() {
     const on = HV.isSoundEnabled();
     dom.soundBtn.setAttribute('aria-pressed', String(on));
-    dom.soundBtn.textContent = on ? '🔔 Âm báo: Bật' : '🔕 Âm báo: Tắt';
+    const icon = HV.morphIcon ? HV.morphIcon(on ? 'bell' : 'bell-off', { size: 14 }) : '';
+    dom.soundBtn.innerHTML = `${icon}<span>${on ? 'Âm báo: Bật' : 'Âm báo: Tắt'}</span>`;
   }
 
   function upsertOrder(order) {
@@ -201,16 +202,18 @@
     const itemsHtml = items
       .map((item) => {
         const custHtml = HV.renderItemCustomizationHtml
-          ? HV.renderItemCustomizationHtml(item, order)
+          ? HV.renderItemCustomizationHtml(item, order, { excludeOrderNote: true })
           : '';
         const isCut = Boolean(Number(item.is_cutout));
         const stBadge =
           item.status === 'cooking'
             ? '<span class="hv-badge hv-badge-cooking">Đang nấu</span>'
             : '<span class="hv-badge hv-badge-pending">Chờ nấu</span>';
+        const flameSvg = HV.morphIcon ? HV.morphIcon('flame', { size: 15 }) : '';
+        const checkSvg = HV.morphIcon ? HV.morphIcon('check', { size: 15 }) : '';
         const cookBtn =
           item.status === 'pending'
-            ? `<button type="button" class="hv-btn hv-btn-outline" data-item-act="cook" data-item-id="${item.id}">Bắt đầu nấu</button>`
+            ? `<button type="button" class="hv-btn hv-btn-outline" data-item-act="cook" data-item-id="${item.id}">${flameSvg}Bắt đầu nấu</button>`
             : '';
 
         return `
@@ -231,15 +234,23 @@
             ${custHtml}
             <div class="kds-item-actions">
               ${cookBtn}
-              <button type="button" class="hv-btn hv-btn-green" data-item-act="ready" data-item-id="${item.id}">Ra món</button>
+              <button type="button" class="hv-btn hv-btn-green" data-item-act="ready" data-item-id="${item.id}">${checkSvg}Ra món</button>
             </div>
           </li>
         `;
       })
       .join('');
 
+    const slaCardCls = slaLvl === 'late' ? ' is-late' : slaLvl === 'warn' ? ' is-warn' : '';
+    const batchCookSvg = HV.morphIcon ? HV.morphIcon('flame', { size: 15 }) : '';
+    const batchOutSvg = HV.morphIcon ? HV.morphIcon('arrowRight', { size: 15 }) : '';
+    const ticketNoteText = String(ticket.roundNote || '').trim();
+    const ticketNoteHtml = ticketNoteText
+      ? `<div class="hv-note-callout kds-ticket-note">${HV.morphIcon ? HV.morphIcon('note', { size: 14 }) : ''}<span><strong>Ghi chú bàn:</strong> ${esc(ticketNoteText)}</span></div>`
+      : '';
+
     return `
-      <article class="kds-ticket hv-card${slaLvl === 'late' ? ' is-late' : ''}${isNew ? ' is-new' : ''}" data-code="${esc(tableAttr)}" data-order-id="${order.id}" data-round="${roundNo}">
+      <article class="kds-ticket hv-card${slaCardCls}${isNew ? ' is-new' : ''}" data-code="${esc(tableAttr)}" data-order-id="${order.id}" data-round="${roundNo}">
         <header class="kds-ticket-head">
           <div class="kds-table-meta">
             <div class="kds-table-title">
@@ -254,14 +265,15 @@
           </div>
           ${buildSlaBadgeHtml(earliestOrderedAt)}
         </header>
+        ${ticketNoteHtml}
         <ul class="kds-items">${itemsHtml}</ul>
         <footer class="kds-ticket-foot">
           ${
             hasPending
-              ? `<button type="button" class="hv-btn hv-btn-outline" data-batch-act="start_cooking" data-order-id="${order.id}" data-round="${roundNo}">Nấu tất cả</button>`
+              ? `<button type="button" class="hv-btn hv-btn-outline" data-batch-act="start_cooking" data-order-id="${order.id}" data-round="${roundNo}">${batchCookSvg}Nấu tất cả</button>`
               : ''
           }
-          <button type="button" class="hv-btn hv-btn-gold" data-batch-act="transfer_to_hall" data-order-id="${order.id}" data-round="${roundNo}">Ra hết phiếu</button>
+          <button type="button" class="hv-btn hv-btn-gold" data-batch-act="transfer_to_hall" data-order-id="${order.id}" data-round="${roundNo}">${batchOutSvg}Ra hết phiếu</button>
         </footer>
       </article>
     `;
@@ -338,6 +350,7 @@
       return;
     }
     dom.readyWrap.hidden = false;
+    const undoSvg = HV.morphIcon ? HV.morphIcon('undo', { size: 13 }) : '';
     dom.readyList.innerHTML = readyItems
       .slice(0, 18)
       .map(({ item, order }) => {
@@ -348,14 +361,16 @@
               <strong>${esc(item.dish_name)} ×${Number(item.qty) || 1}</strong>
               <span>${esc(tableLabel)} · Lượt ${Number(item.round_no) || 1} · Ra lúc ${esc(HV.formatTime(item.ready_at))}</span>
             </div>
-            <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-item-act="undo" data-item-id="${item.id}">Hoàn tác</button>
+            <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-item-act="undo" data-item-id="${item.id}">${undoSvg}Hoàn tác</button>
           </div>
         `;
       })
       .join('');
   }
 
-  function render() {
+  let hasAnimatedInitial = false;
+
+  function render(opts = {}) {
     const { pendingQty, cookingQty, readyQty, tickets, dishes, readyItems } = collectCountersAndQueues();
     dom.statPending.textContent = String(pendingQty);
     dom.statCooking.textContent = String(cookingQty);
@@ -371,13 +386,17 @@
         state.viewMode === 'dish'
           ? dishes.map(renderAggDishCard).join('')
           : tickets.map(renderTicketCard).join('');
+      if ((!hasAnimatedInitial || opts.animate) && HV.animateEnter) {
+        hasAnimatedInitial = true;
+        HV.animateEnter('.kds-ticket', { root: dom.grid, stagger: 42, duration: 340 });
+      }
     }
 
     renderReadyUndoList(readyItems);
   }
 
   function updateLiveSlaTimers() {
-    const nodes = document.querySelectorAll('[data-sla-since]');
+    const nodes = (dom.grid || document).querySelectorAll('[data-sla-since]');
     for (const el of nodes) {
       const iso = el.getAttribute('data-sla-since');
       if (!iso) continue;
@@ -387,7 +406,10 @@
       el.classList.add(`hv-sla-${lvl}`);
       el.textContent = HV.formatDuration(secs) + (lvl === 'late' ? ' · Trễ' : '');
       const card = el.closest('.kds-ticket');
-      if (card) card.classList.toggle('is-late', lvl === 'late');
+      if (card) {
+        card.classList.toggle('is-late', lvl === 'late');
+        card.classList.toggle('is-warn', lvl === 'warn');
+      }
     }
   }
 
@@ -470,10 +492,14 @@
     dom.viewTicket.setAttribute('aria-pressed', String(isTicket));
     dom.viewDish.classList.toggle('is-active', !isTicket);
     dom.viewDish.setAttribute('aria-pressed', String(!isTicket));
-    render();
+    render({ animate: true });
   }
 
   /* ---------------- Event Listeners ---------------- */
+  const scopeRoot =
+    (dom.grid && (dom.grid.closest('.hv-scr-kitchen') || dom.grid.closest('.kds-page') || dom.grid.closest('.kds-main'))) ||
+    document;
+
   dom.viewTicket.addEventListener('click', () => setViewMode('ticket'));
   dom.viewDish.addEventListener('click', () => setViewMode('dish'));
 
@@ -491,7 +517,7 @@
       chip.classList.toggle('is-active', active);
       chip.setAttribute('aria-pressed', String(active));
     }
-    render();
+    render({ animate: true });
   });
 
   dom.soundBtn.addEventListener('click', () => {
@@ -505,11 +531,15 @@
     loadOpenOrders();
   });
 
-  document.addEventListener('click', (e) => {
+  scopeRoot.addEventListener('click', (e) => {
     const itemBtn = e.target.closest('[data-item-act]');
     if (itemBtn) {
       const act = itemBtn.getAttribute('data-item-act');
       const itemId = itemBtn.getAttribute('data-item-id');
+      if (act === 'ready') {
+        const li = itemBtn.closest('.kds-item');
+        if (li) li.classList.add('is-completing');
+      }
       if (act && itemId) handleSingleItemAction(itemId, act);
       return;
     }

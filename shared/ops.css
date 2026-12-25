@@ -1,70 +1,80 @@
 /* ==========================================================================
    Hương Việt — Operational Design System (shared/ops.css)
-   Shared across /kitchen, /hall, /pos, and /admin
+   Hallmark · Impeccable · 21st.dev · PinUI · Uiverse · Morphicons · Motion.so
+   Shared across /kitchen, /hall, /pos, and /admin (Zero external CDNs)
    ========================================================================== */
 
 :root {
-  /* Brand Surfaces (Night Espresso & Warm Lacquer) */
-  --hv-bg: #140f0d;
-  --hv-bg-warm: #171110;
-  --hv-surface-1: #211915;
-  --hv-surface-2: #2b211c;
-  --hv-surface-3: #362922;
-  --hv-well: #120d0b;
+  /* Brand Surfaces (Warm Obsidian & Lacquerware Depth) */
+  --hv-bg: #0e0a09;
+  --hv-bg-warm: #140f0d;
+  --hv-surface-0: #0e0a09;
+  --hv-surface-1: #1c1512;
+  --hv-surface-2: #251c17;
+  --hv-surface-3: #30241e;
+  --hv-well: #100c0a;
 
   /* Sunlit Paper Surface (Receipts, QR Print Preview) */
-  --hv-paper: #e9e4da;
-  --hv-paper-ink: #1f1a16;
+  --hv-paper: #efeae0;
+  --hv-paper-ink: #1a1512;
 
   /* Typography & Ink */
-  --hv-ink: #f6ede0;
-  --hv-ink-2: rgba(246, 237, 224, 0.80);
-  --hv-muted: rgba(246, 237, 224, 0.60);
-  --hv-faint: rgba(246, 237, 224, 0.38);
-  --hv-line: rgba(246, 237, 224, 0.14);
-  --hv-line-strong: rgba(246, 237, 224, 0.26);
+  --hv-ink: #f7efe3;
+  --hv-text: #f7efe3;
+  --hv-ink-2: rgba(247, 239, 227, 0.84);
+  --hv-muted: rgba(247, 239, 227, 0.62);
+  --hv-faint: rgba(247, 239, 227, 0.38);
+  --hv-border: rgba(247, 239, 227, 0.12);
+  --hv-line: rgba(247, 239, 227, 0.12);
+  --hv-line-strong: rgba(247, 239, 227, 0.24);
+  --hv-border-gold: rgba(240, 180, 67, 0.38);
 
   /* Brand Accents & Semantic Status Tokens */
   --hv-gold: #f0b443;
-  --hv-gold-hover: #f6c464;
-  --hv-gold-ink: #2a1a06;
-  --hv-gold-soft: rgba(240, 180, 67, 0.16);
+  --hv-gold-hover: #f8ca6e;
+  --hv-gold-deep: #c9861f;
+  --hv-gold-ink: #241504;
+  --hv-gold-soft: rgba(240, 180, 67, 0.15);
+  --hv-glow-gold: 0 0 0 1px rgba(240, 180, 67, 0.28), 0 12px 32px -14px rgba(240, 180, 67, 0.42);
 
   --hv-red: #e2522b;
   --hv-danger: #ef5b4c;
-  --hv-danger-soft: rgba(239, 91, 76, 0.18);
-  --hv-danger-text: #ffa299;
+  --hv-danger-soft: rgba(239, 91, 76, 0.16);
+  --hv-danger-text: #ffaba3;
 
-  --hv-green: #45c486;
-  --hv-green-soft: rgba(69, 196, 134, 0.17);
-  --hv-green-text: #8ce8b9;
+  --hv-green: #3ecb84;
+  --hv-green-soft: rgba(62, 203, 132, 0.15);
+  --hv-green-text: #8df0be;
 
   --hv-amber: #f59e0b;
-  --hv-amber-soft: rgba(245, 158, 11, 0.18);
-  --hv-amber-text: #fcd34d;
+  --hv-amber-soft: rgba(245, 158, 11, 0.16);
+  --hv-amber-text: #fde07a;
 
   --hv-blue: #5da9f6;
-  --hv-blue-soft: rgba(93, 169, 246, 0.17);
-  --hv-blue-text: #a8d4ff;
+  --hv-blue-soft: rgba(93, 169, 246, 0.16);
+  --hv-blue-text: #add6ff;
 
   /* Font Stacks */
   --hv-slab: "Alfa Slab One", "Rockwell", Georgia, serif;
   --hv-sans: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --hv-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 
-  /* Geometry, Radii, Shadows & Motion */
-  --hv-ease: cubic-bezier(0.65, 0, 0.2, 1);
+  /* Geometry, Radii, Shadows & Spring Motion */
+  --hv-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --hv-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --hv-ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
   --hv-r-xs: 8px;
   --hv-r-sm: 12px;
   --hv-r-md: 16px;
-  --hv-r-lg: 22px;
-  --hv-r-xl: 28px;
+  --hv-r-lg: 20px;
+  --hv-r-xl: 26px;
   --hv-r-pill: 999px;
   --hv-tap: 44px;
   --hv-tap-lg: 48px;
-  --hv-topbar-h: 64px;
-  --hv-shadow-sm: 0 10px 24px -12px rgba(0, 0, 0, 0.65);
-  --hv-shadow-lg: 0 32px 64px -24px rgba(0, 0, 0, 0.85);
+  --hv-topbar-h: 62px;
+  --hv-shadow-sm: 0 12px 28px -16px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 246, 232, 0.05);
+  --hv-shadow-md: 0 18px 40px -18px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 246, 232, 0.07);
+  --hv-shadow-lg: 0 32px 68px -22px rgba(0, 0, 0, 0.88), inset 0 1px 0 rgba(255, 246, 232, 0.08);
 }
 
 *, *::before, *::after {
@@ -88,10 +98,11 @@ body.hv-app {
   display: flex;
   flex-direction: column;
   font-family: var(--hv-sans);
-  font-size: 15px;
+  font-size: 14.5px;
   line-height: 1.45;
   background:
-    radial-gradient(ellipse 65% 45% at 15% 0%, rgba(150, 80, 30, 0.20), transparent 70%),
+    radial-gradient(ellipse 70% 42% at 12% -6%, rgba(196, 118, 42, 0.16), transparent 68%),
+    radial-gradient(ellipse 55% 38% at 92% 0%, rgba(140, 48, 30, 0.12), transparent 66%),
     var(--hv-bg-warm);
   color: var(--hv-ink);
   -webkit-font-smoothing: antialiased;
@@ -113,6 +124,7 @@ button {
   background: none;
   border: 0;
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 button:disabled {
@@ -149,15 +161,64 @@ a {
 }
 
 .hv-eyebrow {
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.16em;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.15em;
   text-transform: uppercase;
-  color: var(--hv-muted);
+  color: rgba(240, 180, 67, 0.82);
 }
 
 .hv-muted {
   color: var(--hv-muted);
+}
+
+/* ---------------- Inline SVG Morphicons ---------------- */
+.hv-mi {
+  width: 16px;
+  height: 16px;
+  display: inline-block;
+  flex: none;
+  vertical-align: -0.18em;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.28s var(--hv-ease-bounce), stroke-width 0.2s ease;
+}
+
+.hv-mi-sm {
+  width: 14px;
+  height: 14px;
+}
+
+.hv-mi-lg {
+  width: 20px;
+  height: 20px;
+}
+
+.hv-mi-ring {
+  transform-origin: 50% 18%;
+  animation: hvBellRing 2.2s var(--hv-ease-spring) infinite;
+}
+
+.hv-mi-pulse {
+  animation: hvGlowPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes hvBellRing {
+  0%, 100% { transform: rotate(0deg); }
+  8% { transform: rotate(15deg); }
+  16% { transform: rotate(-13deg); }
+  24% { transform: rotate(10deg); }
+  32% { transform: rotate(-7deg); }
+  40% { transform: rotate(3deg); }
+  48% { transform: rotate(0deg); }
+}
+
+@keyframes hvGlowPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.72; transform: scale(0.95); }
 }
 
 /* ---------------- Top Operational Chrome ---------------- */
@@ -166,49 +227,69 @@ a {
   top: 0;
   z-index: 40;
   min-height: var(--hv-topbar-h);
-  padding: 8px clamp(14px, 2.2vw, 28px);
+  padding: 8px clamp(12px, 1.6vw, 20px);
   display: flex;
   align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-  background: rgba(20, 15, 13, 0.88);
-  -webkit-backdrop-filter: blur(14px) saturate(1.2);
-  backdrop-filter: blur(14px) saturate(1.2);
+  gap: 8px;
+  flex-wrap: nowrap;
+  background: rgba(16, 11, 10, 0.96);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
   border-bottom: 1px solid var(--hv-line);
+  box-shadow: 0 1px 0 rgba(240, 180, 67, 0.08), 0 8px 24px -18px rgba(0, 0, 0, 0.9);
 }
 
 .hv-topbar-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-right: 6px;
+  gap: 8px;
+  margin-right: 2px;
+  flex: none;
 }
 
 .hv-brand {
   font-family: var(--hv-slab);
-  font-size: 1.18rem;
-  letter-spacing: 0.02em;
+  font-size: 1.04rem;
+  letter-spacing: 0.025em;
   color: var(--hv-ink);
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: color 0.2s var(--hv-ease);
+}
+
+.hv-brand:hover {
+  color: var(--hv-gold);
 }
 
 .hv-role-tag {
-  padding: 4px 10px;
+  padding: 3px 9px;
   border-radius: var(--hv-r-pill);
-  background: var(--hv-gold-soft);
+  background: linear-gradient(180deg, rgba(240, 180, 67, 0.18), rgba(240, 180, 67, 0.09));
+  border: 1px solid rgba(240, 180, 67, 0.34);
   color: var(--hv-gold);
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .hv-screen-nav {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--hv-r-pill);
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(247, 239, 227, 0.08);
   overflow-x: auto;
   scrollbar-width: none;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .hv-screen-nav::-webkit-scrollbar {
@@ -216,16 +297,17 @@ a {
 }
 
 .hv-screen-nav a {
-  padding: 8px 13px;
-  min-height: 38px;
+  padding: 6px 10px;
+  min-height: 32px;
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   border-radius: var(--hv-r-pill);
-  font-size: 0.85rem;
+  font-size: 0.79rem;
   font-weight: 500;
   color: var(--hv-muted);
   white-space: nowrap;
-  transition: background-color 0.2s, color 0.2s;
+  transition: background-color 0.2s var(--hv-ease), color 0.2s var(--hv-ease), box-shadow 0.2s var(--hv-ease);
 }
 
 .hv-screen-nav a:hover {
@@ -235,17 +317,25 @@ a {
 
 .hv-screen-nav a[aria-current="page"],
 .hv-screen-nav a.is-active {
-  background: var(--hv-surface-2);
-  color: var(--hv-gold);
-  border: 1px solid rgba(240, 180, 67, 0.35);
+  background: linear-gradient(180deg, rgba(240, 180, 67, 0.22), rgba(240, 180, 67, 0.1));
+  color: var(--hv-gold-hover);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px rgba(240, 180, 67, 0.4), 0 4px 12px -6px rgba(240, 180, 67, 0.35);
 }
 
 .hv-topbar-end {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
+  flex: none;
+}
+
+.hv-topbar-end .hv-btn-sm {
+  padding: 6px 10px;
+  font-size: 0.76rem;
+  min-height: 34px;
 }
 
 /* Live WebSocket Connection Indicator */
@@ -253,11 +343,11 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 6px 12px;
+  padding: 5px 11px;
   border-radius: var(--hv-r-pill);
-  font-size: 0.78rem;
+  font-size: 0.74rem;
   font-weight: 600;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--hv-line);
   color: var(--hv-muted);
   white-space: nowrap;
@@ -265,73 +355,104 @@ a {
 
 .hv-ws-badge::before {
   content: "";
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: currentColor;
   flex: none;
+  box-shadow: 0 0 8px currentColor;
 }
 
 .hv-ws-badge.is-online {
   background: var(--hv-green-soft);
-  border-color: rgba(69, 196, 134, 0.35);
+  border-color: rgba(62, 203, 132, 0.38);
   color: var(--hv-green-text);
+}
+
+.hv-ws-badge.is-online::before {
+  animation: hvDotPulse 2.4s ease-in-out infinite;
 }
 
 .hv-ws-badge.is-reconnecting,
 .hv-ws-badge.is-connecting {
   background: var(--hv-amber-soft);
-  border-color: rgba(245, 158, 11, 0.35);
+  border-color: rgba(245, 158, 11, 0.38);
   color: var(--hv-amber-text);
 }
 
 .hv-ws-badge.is-reconnecting::before {
-  animation: hvPulse 1.2s ease-in-out infinite;
+  animation: hvPulse 1.1s ease-in-out infinite;
 }
 
 .hv-ws-badge.is-offline {
   background: var(--hv-danger-soft);
-  border-color: rgba(239, 91, 76, 0.4);
+  border-color: rgba(239, 91, 76, 0.42);
   color: var(--hv-danger-text);
+}
+
+@keyframes hvDotPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(62, 203, 132, 0.55); }
+  50% { box-shadow: 0 0 0 5px rgba(62, 203, 132, 0); }
 }
 
 .hv-main {
   flex: 1;
   width: 100%;
-  padding: clamp(14px, 2vw, 24px);
+  padding: clamp(12px, 1.8vw, 22px);
 }
 
-/* ---------------- Buttons, Chips, Segmented Controls & Switches ---------------- */
+/* ---------------- Uiverse-Inspired Tactile Buttons, Chips & Segmented Controls ---------------- */
 .hv-btn {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 7px;
   min-height: var(--hv-tap);
-  padding: 10px 18px;
+  padding: 9px 17px;
   border-radius: var(--hv-r-pill);
-  font-size: 0.9rem;
+  font-size: 0.87rem;
   font-weight: 600;
   white-space: nowrap;
   border: 1px solid transparent;
-  transition: transform 0.18s var(--hv-ease), background-color 0.2s, border-color 0.2s, box-shadow 0.2s;
+  transition:
+    transform 0.2s var(--hv-ease-spring),
+    background-color 0.2s var(--hv-ease),
+    border-color 0.2s var(--hv-ease),
+    box-shadow 0.24s var(--hv-ease),
+    filter 0.2s var(--hv-ease);
+}
+
+.hv-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 22%, rgba(255, 255, 255, 0.22) 50%, transparent 78%);
+  transform: translateX(-130%);
+  transition: transform 0.55s var(--hv-ease);
+  pointer-events: none;
+}
+
+.hv-btn:hover:not(:disabled)::after {
+  transform: translateX(130%);
 }
 
 .hv-btn:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.955);
 }
 
 .hv-btn-lg {
   min-height: var(--hv-tap-lg);
   padding: 12px 22px;
-  font-size: 0.96rem;
+  font-size: 0.94rem;
 }
 
 .hv-btn-sm {
-  position: relative;
+  overflow: visible;
   min-height: 36px;
-  padding: 6px 13px;
-  font-size: 0.82rem;
+  padding: 6px 12px;
+  font-size: 0.8rem;
 }
 
 .hv-btn-sm::before {
@@ -340,50 +461,71 @@ a {
   inset: -4px;
 }
 
+.hv-btn-sm::after {
+  display: none;
+}
+
 .hv-btn-gold {
-  background: var(--hv-gold);
+  background: linear-gradient(180deg, #f6c45f 0%, #e5a32b 100%);
   color: var(--hv-gold-ink);
-  box-shadow: 0 10px 24px -12px rgba(240, 180, 67, 0.55);
+  border-color: rgba(255, 224, 150, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 220, 0.55),
+    0 10px 24px -10px rgba(240, 180, 67, 0.62);
 }
 
 .hv-btn-gold:hover:not(:disabled) {
-  background: var(--hv-gold-hover);
+  background: linear-gradient(180deg, #fbd076 0%, #f0b03b 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 250, 232, 0.7),
+    0 14px 28px -10px rgba(240, 180, 67, 0.72);
 }
 
 .hv-btn-green {
-  background: var(--hv-green);
-  color: #072315;
+  background: linear-gradient(180deg, #4dd992 0%, #2eb573 100%);
+  color: #062113;
+  border-color: rgba(155, 242, 198, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(220, 255, 236, 0.5),
+    0 10px 22px -12px rgba(62, 203, 132, 0.55);
 }
 
 .hv-btn-green:hover:not(:disabled) {
-  filter: brightness(1.07);
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(220, 255, 236, 0.65),
+    0 12px 26px -10px rgba(62, 203, 132, 0.68);
 }
 
 .hv-btn-blue {
-  background: var(--hv-blue);
-  color: #061c33;
+  background: linear-gradient(180deg, #74b7fa 0%, #4693e6 100%);
+  color: #04182d;
+  border-color: rgba(180, 218, 255, 0.42);
 }
 
 .hv-btn-danger {
   background: var(--hv-danger-soft);
   color: var(--hv-danger-text);
-  border-color: rgba(239, 91, 76, 0.38);
+  border-color: rgba(239, 91, 76, 0.36);
 }
 
 .hv-btn-danger:hover:not(:disabled) {
   background: var(--hv-danger);
+  border-color: rgba(255, 165, 155, 0.5);
   color: #fff;
 }
 
 .hv-btn-outline {
-  background: rgba(255, 255, 255, 0.04);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.025));
   color: var(--hv-ink);
   border-color: var(--hv-line-strong);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .hv-btn-outline:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(246, 237, 224, 0.42);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(240, 180, 67, 0.46);
+  color: #fff8eb;
 }
 
 .hv-btn-ghost {
@@ -393,13 +535,32 @@ a {
 
 .hv-btn-ghost:hover:not(:disabled) {
   color: var(--hv-ink);
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.hv-icon-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--hv-line);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--hv-muted);
+  transition: background-color 0.2s, color 0.2s, transform 0.2s var(--hv-ease-bounce), border-color 0.2s;
+}
+
+.hv-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: var(--hv-border-gold);
+  color: var(--hv-ink);
+  transform: rotate(90deg);
 }
 
 .hv-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
 }
 
 .hv-chip {
@@ -407,80 +568,105 @@ a {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 40px;
-  padding: 7px 15px;
+  min-height: 38px;
+  padding: 6px 14px;
   border-radius: var(--hv-r-pill);
   border: 1px solid var(--hv-line);
   background: rgba(255, 255, 255, 0.03);
   color: var(--hv-ink-2);
-  font-size: 0.85rem;
+  font-size: 0.82rem;
   font-weight: 500;
   white-space: nowrap;
-  transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+  transition:
+    background-color 0.2s var(--hv-ease),
+    color 0.2s var(--hv-ease),
+    border-color 0.2s var(--hv-ease),
+    transform 0.16s var(--hv-ease-spring),
+    box-shadow 0.2s var(--hv-ease);
 }
 
 .hv-chip:hover:not(:disabled) {
   border-color: var(--hv-line-strong);
+  background: rgba(255, 255, 255, 0.065);
   color: var(--hv-ink);
+}
+
+.hv-chip:active:not(:disabled) {
+  transform: scale(0.95);
 }
 
 .hv-chip.is-active,
 .hv-chip[aria-selected="true"],
 .hv-chip[aria-pressed="true"] {
-  background: var(--hv-gold);
-  border-color: var(--hv-gold);
+  background: linear-gradient(180deg, #f5c25b 0%, #e4a12a 100%);
+  border-color: rgba(255, 224, 150, 0.52);
   color: var(--hv-gold-ink);
-  font-weight: 600;
+  font-weight: 700;
+  box-shadow: inset 0 1px 0 rgba(255, 248, 220, 0.55), 0 6px 16px -8px rgba(240, 180, 67, 0.55);
 }
 
 .hv-seg {
   display: inline-flex;
-  padding: 4px;
-  gap: 4px;
+  padding: 3px;
+  gap: 3px;
   border-radius: var(--hv-r-pill);
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(0, 0, 0, 0.34);
   border: 1px solid var(--hv-line);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.32);
 }
 
 .hv-seg button {
-  min-height: 38px;
-  padding: 6px 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 14px;
   border-radius: var(--hv-r-pill);
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   font-weight: 500;
   color: var(--hv-muted);
   white-space: nowrap;
-  transition: background-color 0.2s, color 0.2s;
+  transition: background-color 0.22s var(--hv-ease), color 0.2s var(--hv-ease), box-shadow 0.22s var(--hv-ease), transform 0.16s var(--hv-ease-spring);
+}
+
+.hv-seg button:active:not(:disabled) {
+  transform: scale(0.96);
 }
 
 .hv-seg button.is-active,
 .hv-seg button[aria-selected="true"],
 .hv-seg button[aria-pressed="true"] {
-  background: var(--hv-gold);
+  background: linear-gradient(180deg, #f5c25b 0%, #e4a12a 100%);
   color: var(--hv-gold-ink);
-  font-weight: 600;
+  font-weight: 700;
+  box-shadow: inset 0 1px 0 rgba(255, 248, 220, 0.55), 0 4px 14px -6px rgba(240, 180, 67, 0.6);
 }
 
 /* Quantity Stepper */
 .hv-stepper {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  padding: 2px;
+  border-radius: var(--hv-r-pill);
+  background: rgba(0, 0, 0, 0.26);
+  border: 1px solid var(--hv-line);
 }
 
 .hv-round-btn {
   position: relative;
-  width: 38px;
-  height: 38px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   border: 1px solid var(--hv-line-strong);
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.05);
   display: grid;
   place-items: center;
-  font-size: 1.1rem;
+  font-size: 1rem;
   font-weight: 600;
   flex: none;
-  transition: background-color 0.2s, border-color 0.2s;
+  transition: background-color 0.2s, border-color 0.2s, transform 0.16s var(--hv-ease-bounce), color 0.2s;
 }
 
 .hv-round-btn::before {
@@ -490,18 +676,23 @@ a {
 }
 
 .hv-round-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(240, 180, 67, 0.16);
   border-color: var(--hv-gold);
+  color: var(--hv-gold);
+}
+
+.hv-round-btn:active:not(:disabled) {
+  transform: scale(0.9);
 }
 
 .hv-stepper output {
-  min-width: 1.8em;
+  min-width: 1.7em;
   text-align: center;
-  font-weight: 600;
-  font-size: 0.98rem;
+  font-weight: 700;
+  font-size: 0.94rem;
 }
 
-/* 1-Click Stock / Sound Toggle Switch */
+/* 1-Click Toggle Switch */
 .hv-switch {
   display: inline-flex;
   align-items: center;
@@ -523,9 +714,9 @@ a {
   width: 46px;
   height: 26px;
   border-radius: var(--hv-r-pill);
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.14);
   border: 1px solid var(--hv-line-strong);
-  transition: background-color 0.22s, border-color 0.22s;
+  transition: background-color 0.24s var(--hv-ease), border-color 0.24s var(--hv-ease), box-shadow 0.24s var(--hv-ease);
   flex: none;
 }
 
@@ -538,12 +729,14 @@ a {
   height: 20px;
   border-radius: 50%;
   background: var(--hv-ink);
-  transition: transform 0.22s var(--hv-ease), background-color 0.22s;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+  transition: transform 0.26s var(--hv-ease-bounce), background-color 0.22s;
 }
 
 .hv-switch input:checked + .hv-switch-track {
   background: var(--hv-green);
   border-color: var(--hv-green);
+  box-shadow: 0 0 14px -2px rgba(62, 203, 132, 0.45);
 }
 
 .hv-switch input:checked + .hv-switch-track::after {
@@ -564,9 +757,9 @@ a {
 }
 
 .hv-label {
-  font-size: 0.74rem;
-  font-weight: 600;
-  letter-spacing: 0.12em;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.11em;
   text-transform: uppercase;
   color: var(--hv-muted);
 }
@@ -576,14 +769,14 @@ a {
 .hv-textarea {
   width: 100%;
   min-width: 0;
-  min-height: var(--hv-tap);
-  padding: 10px 14px;
-  border-radius: 14px;
+  min-height: 42px;
+  padding: 9px 13px;
+  border-radius: 12px;
   border: 1px solid var(--hv-line-strong);
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(0, 0, 0, 0.28);
   color: var(--hv-ink);
-  font-size: 0.94rem;
-  transition: border-color 0.2s, background-color 0.2s;
+  font-size: 0.9rem;
+  transition: border-color 0.2s var(--hv-ease), background-color 0.2s var(--hv-ease), box-shadow 0.2s var(--hv-ease);
 }
 
 .hv-select option {
@@ -606,7 +799,8 @@ a {
 .hv-textarea:focus {
   outline: none;
   border-color: var(--hv-gold);
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: 0 0 0 3px rgba(240, 180, 67, 0.14);
 }
 
 .hv-input.is-invalid,
@@ -618,48 +812,50 @@ a {
 .hv-search {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: var(--hv-tap);
-  padding: 0 14px;
-  border-radius: 14px;
+  gap: 9px;
+  min-height: 42px;
+  padding: 0 13px;
+  border-radius: 12px;
   border: 1px solid var(--hv-line-strong);
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(0, 0, 0, 0.28);
   color: var(--hv-muted);
-  transition: border-color 0.2s;
+  transition: border-color 0.2s var(--hv-ease), box-shadow 0.2s var(--hv-ease);
 }
 
 .hv-search:focus-within {
   border-color: var(--hv-gold);
+  box-shadow: 0 0 0 3px rgba(240, 180, 67, 0.12);
 }
 
 .hv-search input {
   flex: 1;
   min-width: 0;
-  min-height: 42px;
+  min-height: 40px;
   border: 0;
   outline: none;
   background: none;
   color: var(--hv-ink);
-  font-size: 0.94rem;
+  font-size: 0.9rem;
 }
 
 /* ---------------- Cards, KPI Tiles & Dish Thumbnails ---------------- */
 .hv-card {
-  background: var(--hv-surface-1);
+  position: relative;
+  background: linear-gradient(180deg, rgba(34, 26, 22, 0.94) 0%, rgba(25, 19, 16, 0.97) 100%);
   border: 1px solid var(--hv-line);
   border-radius: var(--hv-r-lg);
-  padding: 18px;
+  padding: 16px;
   box-shadow: var(--hv-shadow-sm);
 }
 
 .hv-kpi-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
-  gap: 14px;
+  gap: 12px;
 }
 
 .hv-kpi-card {
-  background: var(--hv-surface-1);
+  background: linear-gradient(180deg, rgba(34, 26, 22, 0.92), rgba(24, 18, 15, 0.95));
   border: 1px solid var(--hv-line);
   border-radius: var(--hv-r-md);
   padding: 16px 18px;
@@ -675,24 +871,25 @@ a {
 }
 
 .hv-kpi-value {
-  font-size: clamp(1.35rem, 2vw, 1.75rem);
+  font-size: clamp(1.32rem, 2vw, 1.72rem);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--hv-ink);
 }
 
 .hv-kpi-sub {
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   color: var(--hv-muted);
 }
 
-/* Dish Thumbnail (supports RGBA cutout spotlight matching v5 landing/sheet) */
+/* Dish Thumbnail */
 .hv-thumb {
   width: 52px;
   height: 52px;
   border-radius: 12px;
   overflow: hidden;
   background: var(--hv-well);
+  border: 1px solid rgba(247, 239, 227, 0.08);
   flex: none;
   display: grid;
   place-items: center;
@@ -705,12 +902,12 @@ a {
 }
 
 .hv-thumb.is-cutout {
-  background: radial-gradient(circle at 50% 50%, #4e3220, #160f0c 82%);
+  background: radial-gradient(circle at 50% 50%, #523320, #140e0b 84%);
 }
 
 .hv-thumb.is-cutout img {
   object-fit: contain;
-  padding: 4px;
+  padding: 3px;
 }
 
 /* ---------------- Status Badges, SLA Timers & Alert Banners ---------------- */
@@ -718,28 +915,32 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 10px;
+  padding: 3px 9px;
   border-radius: var(--hv-r-pill);
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1.2;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.25;
   white-space: nowrap;
+  letter-spacing: 0.01em;
 }
 
 .hv-badge-pending {
-  background: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(247, 239, 227, 0.14);
   color: var(--hv-ink);
 }
 
 .hv-badge-cooking,
 .hv-badge-payment {
   background: var(--hv-amber-soft);
+  border: 1px solid rgba(245, 158, 11, 0.34);
   color: var(--hv-amber-text);
 }
 
 .hv-badge-ready,
 .hv-badge-reserved {
   background: var(--hv-blue-soft);
+  border: 1px solid rgba(93, 169, 246, 0.34);
   color: var(--hv-blue-text);
 }
 
@@ -747,17 +948,20 @@ a {
 .hv-badge-instock,
 .hv-badge-occupied {
   background: var(--hv-green-soft);
+  border: 1px solid rgba(62, 203, 132, 0.34);
   color: var(--hv-green-text);
 }
 
 .hv-badge-cancelled,
 .hv-badge-soldout {
   background: var(--hv-danger-soft);
+  border: 1px solid rgba(239, 91, 76, 0.34);
   color: var(--hv-danger-text);
 }
 
 .hv-badge-empty {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(247, 239, 227, 0.08);
   color: var(--hv-muted);
 }
 
@@ -765,39 +969,64 @@ a {
 .hv-sla {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 4px 10px;
   border-radius: var(--hv-r-pill);
-  font-size: 0.8rem;
+  font-size: 0.77rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hv-sla::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
 }
 
 .hv-sla-ok {
   background: var(--hv-green-soft);
+  border: 1px solid rgba(62, 203, 132, 0.32);
   color: var(--hv-green-text);
 }
 
 .hv-sla-warn {
   background: var(--hv-amber-soft);
+  border: 1px solid rgba(245, 158, 11, 0.38);
   color: var(--hv-amber-text);
 }
 
 .hv-sla-late {
-  background: var(--hv-danger);
+  background: linear-gradient(180deg, #f16152, #cf3929);
+  border: 1px solid rgba(255, 175, 166, 0.45);
   color: #fff;
-  animation: hvPulse 1.1s ease-in-out infinite;
+  box-shadow: 0 4px 14px -4px rgba(239, 91, 76, 0.65);
+  animation: hvPulse 1.15s ease-in-out infinite;
 }
 
 /* Customer Note Highlight (Kitchen & Hall) */
 .hv-note-callout {
-  padding: 7px 11px;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 6px;
+  padding: 7px 10px;
   border-radius: 10px;
-  background: rgba(240, 180, 67, 0.13);
+  background: linear-gradient(90deg, rgba(240, 180, 67, 0.14), rgba(240, 180, 67, 0.06));
+  border: 1px solid rgba(240, 180, 67, 0.22);
   border-left: 3px solid var(--hv-gold);
-  color: #fde3a7;
-  font-size: 0.84rem;
+  color: #fde6b0;
+  font-size: 0.8rem;
   font-weight: 500;
+  line-height: 1.38;
+}
+
+.hv-note-callout .hv-mi {
+  margin-top: 1px;
+  color: var(--hv-gold);
 }
 
 /* Pulsing Customer Service Alert Banner (Hall & POS) */
@@ -807,15 +1036,21 @@ a {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 12px 16px;
+  padding: 12px 15px;
   border-radius: var(--hv-r-md);
-  background: linear-gradient(90deg, rgba(226, 82, 43, 0.24), rgba(240, 180, 67, 0.18));
-  border: 1px solid rgba(240, 180, 67, 0.5);
+  background: linear-gradient(100deg, rgba(226, 82, 43, 0.22), rgba(240, 180, 67, 0.14));
+  border: 1px solid rgba(240, 180, 67, 0.46);
+  box-shadow: 0 10px 24px -14px rgba(226, 82, 43, 0.55);
 }
 
 @keyframes hvPulse {
   0%, 100% { opacity: 1; }
-  50% { opacity: 0.62; }
+  50% { opacity: 0.66; }
+}
+
+@keyframes hvCardIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: none; }
 }
 
 /* ---------------- Operational Data Tables ---------------- */
@@ -824,34 +1059,34 @@ a {
   overflow-x: auto;
   border-radius: var(--hv-r-md);
   border: 1px solid var(--hv-line);
-  background: var(--hv-surface-1);
+  background: rgba(12, 9, 8, 0.6);
 }
 
 .hv-table {
   width: 100%;
   border-collapse: collapse;
   text-align: left;
-  font-size: 0.88rem;
+  font-size: 0.86rem;
 }
 
 .hv-table th {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: 12px 14px;
+  padding: 11px 14px;
   background: var(--hv-surface-2);
   color: var(--hv-muted);
-  font-size: 0.74rem;
-  font-weight: 600;
-  letter-spacing: 0.1em;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   border-bottom: 1px solid var(--hv-line);
   white-space: nowrap;
 }
 
 .hv-table td {
-  padding: 12px 14px;
-  border-bottom: 1px solid rgba(246, 237, 224, 0.08);
+  padding: 11px 14px;
+  border-bottom: 1px solid rgba(247, 239, 227, 0.065);
   vertical-align: middle;
 }
 
@@ -860,7 +1095,7 @@ a {
 }
 
 .hv-table tbody tr:hover {
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(240, 180, 67, 0.04);
 }
 
 .hv-table .is-right {
@@ -878,6 +1113,18 @@ a {
   justify-content: center;
   gap: 10px;
   color: var(--hv-muted);
+  border-style: dashed;
+}
+
+.hv-empty-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  background: rgba(240, 180, 67, 0.1);
+  border: 1px solid rgba(240, 180, 67, 0.24);
+  color: var(--hv-gold);
 }
 
 .hv-fallback-wrap {
@@ -891,8 +1138,8 @@ a {
 }
 
 .hv-fallback-title {
-  font-size: 1.6rem;
-  font-weight: 600;
+  font-size: 1.5rem;
+  font-weight: 700;
   color: var(--hv-ink);
 }
 
@@ -904,28 +1151,28 @@ a {
   margin-top: 10px;
 }
 
-/* ---------------- Native Modal <dialog> (Modern Web Guidance Compliant) ---------------- */
+/* ---------------- Native Modal <dialog> ---------------- */
 dialog.hv-dialog {
   margin: auto;
   padding: 0;
-  border: 1px solid var(--hv-line-strong);
+  border: 1px solid rgba(240, 180, 67, 0.28);
   border-radius: var(--hv-r-xl);
   width: min(560px, 94vw);
   max-height: min(88vh, 88dvh);
-  background: var(--hv-surface-1);
+  background: linear-gradient(180deg, #211915, #18120f);
   color: var(--hv-ink);
   box-shadow: var(--hv-shadow-lg);
   overflow: auto;
 }
 
 dialog.hv-dialog.is-wide {
-  width: min(840px, 95vw);
+  width: min(860px, 95vw);
 }
 
-/* Scope display strictly to [open] so closed <dialog> never renders */
 dialog.hv-dialog[open] {
   display: flex;
   flex-direction: column;
+  animation: hvCardIn 0.24s var(--hv-ease-spring);
 }
 
 dialog:modal {
@@ -935,17 +1182,17 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background: rgba(10, 6, 4, 0.72);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  background: rgba(8, 5, 4, 0.76);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
 }
 
 .hv-dialog-head {
   position: sticky;
   top: 0;
   z-index: 2;
-  padding: 18px 22px;
-  background: var(--hv-surface-1);
+  padding: 16px 20px;
+  background: rgba(30, 22, 18, 0.96);
   border-bottom: 1px solid var(--hv-line);
   display: flex;
   align-items: center;
@@ -955,23 +1202,23 @@ dialog::backdrop {
 
 .hv-dialog-head h2,
 .hv-dialog-head h1 {
-  font-size: 1.2rem;
-  font-weight: 600;
+  font-size: 1.12rem;
+  font-weight: 700;
 }
 
 .hv-dialog-body {
-  padding: 20px 22px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .hv-dialog-foot {
   position: sticky;
   bottom: 0;
   z-index: 2;
-  padding: 14px 22px;
-  background: var(--hv-surface-1);
+  padding: 13px 20px;
+  background: rgba(24, 18, 15, 0.97);
   border-top: 1px solid var(--hv-line);
   display: flex;
   align-items: center;
@@ -984,7 +1231,7 @@ dialog::backdrop {
 .hv-toast-stack {
   position: fixed;
   inset: auto 18px 18px auto;
-  z-index: 9999;
+  z-index: 100100;
   margin: 0;
   padding: 0;
   border: 0;
@@ -992,7 +1239,7 @@ dialog::backdrop {
   color: var(--hv-ink);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
   width: min(380px, calc(100vw - 32px));
   pointer-events: none;
 }
@@ -1013,14 +1260,16 @@ dialog::backdrop {
   align-items: flex-start;
   gap: 10px;
   padding: 12px 14px;
-  border-radius: 16px;
-  background: var(--hv-surface-2);
+  border-radius: 14px;
+  background: rgba(34, 26, 22, 0.96);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   border: 1px solid var(--hv-line-strong);
   border-left: 4px solid var(--hv-gold);
-  box-shadow: 0 18px 36px -14px rgba(0, 0, 0, 0.8);
-  font-size: 0.88rem;
+  box-shadow: 0 18px 36px -14px rgba(0, 0, 0, 0.85);
+  font-size: 0.86rem;
   line-height: 1.4;
-  animation: hvToastIn 0.24s var(--hv-ease);
+  animation: hvToastIn 0.24s var(--hv-ease-spring);
 }
 
 .hv-toast.is-success {
@@ -1061,7 +1310,7 @@ dialog::backdrop {
 @keyframes hvToastIn {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(12px) scale(0.96);
   }
   to {
     opacity: 1;
@@ -1069,8 +1318,89 @@ dialog::backdrop {
   }
 }
 
+/* ---------------- Customer Preference & Topping Badges (KDS / Hall / POS) ---------------- */
+.hv-mods-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.hv-mod-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 10px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.28;
+  letter-spacing: 0.01em;
+}
+
+.hv-mod-pill .hv-mi {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.3;
+}
+
+.hv-mod-pill.is-excl {
+  background: rgba(239, 91, 76, 0.2);
+  border: 1px solid rgba(255, 130, 116, 0.48);
+  color: #ffc0b9;
+}
+
+.hv-mod-pill.is-pref {
+  background: rgba(240, 180, 67, 0.18);
+  border: 1px solid rgba(240, 180, 67, 0.44);
+  color: #ffe6ae;
+}
+
+.hv-mod-pill.is-top {
+  background: rgba(62, 203, 132, 0.18);
+  border: 1px solid rgba(95, 211, 155, 0.44);
+  color: #a6f4cd;
+}
+
+.hv-mod-price {
+  opacity: 0.92;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 /* ---------------- Responsive & Print Base Helpers ---------------- */
+@media (max-width: 1180px) {
+  .hv-topbar {
+    flex-wrap: wrap;
+  }
+  .hv-topbar-end {
+    flex-wrap: wrap;
+  }
+}
+
 @media (max-width: 640px) {
+  .hv-topbar {
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .hv-topbar-brand {
+    flex: 1 1 auto;
+  }
+
+  .hv-topbar-end {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .hv-screen-nav {
+    order: 3;
+    width: 100%;
+  }
+
   dialog.hv-dialog {
     width: 100vw;
     max-width: 100vw;
@@ -1086,10 +1416,25 @@ dialog::backdrop {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .hv-mi-ring,
+  .hv-mi-pulse,
+  .hv-ws-badge.is-online::before,
+  .hv-ws-badge.is-reconnecting::before,
+  .hv-sla-late,
+  .kds-ticket.is-late::before,
+  .kds-ticket.is-new,
+  .pos-t-alert-dot,
+  dialog.hv-dialog[open],
+  .hv-toast {
+    animation: none !important;
+  }
+
+  .hv-btn::after {
+    display: none !important;
+  }
+
   *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -1114,41 +1459,3 @@ dialog::backdrop {
     display: none !important;
   }
 }
-
-/* ---------------- Customer Preference & Topping Badges (KDS / Hall / POS) ---------------- */
-.hv-mods-wrap {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 7px;
-}
-
-.hv-mod-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  line-height: 1.25;
-}
-
-.hv-mod-pill.is-excl {
-  background: rgba(239, 91, 76, 0.22);
-  border: 1px solid rgba(255, 130, 116, 0.52);
-  color: #ffb4ab;
-}
-
-.hv-mod-pill.is-pref {
-  background: rgba(240, 180, 67, 0.2);
-  border: 1px solid rgba(240, 180, 67, 0.5);
-  color: #ffe2a4;
-}
-
-.hv-mod-pill.is-top {
-  background: rgba(69, 196, 134, 0.2);
-  border: 1px solid rgba(95, 211, 155, 0.5);
-  color: #9ff0c6;
-}
-

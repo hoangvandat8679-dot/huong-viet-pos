@@ -1010,6 +1010,8 @@ function openSheet(id, mode, editLineKey = null) {
     selectedMods: initModIds,
     customNote: initNote,
     profile,
+    dish: it,
+    lastFlash: [],
   };
 
   const img = $("#ds-img");
@@ -1022,18 +1024,115 @@ function openSheet(id, mode, editLineKey = null) {
   $("#ds-price").textContent = vnd(it.price);
   $("#ds-desc").textContent = it.desc;
   $("#ds-remove").hidden = !had;
+  if ($("#ds-remove-row")) $("#ds-remove-row").hidden = !had;
   if ($("#ds-item-note")) $("#ds-item-note").value = initNote;
 
+  renderQuickNoteChips(it);
   renderSheetOptions();
   updateSheet();
+  setDsJumpActive("prefs", false);
   follower.classList.remove("on");
   if (!sheet.open) sheet.showModal();
+  const bodyEl = $("#ds-body");
+  if (bodyEl) bodyEl.scrollTop = 0;
   sheet.scrollTop = 0;
+  animateDsOpen();
 }
+
+const DS_ICONS = {
+  ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
+  flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+  sparkle: '<path d="M12 3v3m0 12v3M3 12h3m12 0h3m-3.6-6.4-2.1 2.1M7.7 16.3l-2.1 2.1m0-12.8 2.1 2.1m8.6 8.6 2.1 2.1"/>',
+  minus: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
+  drop: '<path d="M12 2.7l5.66 5.66a8 8 0 1 1-11.31 0z"/>',
+  swap: '<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  sliders: '<line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>',
+};
+
+function dsSvg(name, size = 14, cls = "") {
+  const path = DS_ICONS[name] || DS_ICONS.sparkle;
+  return `<svg class="ds-svg${cls ? " " + cls : ""}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+}
+
+function prefIconName(id = "") {
+  const k = String(id).toLowerCase();
+  if (k === "them-cay") return "flame";
+  if (k.startsWith("no-") || k.startsWith("khong-")) return "ban";
+  if (k.startsWith("it-")) return "minus";
+  if (k.startsWith("nuoc-trong") || k.startsWith("nuoc-beo") || k === "da-rieng") return "drop";
+  if (k.startsWith("them-") || k.startsWith("nhieu-")) return "sparkle";
+  return "swap";
+}
+
+function getQuickNotesForDish(dish) {
+  const tab = String(dish?.tab || "").toLowerCase();
+  const cat = String(dish?.cat || "").toLowerCase();
+  if (tab.includes("uống") || tab.includes("tráng miệng") || cat.includes("cà phê") || cat.includes("chè")) {
+    return ["Mang ra trước", "Ít ngọt hơn", "Không ống hút", "Tách đá riêng"];
+  }
+  return ["Để riêng nước chấm", "Mang lên trước", "Nước thật nóng", "Không mì chính"];
+}
+
+function renderQuickNoteChips(dish) {
+  const wrap = $("#ds-quick-notes");
+  if (!wrap) return;
+  const val = ($("#ds-item-note")?.value || sheetCtx?.customNote || "").toLowerCase();
+  wrap.innerHTML = getQuickNotesForDish(dish)
+    .map((label) => {
+      const on = val.includes(label.toLowerCase());
+      return `<button type="button" class="ds-qnote-chip${on ? " on" : ""}" data-qnote="${esc(label)}" aria-pressed="${on}">${on ? "✓ " : ""}${esc(label)}</button>`;
+    })
+    .join("");
+}
+
+function pulseEl(el, keyframes, duration = 260) {
+  if (reduced || !el || typeof el.animate !== "function") return;
+  try { el.animate(keyframes, { duration, easing: "cubic-bezier(.22,1,.36,1)" }); } catch {}
+}
+
+function animateDsOpen() {
+  if (reduced) return;
+  const items = $$("#ds-prefs .ds-pref-chip, #ds-toppings .ds-top-btn").slice(0, 14);
+  items.forEach((el, idx) => {
+    if (typeof el.animate !== "function") return;
+    try {
+      el.animate(
+        [{ opacity: 0.01, transform: "translateY(8px) scale(.98)" }, { opacity: 1, transform: "translateY(0) scale(1)" }],
+        { duration: 240, delay: Math.min(idx * 20, 180), easing: "cubic-bezier(.22,1,.36,1)", fill: "backwards" }
+      );
+    } catch {}
+  });
+}
+
+function setDsJumpActive(key, doScroll = true) {
+  const nav = $("#ds-jump");
+  if (!nav) return;
+  const keys = ["prefs", "toppings", "note"];
+  const idx = Math.max(0, keys.indexOf(key));
+  nav.dataset.active = keys[idx];
+  $$(".ds-jump-btn", nav).forEach((b) => {
+    const isOn = b.dataset.jump === keys[idx];
+    b.classList.toggle("on", isOn);
+    b.setAttribute("aria-current", isOn ? "true" : "false");
+  });
+  if (doScroll) {
+    const target = key === "prefs" ? $("#ds-prefs-sec") : key === "toppings" ? $("#ds-toppings-sec") : $("#ds-note-sec");
+    if (target) target.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "start" });
+  }
+}
+
+$("#ds-jump")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-jump]");
+  if (btn) setDsJumpActive(btn.dataset.jump, true);
+});
 
 function renderSheetOptions() {
   if (!sheetCtx) return;
-  const { profile, selectedMods } = sheetCtx;
+  const { profile, selectedMods, lastFlash } = sheetCtx;
+  const flashSet = new Set(lastFlash || []);
+  sheetCtx.lastFlash = [];
   const M = getModsApi();
 
   const prefsSec = $("#ds-prefs-sec");
@@ -1041,11 +1140,18 @@ function renderSheetOptions() {
   if (prefsSec && prefsWrap) {
     const prefs = profile.prefs || [];
     prefsSec.hidden = prefs.length === 0;
-    if ($("#ds-prefs-title")) $("#ds-prefs-title").textContent = profile.prefTitle || "Tùy chọn khẩu vị";
+    const rawTitle = (profile.prefTitle || "Tùy chọn khẩu vị").replace(/\s*\(miễn phí\)\s*/i, "");
+    if ($("#ds-prefs-title")) $("#ds-prefs-title").textContent = rawTitle;
+    if ($("#ds-jump-prefs")) $("#ds-jump-prefs").hidden = prefs.length === 0;
     prefsWrap.innerHTML = prefs
       .map((p) => {
         const on = selectedMods.has(p.id);
-        return `<button type="button" class="ds-pref-chip${on ? " on" : ""}" data-mod-id="${esc(p.id)}" aria-pressed="${on}">${on ? "✓ " : ""}${esc(p.label)}</button>`;
+        const flashed = flashSet.has(p.id);
+        const ic = prefIconName(p.id);
+        return `<button type="button" class="ds-pref-chip${on ? " on" : ""}${flashed ? " is-cleared" : ""}" data-mod-id="${esc(p.id)}" aria-pressed="${on}">
+          <span class="ds-pref-ic" aria-hidden="true">${on ? dsSvg("check", 14, "ic-check") : dsSvg(ic, 14)}</span>
+          <span class="ds-pref-lbl">${esc(p.label)}</span>
+        </button>`;
       })
       .join("");
   }
@@ -1055,17 +1161,32 @@ function renderSheetOptions() {
   if (topSec && topWrap) {
     const tops = profile.toppings || [];
     topSec.hidden = tops.length === 0;
-    if ($("#ds-toppings-title")) $("#ds-toppings-title").textContent = profile.toppingTitle || "Thêm Topping & Ăn kèm";
-    topWrap.innerHTML = tops
-      .map((t) => {
-        const on = selectedMods.has(t.id);
-        const free = (Number(t.price) || 0) <= 0;
-        return `<button type="button" class="ds-top-btn${on ? " on" : ""}" data-mod-id="${esc(t.id)}" aria-pressed="${on}">
-          <span class="ds-top-left"><i class="ds-top-check" aria-hidden="true">${on ? "✓" : ""}</i><span>${esc(t.label)}</span></span>
-          <span class="ds-top-price${free ? " is-free" : ""}">${esc(M.formatVndShort(t.price))}</span>
-        </button>`;
-      })
-      .join("");
+    const rawTopTitle = (profile.toppingTitle || "Topping & Ăn kèm").replace(/^Thêm\s+/i, "").replace(/\s*\(Miễn phí\s*\/\s*Tính phí\)\s*/i, "");
+    if ($("#ds-toppings-title")) $("#ds-toppings-title").textContent = rawTopTitle || "Topping & Ăn kèm";
+    if ($("#ds-jump-toppings")) $("#ds-jump-toppings").hidden = tops.length === 0;
+
+    const freeTops = tops.filter((t) => (Number(t.price) || 0) <= 0);
+    const paidTops = tops.filter((t) => (Number(t.price) || 0) > 0);
+    const renderRow = (t) => {
+      const on = selectedMods.has(t.id);
+      const free = (Number(t.price) || 0) <= 0;
+      return `<button type="button" class="ds-top-btn${on ? " on" : ""}${free ? " is-free-item" : " is-paid-item"}" data-mod-id="${esc(t.id)}" aria-pressed="${on}">
+        <span class="ds-top-left">
+          <i class="ds-top-check" aria-hidden="true">${on ? dsSvg("check", 13, "ic-check") : dsSvg("plus", 13, "ic-plus")}</i>
+          <span class="ds-top-lbl">${esc(t.label)}</span>
+        </span>
+        <span class="ds-top-price${free ? " is-free" : ""}">${esc(M.formatVndShort(t.price))}</span>
+      </button>`;
+    };
+
+    const chunks = [];
+    if (freeTops.length) {
+      chunks.push(`<div class="ds-top-group"><p class="ds-top-sub"><span class="ds-sub-dot is-free" aria-hidden="true"></span>Kèm thêm miễn phí</p><div class="ds-top-grid">${freeTops.map(renderRow).join("")}</div></div>`);
+    }
+    if (paidTops.length) {
+      chunks.push(`<div class="ds-top-group"><p class="ds-top-sub"><span class="ds-sub-dot is-paid" aria-hidden="true"></span>Gọi thêm (Tính phí)</p><div class="ds-top-grid">${paidTops.map(renderRow).join("")}</div></div>`);
+    }
+    topWrap.innerHTML = chunks.join("");
   }
 }
 
@@ -1074,16 +1195,24 @@ function toggleSheetModifier(modId) {
   const M = getModsApi();
   const def = M.getModifierById(modId);
   if (!def) return;
+  const cleared = [];
   if (sheetCtx.selectedMods.has(modId)) {
     sheetCtx.selectedMods.delete(modId);
   } else {
     if (Array.isArray(def.excl)) {
-      for (const ex of def.excl) sheetCtx.selectedMods.delete(ex);
+      for (const ex of def.excl) {
+        if (sheetCtx.selectedMods.delete(ex)) cleared.push(ex);
+      }
     }
     sheetCtx.selectedMods.add(modId);
   }
+  sheetCtx.lastFlash = cleared;
   renderSheetOptions();
   updateSheet();
+  const activeBtn = sheet.querySelector(`[data-mod-id="${CSS.escape ? CSS.escape(modId) : modId}"]`);
+  if (activeBtn && sheetCtx.selectedMods.has(modId)) {
+    pulseEl(activeBtn, [{ transform: "scale(.95)" }, { transform: "scale(1.03)" }, { transform: "scale(1)" }], 220);
+  }
 }
 
 $("#ds-prefs")?.addEventListener("click", (e) => {
@@ -1094,18 +1223,80 @@ $("#ds-toppings")?.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-mod-id]");
   if (btn) toggleSheetModifier(btn.getAttribute("data-mod-id"));
 });
+$("#ds-quick-notes")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-qnote]");
+  if (!btn || !sheetCtx) return;
+  const phrase = btn.getAttribute("data-qnote") || "";
+  const inp = $("#ds-item-note");
+  if (!inp || !phrase) return;
+  const parts = inp.value.split(",").map((s) => s.trim()).filter(Boolean);
+  const idx = parts.findIndex((p) => p.toLowerCase() === phrase.toLowerCase());
+  if (idx >= 0) parts.splice(idx, 1);
+  else parts.push(phrase);
+  inp.value = parts.join(", ").slice(0, 140);
+  sheetCtx.customNote = inp.value;
+  renderQuickNoteChips(sheetCtx.dish);
+  updateSheet();
+  pulseEl(btn, [{ transform: "scale(.94)" }, { transform: "scale(1.04)" }, { transform: "scale(1)" }], 200);
+});
 $("#ds-item-note")?.addEventListener("input", (e) => {
-  if (sheetCtx) sheetCtx.customNote = e.target.value;
+  if (!sheetCtx) return;
+  sheetCtx.customNote = e.target.value;
+  renderQuickNoteChips(sheetCtx.dish);
+  updateSheet();
+});
+$("#ds-note-clear")?.addEventListener("click", () => {
+  const inp = $("#ds-item-note");
+  if (!inp || !sheetCtx) return;
+  inp.value = "";
+  sheetCtx.customNote = "";
+  renderQuickNoteChips(sheetCtx.dish);
+  updateSheet();
+  inp.focus();
+});
+$("#ds-summary-reset")?.addEventListener("click", () => {
+  if (!sheetCtx) return;
+  sheetCtx.selectedMods.clear();
+  sheetCtx.customNote = "";
+  if ($("#ds-item-note")) $("#ds-item-note").value = "";
+  renderQuickNoteChips(sheetCtx.dish);
+  renderSheetOptions();
+  updateSheet();
 });
 
 function updateSheet() {
   if (!sheetCtx) return;
-  const { id, qty, had, mode, selectedMods } = sheetCtx;
+  const { id, qty, had, mode, selectedMods, profile } = sheetCtx;
   const it = getItem(id);
   const avail = isAvail(it);
   const M = getModsApi();
   const extra = M.calcExtraPrice([...selectedMods]);
   const unitPrice = (it?.price || 0) + extra;
+
+  const prefCnt = (profile?.prefs || []).filter((p) => selectedMods.has(p.id)).length;
+  const topCnt = (profile?.toppings || []).filter((t) => selectedMods.has(t.id)).length;
+  const noteText = ($("#ds-item-note") ? $("#ds-item-note").value : sheetCtx.customNote || "").trim();
+  const noteCnt = noteText ? 1 : 0;
+
+  if ($("#ds-cnt-prefs")) { $("#ds-cnt-prefs").textContent = String(prefCnt); $("#ds-cnt-prefs").hidden = prefCnt === 0; }
+  if ($("#ds-cnt-toppings")) { $("#ds-cnt-toppings").textContent = String(topCnt); $("#ds-cnt-toppings").hidden = topCnt === 0; }
+  if ($("#ds-cnt-note")) { $("#ds-cnt-note").textContent = "1"; $("#ds-cnt-note").hidden = noteCnt === 0; }
+  if ($("#ds-note-clear")) $("#ds-note-clear").hidden = !noteText;
+
+  const sumBar = $("#ds-summary-bar");
+  const sumTxt = $("#ds-summary-text");
+  const totalSelected = prefCnt + topCnt;
+  if (sumBar && sumTxt) {
+    const showSum = totalSelected > 0 || noteCnt > 0;
+    sumBar.hidden = !showSum;
+    if (showSum) {
+      const segs = [];
+      if (totalSelected > 0) segs.push(`Đã chọn ${totalSelected} tùy chọn`);
+      if (noteCnt > 0) segs.push("Có ghi chú");
+      const deltaStr = extra > 0 ? ` · +${Math.round(extra * qty).toLocaleString("vi-VN")}đ` : " · Miễn phí";
+      sumTxt.textContent = segs.join(" · ") + (totalSelected > 0 ? deltaStr : "");
+    }
+  }
 
   $("#ds-qty").textContent = qty;
   $("#ds-total").textContent = vnd(unitPrice * qty);
@@ -1117,7 +1308,7 @@ function updateSheet() {
     : had
     ? "Cập nhật · "
     : mode === "order"
-    ? "Thêm vào giỏ · "
+    ? "Thêm · "
     : "Xác nhận · ";
 }
 
@@ -1129,11 +1320,13 @@ $("#ds-minus").onclick = () => {
   if (!sheetCtx) return;
   sheetCtx.qty = Math.max(1, sheetCtx.qty - 1);
   updateSheet();
+  pulseEl($("#ds-qty"), [{ transform: "scale(.84)" }, { transform: "scale(1.12)" }, { transform: "scale(1)" }], 220);
 };
 $("#ds-plus").onclick = () => {
   if (!sheetCtx || !isAvail(getItem(sheetCtx.id))) return;
   sheetCtx.qty = Math.min(30, sheetCtx.qty + 1);
   updateSheet();
+  pulseEl($("#ds-qty"), [{ transform: "scale(.84)" }, { transform: "scale(1.14)" }, { transform: "scale(1)" }], 220);
 };
 $("#ds-confirm").onclick = () => {
   if (!sheetCtx) return;
@@ -1308,13 +1501,24 @@ function renderGrid() {
       <div class="ov-info">
         <h4>${esc(it.name)}</h4>
         <p>${esc(it.portion)}</p>
-        ${avail ? `<button type="button" class="ov-cust-btn" data-customize="${esc(it.id)}">Tùy chọn · Topping</button>` : ""}
+        ${avail ? `<button type="button" class="ov-cust-btn" data-customize="${esc(it.id)}">${dsSvg("sliders", 11)}<span>Tùy chọn</span></button>` : ""}
         ${modsHint ? `<div class="ov-card-mods">${esc(modsHint)}</div>` : ""}
         <div class="ov-row"><strong>${vnd(it.price)}</strong><div class="ov-step">${stepHTML(totalQ, it, true)}</div></div>
       </div>
     </article>`;
   }).join("");
   $("#ov-none").hidden = list.length > 0;
+  if (!reduced) {
+    $$(".ov-card", grid).slice(0, 12).forEach((card, i) => {
+      if (typeof card.animate !== "function") return;
+      try {
+        card.animate(
+          [{ opacity: 0.01, transform: "translateY(10px) scale(.985)" }, { opacity: 1, transform: "translateY(0) scale(1)" }],
+          { duration: 260, delay: Math.min(i * 22, 200), easing: "cubic-bezier(.22,1,.36,1)", fill: "backwards" }
+        );
+      } catch {}
+    });
+  }
 }
 
 function bumpCardDish(itemId, delta) {
@@ -1352,6 +1556,9 @@ function bumpCardDish(itemId, delta) {
     }
   }
   renderOrder();
+  const cardEl = grid.querySelector(`.ov-card[data-id="${CSS.escape ? CSS.escape(itemId) : itemId}"]`);
+  if (cardEl) pulseEl(cardEl, [{ transform: "scale(.975)" }, { transform: "scale(1.015)" }, { transform: "scale(1)" }], 220);
+  if ($("#ov-cart-badge")) pulseEl($("#ov-cart-badge"), [{ transform: "scale(1)" }, { transform: "scale(1.32)" }, { transform: "scale(1)" }], 260);
 }
 
 function bumpCartLine(lineKey, delta) {
@@ -1421,8 +1628,11 @@ const billTotal = () => {
 function setCartDrawerTab(tabName) {
   activeCartTab = tabName === "history" ? "history" : "cart";
   const isHist = activeCartTab === "history";
-  $("#ov-tab-cart")?.classList.toggle("on", !isHist);
-  $("#ov-tab-hist")?.classList.toggle("on", isHist);
+  const tabsWrap = $("#ov-cart-tabs");
+  if (tabsWrap) tabsWrap.dataset.active = activeCartTab;
+  const tabCart = $("#ov-tab-cart"), tabHist = $("#ov-tab-hist");
+  if (tabCart) { tabCart.classList.toggle("on", !isHist); tabCart.setAttribute("aria-selected", String(!isHist)); }
+  if (tabHist) { tabHist.classList.toggle("on", isHist); tabHist.setAttribute("aria-selected", String(isHist)); }
   if ($("#ov-pane-cart")) $("#ov-pane-cart").hidden = isHist;
   if ($("#ov-rounds")) {
     if (isHist) {
@@ -1694,6 +1904,19 @@ function openServiceDialog() {
   if ($("#sv-table-label")) $("#sv-table-label").textContent = `· Bàn ${table}`;
   if ($("#sv-custom-input")) $("#sv-custom-input").value = "";
   if (!serviceSheet.open) serviceSheet.showModal();
+  if (!reduced) {
+    const emb = serviceSheet.querySelector(".sv-emblem");
+    if (emb) pulseEl(emb, [{ transform: "rotate(0)" }, { transform: "rotate(-16deg)" }, { transform: "rotate(14deg)" }, { transform: "rotate(-8deg)" }, { transform: "rotate(0)" }], 480);
+    $$(".sv-preset-btn", serviceSheet).forEach((btn, i) => {
+      if (typeof btn.animate !== "function") return;
+      try {
+        btn.animate(
+          [{ opacity: 0.01, transform: "translateY(8px)" }, { opacity: 1, transform: "translateY(0)" }],
+          { duration: 220, delay: i * 32, easing: "cubic-bezier(.22,1,.36,1)", fill: "backwards" }
+        );
+      } catch {}
+    });
+  }
 }
 
 $("#sv-presets")?.addEventListener("click", (e) => {
@@ -1849,6 +2072,8 @@ async function route() {
     renderGrid();
     renderOrder();
     renderRounds();
+    const ovTopEl = $(".ov-top", view);
+    if (ovTopEl) view.style.setProperty("--ov-top-h", `${ovTopEl.offsetHeight}px`);
     if (!wasOn) view.scrollTop = 0;
     if (!bootstrapDone) return; // initBackend() will reconcile table binding immediately after bootstrap
 

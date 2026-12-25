@@ -1,11 +1,12 @@
 /* ==========================================================================
    Hương Việt — Hall / Runner Delivery & Alert Screen Styles (hall.css)
+   Hallmark · Impeccable · 21st.dev · Uiverse · Motion.so
    ========================================================================== */
 
 .hall-main {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
   max-width: 1920px;
   margin-inline: auto;
 }
@@ -14,41 +15,75 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
 .hall-section-title {
-  font-size: 1.14rem;
-  font-weight: 600;
+  font-size: 1.06rem;
+  font-weight: 700;
   color: var(--hv-ink);
   text-wrap: balance;
 }
 
 /* Priority Customer Service Alerts */
 .hall-alerts-wrap {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px 18px;
+  padding: 15px 16px;
   border-radius: var(--hv-r-lg);
-  background: rgba(226, 82, 43, 0.08);
+  background: linear-gradient(135deg, rgba(226, 82, 43, 0.14), rgba(240, 180, 67, 0.08));
   border: 1px solid rgba(240, 180, 67, 0.42);
+  box-shadow: 0 14px 32px -20px rgba(226, 82, 43, 0.55);
+}
+
+.hall-alerts-wrap::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: linear-gradient(90deg, #ff6b4a, #f0b443, transparent);
+}
+
+.hall-alerts-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.hall-bell-orb {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: linear-gradient(180deg, rgba(240, 180, 67, 0.28), rgba(226, 82, 43, 0.24));
+  border: 1px solid rgba(240, 180, 67, 0.5);
+  color: #ffe29e;
+  box-shadow: 0 0 18px -4px rgba(240, 180, 67, 0.45);
 }
 
 .hall-alerts {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 10px;
 }
 
 .hall-alert {
   align-items: flex-start;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  background: rgba(18, 12, 10, 0.62);
+  border: 1px solid rgba(240, 180, 67, 0.34);
+  transition: transform 0.2s var(--hv-ease-spring), opacity 0.2s var(--hv-ease);
 }
 
 .hall-alert.is-request_bill {
-  background: linear-gradient(90deg, rgba(240, 180, 67, 0.24), rgba(69, 196, 134, 0.14));
-  border-color: rgba(240, 180, 67, 0.65);
+  background: linear-gradient(135deg, rgba(240, 180, 67, 0.16), rgba(62, 203, 132, 0.08));
+  border-color: rgba(240, 180, 67, 0.55);
 }
 
 .hall-alert-top {
@@ -56,25 +91,26 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .hall-alert-title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
 }
 
 .hall-alert-table {
   font-family: var(--hv-slab);
-  font-size: 1.15rem;
-  color: var(--hv-gold);
+  font-size: 1.14rem;
+  color: var(--hv-gold-hover);
 }
 
 .hall-alert-msg {
-  font-size: 0.94rem;
+  font-size: 0.92rem;
+  font-weight: 500;
   color: var(--hv-ink);
   overflow-wrap: break-word;
 }
@@ -89,7 +125,7 @@
 }
 
 .hall-alert-foot .hv-btn {
-  min-height: var(--hv-tap-lg);
+  min-height: 44px;
 }
 
 /* Toolbar & Filters */
@@ -97,57 +133,98 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px 18px;
+  padding: 15px 16px;
   border-radius: var(--hv-r-lg);
-  background: var(--hv-surface-1);
+  background: linear-gradient(180deg, rgba(32, 24, 20, 0.94), rgba(22, 16, 14, 0.96));
   border: 1px solid var(--hv-line);
+  box-shadow: var(--hv-shadow-sm);
 }
 
 .hall-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
 .hall-stat {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 14px;
-  border-radius: var(--hv-r-sm);
-  background: rgba(255, 255, 255, 0.04);
+  padding: 11px 14px;
+  border-radius: var(--hv-r-md);
+  background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--hv-line);
 }
 
-.hall-stat.is-ready {
-  border-left: 3px solid var(--hv-blue);
+.hall-stat::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
 }
 
-.hall-stat.is-alert {
-  border-left: 3px solid var(--hv-gold);
+.hall-stat.is-ready::before {
+  background: linear-gradient(90deg, var(--hv-blue), transparent);
 }
 
-.hall-stat.is-served {
-  border-left: 3px solid var(--hv-green);
+.hall-stat.is-alert::before {
+  background: linear-gradient(90deg, var(--hv-gold), transparent);
+}
+
+.hall-stat.is-served::before {
+  background: linear-gradient(90deg, var(--hv-green), transparent);
+}
+
+.hall-stat-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hall-stat-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.hall-stat.is-ready .hall-stat-dot {
+  background: var(--hv-blue);
+  box-shadow: 0 0 10px var(--hv-blue);
+}
+
+.hall-stat.is-alert .hall-stat-dot {
+  background: var(--hv-gold);
+  box-shadow: 0 0 10px var(--hv-gold);
+}
+
+.hall-stat.is-served .hall-stat-dot {
+  background: var(--hv-green);
+  box-shadow: 0 0 10px var(--hv-green);
 }
 
 .hall-stat-label {
-  font-size: 0.82rem;
-  font-weight: 500;
+  font-size: 0.8rem;
+  font-weight: 600;
   color: var(--hv-muted);
+  white-space: nowrap;
 }
 
 .hall-stat-val {
-  font-size: 1.3rem;
+  font-size: 1.42rem;
   font-weight: 700;
+  line-height: 1;
 }
 
 .hall-filter-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
@@ -163,33 +240,45 @@
 }
 
 .hall-search {
-  flex: 1 1 230px;
+  flex: 1 1 220px;
   max-width: 420px;
 }
 
 /* Table Delivery Trays */
 .hall-queue {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 365px), 1fr));
+  gap: 14px;
   align-items: start;
 }
 
 .hall-tray {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   padding: 16px;
+  padding-top: 19px;
   border: 1px solid var(--hv-line-strong);
+  border-radius: var(--hv-r-lg);
+}
+
+.hall-tray::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--hv-blue), var(--hv-gold), transparent);
 }
 
 .hall-tray-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding-bottom: 12px;
+  padding-bottom: 11px;
   border-bottom: 1px solid var(--hv-line);
 }
 
@@ -209,22 +298,24 @@
 
 .hall-table-badge {
   font-family: var(--hv-slab);
-  font-size: 1.24rem;
+  font-size: 1.22rem;
   letter-spacing: 0.02em;
-  color: var(--hv-gold);
+  color: var(--hv-gold-hover);
+  line-height: 1.15;
 }
 
 .hall-zone-badge {
   padding: 3px 10px;
   border-radius: var(--hv-r-pill);
   background: var(--hv-blue-soft);
+  border: 1px solid rgba(93, 169, 246, 0.34);
   color: var(--hv-blue-text);
-  font-size: 0.76rem;
-  font-weight: 600;
+  font-size: 0.72rem;
+  font-weight: 700;
 }
 
 .hall-tray-sub {
-  font-size: 0.81rem;
+  font-size: 0.78rem;
   color: var(--hv-muted);
   display: flex;
   align-items: center;
@@ -235,29 +326,35 @@
 .hall-items {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .hall-item {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
   padding: 12px;
   border-radius: var(--hv-r-md);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(246, 237, 224, 0.1);
+  background: rgba(0, 0, 0, 0.26);
+  border: 1px solid rgba(247, 239, 227, 0.09);
+  transition: transform 0.2s var(--hv-ease), opacity 0.2s var(--hv-ease);
+}
+
+.hall-item.is-completing {
+  opacity: 0;
+  transform: translateX(18px) scale(0.96);
 }
 
 .hall-item-top {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: 11px;
 }
 
 .hall-thumb {
-  width: 64px;
-  height: 64px;
-  border-radius: 14px;
+  width: 60px;
+  height: 60px;
+  border-radius: 13px;
 }
 
 .hall-item-body {
@@ -270,36 +367,46 @@
 
 .hall-item-title {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 7px;
   flex-wrap: wrap;
 }
 
 .hall-qty {
-  font-size: 1.2rem;
-  font-weight: 700;
-  color: var(--hv-gold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  padding: 2px 7px;
+  border-radius: 8px;
+  background: rgba(240, 180, 67, 0.16);
+  border: 1px solid rgba(240, 180, 67, 0.35);
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: var(--hv-gold-hover);
   font-variant-numeric: tabular-nums;
+  line-height: 1.25;
 }
 
 .hall-dish-name {
-  font-size: 1.02rem;
-  font-weight: 600;
+  font-size: 0.98rem;
+  font-weight: 700;
   color: var(--hv-ink);
   overflow-wrap: break-word;
+  line-height: 1.25;
 }
 
 .hall-item-meta {
-  font-size: 0.8rem;
+  font-size: 0.76rem;
   color: var(--hv-muted);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
 }
 
 .hall-item-times {
-  font-size: 0.78rem;
+  font-size: 0.75rem;
   color: var(--hv-muted);
   display: flex;
   align-items: center;
@@ -310,7 +417,7 @@
 
 .hall-serve-btn {
   width: 100%;
-  min-height: var(--hv-tap-lg);
+  min-height: 46px;
 }
 
 /* Recently Served Summary */
@@ -318,7 +425,7 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px 18px;
+  padding: 15px 16px;
   border-radius: var(--hv-r-lg);
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--hv-line);
@@ -349,17 +456,17 @@
 }
 
 .hall-recent-info strong {
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   overflow-wrap: break-word;
 }
 
 .hall-recent-info span {
-  font-size: 0.77rem;
+  font-size: 0.74rem;
   color: var(--hv-muted);
 }
 
 .hall-empty-title {
-  font-size: 1.12rem;
+  font-size: 1.08rem;
   color: var(--hv-ink);
   text-wrap: balance;
 }
@@ -370,7 +477,39 @@
     padding: 12px;
   }
 
+  .hall-stats {
+    gap: 7px;
+  }
+
+  .hall-stat {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 9px 10px;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .hall-stat-meta {
+    gap: 6px;
+    align-items: flex-start;
+  }
+
+  .hall-stat-dot {
+    margin-top: 4px;
+  }
+
+  .hall-stat-label {
+    white-space: normal;
+    font-size: 0.7rem;
+    line-height: 1.22;
+  }
+
+  .hall-stat-val {
+    font-size: 1.24rem;
+  }
+
   .hall-tray {
     padding: 14px;
+    padding-top: 17px;
   }
 }

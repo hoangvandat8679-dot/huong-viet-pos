@@ -125,6 +125,18 @@
       if (panel) panel.hidden = key !== target;
     }
 
+    const activePanel = panelMap[target];
+    if (activePanel && HV.animateEnter) {
+      HV.animateEnter(
+        target === 'tables'
+          ? '.adm-qr-card'
+          : target === 'revenue'
+          ? '.adm-kpi-card'
+          : '.adm-mini-stat',
+        { root: activePanel, stagger: 28, duration: 290, max: 18 }
+      );
+    }
+
     if (target === 'revenue') {
       loadRevenueReport({ silent: true });
     }
@@ -581,7 +593,7 @@
                 data-available="${avail ? '1' : '0'}"
                 data-act="toggle-stock"
                 data-id="${esc(d.id)}"
-                class="hv-btn hv-btn-sm ${avail ? 'hv-btn-green' : 'hv-btn-danger'} adm-stock-switch"
+                class="adm-stock-switch"
               >${avail ? 'Còn hàng' : 'Hết món'}</button>
             </td>
             <td class="is-end">
@@ -819,6 +831,7 @@
     const slotW = plotW / pts.length;
     const barW = Math.max(6, Math.min(38, Math.floor(slotW * 0.62)));
     const labelStep = pts.length > 20 ? 2 : 1;
+    const lastIdx = pts.length - 1;
 
     const bars = pts.map((pt, idx) => {
       const rev = Number(pt.revenue) || 0;
@@ -827,7 +840,8 @@
       const y = padT + plotH - h;
       const cx = Math.round(padL + idx * slotW + slotW / 2);
       const fill = rev > 0 ? 'url(#hvRevGrad)' : 'rgba(244,234,216,0.08)';
-      const showLabel = idx % labelStep === 0 || idx === pts.length - 1;
+      const tooCloseToEnd = labelStep > 1 && idx !== lastIdx && lastIdx - idx < labelStep;
+      const showLabel = (idx % labelStep === 0 && !tooCloseToEnd) || idx === lastIdx;
       const valTag =
         rev > 0 && pts.length <= 16
           ? `<text x="${cx}" y="${Math.max(14, y - 6)}" text-anchor="middle" fill="#f3ce88" font-size="10.5" font-weight="600">${esc(formatCompactVnd(rev))}</text>`
@@ -838,7 +852,7 @@
       return (
         `<g>` +
         `<title>${esc(`${pt.label}: ${HV.vnd(rev)} (${pt.orders || 0} đơn)`)}</title>` +
-        `<rect x="${x}" y="${y}" width="${barW}" height="${h}" rx="4" fill="${fill}"/>` +
+        `<rect class="adm-chart-bar" data-bar-label="${esc(pt.label || '')}" data-bar-rev="${rev}" data-bar-orders="${pt.orders || 0}" x="${x}" y="${y}" width="${barW}" height="${h}" rx="5" fill="${fill}"/>` +
         valTag +
         xLabel +
         `</g>`
@@ -848,8 +862,9 @@
     svg.innerHTML = `
       <defs>
         <linearGradient id="hvRevGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#f3ce88"/>
-          <stop offset="100%" stop-color="#c9723b"/>
+          <stop offset="0%" stop-color="#fae09e"/>
+          <stop offset="55%" stop-color="#f0b443"/>
+          <stop offset="100%" stop-color="#c4652d"/>
         </linearGradient>
       </defs>
       ${gridLines.join('')}
@@ -1134,14 +1149,41 @@
       });
     }
 
+    const admScopeRoot =
+      ($('panel-tables') && ($('panel-tables').closest('.hv-scr-admin') || $('panel-tables').closest('.adm-page'))) ||
+      document;
+
     // Close dialog buttons
-    document.addEventListener('click', (e) => {
+    admScopeRoot.addEventListener('click', (e) => {
       const closeBtn = e.target.closest('[data-close-dialog]');
       if (closeBtn) {
         const dlgId = closeBtn.getAttribute('data-close-dialog');
         closeDialog($(dlgId) || closeBtn.closest('dialog'));
       }
     });
+
+    // Interactive hover/tap tooltip on Revenue SVG Chart
+    const chartSvg = $('rev-svg-chart');
+    const chartTip = $('rev-chart-tooltip');
+    if (chartSvg && chartTip) {
+      const showTip = (target) => {
+        const bar = target && target.closest && target.closest('.adm-chart-bar');
+        if (!bar) {
+          chartTip.hidden = true;
+          return;
+        }
+        const lbl = bar.getAttribute('data-bar-label') || '';
+        const rev = Number(bar.getAttribute('data-bar-rev')) || 0;
+        const orders = Number(bar.getAttribute('data-bar-orders')) || 0;
+        chartTip.innerHTML = `<strong>${esc(HV.vnd(rev))}</strong> · ${esc(lbl)} (${orders} đơn)`;
+        chartTip.hidden = false;
+      };
+      chartSvg.addEventListener('pointerover', (e) => showTip(e.target));
+      chartSvg.addEventListener('click', (e) => showTip(e.target));
+      chartSvg.addEventListener('pointerleave', () => {
+        chartTip.hidden = true;
+      });
+    }
 
     // Confirm modal OK
     $('btn-confirm-ok')?.addEventListener('click', async () => {
