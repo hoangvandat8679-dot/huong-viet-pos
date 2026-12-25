@@ -4,15 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Bếp KDS — Hương Việt</title>
-  <meta name="theme-color" content="#140f0d">
+  <meta name="theme-color" content="#f1f5f9">
   <link rel="icon" href="/favicon.ico">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/shared/ops.css">
   <link rel="stylesheet" href="/kitchen.css">
 </head>
-<body class="hv-app kds-page" data-hv-screen="kitchen">
+<body class="hv-app hv-workstation kds-page" data-hv-screen="kitchen">
   <header class="hv-topbar">
     <div class="hv-topbar-brand">
       <a href="/" class="hv-brand">HƯƠNG VIỆT</a>
@@ -44,47 +44,42 @@
   </header>
 
   <main class="hv-main kds-main">
+    <!-- Slim Fixed Toolbar: Stats + Controls + Pager -->
     <section class="kds-toolbar" aria-label="Bộ lọc và chế độ hiển thị bếp">
-      <div class="kds-stats" id="kds-stats">
-        <div class="kds-stat is-pending">
-          <div class="kds-stat-meta">
+      <div class="kds-toolbar-top">
+        <div class="kds-stats" id="kds-stats">
+          <div class="kds-stat is-pending">
             <span class="kds-stat-dot" aria-hidden="true"></span>
             <span class="kds-stat-label">Chờ nấu</span>
+            <strong class="kds-stat-val hv-num" id="stat-pending">0</strong>
           </div>
-          <strong class="kds-stat-val hv-num" id="stat-pending">0</strong>
-        </div>
-        <div class="kds-stat is-cooking">
-          <div class="kds-stat-meta">
+          <div class="kds-stat is-cooking">
             <span class="kds-stat-dot" aria-hidden="true"></span>
             <span class="kds-stat-label">Đang nấu</span>
+            <strong class="kds-stat-val hv-num" id="stat-cooking">0</strong>
           </div>
-          <strong class="kds-stat-val hv-num" id="stat-cooking">0</strong>
-        </div>
-        <div class="kds-stat is-ready">
-          <div class="kds-stat-meta">
+          <div class="kds-stat is-ready">
             <span class="kds-stat-dot" aria-hidden="true"></span>
-            <span class="kds-stat-label">Đã ra món</span>
+            <span class="kds-stat-label">Chờ Hall</span>
+            <strong class="kds-stat-val hv-num" id="stat-ready">0</strong>
           </div>
-          <strong class="kds-stat-val hv-num" id="stat-ready">0</strong>
         </div>
-      </div>
 
-      <div class="kds-controls">
-        <div class="hv-seg" role="group" aria-label="Chế độ xem phiếu bếp">
-          <button type="button" id="view-ticket" class="is-active" data-view="ticket" aria-pressed="true">
-            <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2v20l2-1.2L8 22l2-1.2L12 22l2-1.2L16 22l2-1.2L20 22V2l-2 1.2L16 2l-2 1.2L12 2l-2 1.2L8 2l-2 1.2z"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
-            Theo phiếu
-          </button>
-          <button type="button" id="view-dish" data-view="dish" aria-pressed="false">
-            <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
-            Gộp theo món
-          </button>
+        <div class="hv-seg kds-view-seg" role="group" aria-label="Chế độ xem phiếu bếp">
+          <button type="button" id="view-ticket" class="is-active" data-view="ticket" aria-pressed="true">Theo phiếu</button>
+          <button type="button" id="view-dish" data-view="dish" aria-pressed="false">Gộp theo món</button>
         </div>
 
         <label class="hv-search kds-search">
           <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
-          <input type="search" id="kds-search" name="kdsSearch" placeholder="Tìm bàn, tên món, ghi chú…" autocomplete="off" aria-label="Tìm phiếu bếp">
+          <input type="search" id="kds-search" name="kdsSearch" placeholder="Tìm bàn, tên món…" autocomplete="off" aria-label="Tìm phiếu bếp">
         </label>
+
+        <div class="hv-pager kds-pager" id="kds-pager" aria-label="Phân trang phiếu bếp">
+          <button type="button" class="hv-pager-btn" id="kds-prev-page" aria-label="Trang trước">‹</button>
+          <span class="hv-pager-label" id="kds-page-label">Trang 1 / 1</span>
+          <button type="button" class="hv-pager-btn" id="kds-next-page" aria-label="Trang sau">›</button>
+        </div>
       </div>
 
       <div class="hv-chips kds-cats" id="kds-cats" role="group" aria-label="Lọc theo nhóm món">
@@ -96,6 +91,7 @@
       </div>
     </section>
 
+    <!-- Non-scrolling Fitted Ticket Board -->
     <section class="kds-board-section" aria-label="Danh sách món cần chế biến">
       <div id="kds-grid" class="kds-grid"></div>
       <div id="kds-empty" class="hv-card hv-empty" hidden>
@@ -107,13 +103,13 @@
       </div>
     </section>
 
+    <!-- Compact Single-Row Ready/Undo Dock -->
     <section class="kds-ready-section" id="kds-ready-wrap" aria-label="Món vừa chuyển qua Hall chờ bưng" hidden>
       <div class="kds-ready-head">
-        <div>
-          <span class="hv-eyebrow">CHỜ PHỤC VỤ HALL ĐÁP MÓN</span>
-          <h2 class="kds-ready-title">Món vừa chuyển qua Hall (<span id="ready-count" class="hv-num">0</span>)</h2>
-        </div>
-        <p class="hv-muted kds-ready-hint">Có thể nhấn Hoàn tác nếu Hall chưa xác nhận đáp món cho khách.</p>
+        <span class="kds-ready-pill">
+          <strong>Vừa chuyển Hall:</strong>
+          <span id="ready-count" class="hv-num">0</span> món
+        </span>
       </div>
       <div id="kds-ready-list" class="kds-ready-list"></div>
     </section>

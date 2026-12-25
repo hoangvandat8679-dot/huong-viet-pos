@@ -13,6 +13,8 @@
     viewMode: 'ticket', // 'ticket' | 'dish'
     catFilter: 'Tất cả',
     searchQuery: '',
+    page: 0,
+    pageSize: 3,
     newTicketKeys: new Map(), // `${orderId}:${roundNo}` -> expireTimestamp
     busyKeys: new Set(),
   };
@@ -32,6 +34,10 @@
     readyWrap: document.getElementById('kds-ready-wrap'),
     readyCount: document.getElementById('ready-count'),
     readyList: document.getElementById('kds-ready-list'),
+    pager: document.getElementById('kds-pager'),
+    prevPage: document.getElementById('kds-prev-page'),
+    nextPage: document.getElementById('kds-next-page'),
+    pageLabel: document.getElementById('kds-page-label'),
   };
 
   function syncSoundButton() {
@@ -220,7 +226,7 @@
           <li class="kds-item is-${esc(item.status)}" data-item-id="${item.id}">
             <div class="kds-item-main">
               <div class="hv-thumb${isCut ? ' is-cutout' : ''}">
-                <img src="${esc(HV.imgSrc(item.image_key))}" alt="${esc(item.dish_name)}">
+                <img src="${esc(HV.dishImageSrc ? HV.dishImageSrc(item) : HV.imgSrc(item.image_key))}" alt="${esc(item.dish_name)}">
               </div>
               <div class="kds-item-info">
                 <div class="kds-item-top">
@@ -241,7 +247,15 @@
       })
       .join('');
 
-    const slaCardCls = slaLvl === 'late' ? ' is-late' : slaLvl === 'warn' ? ' is-warn' : '';
+    const hasCooking = items.some((i) => i.status === 'cooking');
+    const slaCardCls =
+      slaLvl === 'late'
+        ? ' is-late'
+        : slaLvl === 'warn'
+        ? ' is-warn'
+        : hasCooking
+        ? ' is-cooking'
+        : '';
     const batchCookSvg = HV.morphIcon ? HV.morphIcon('flame', { size: 15 }) : '';
     const batchOutSvg = HV.morphIcon ? HV.morphIcon('arrowRight', { size: 15 }) : '';
     const ticketNoteText = String(ticket.roundNote || '').trim();
@@ -370,25 +384,53 @@
 
   let hasAnimatedInitial = false;
 
+  function calcKdsLayout() {
+    const isDesktop = window.innerWidth >= 900;
+    if (!isDesktop) {
+      if (dom.grid) dom.grid.style.removeProperty('--kds-cols');
+      return { cols: 1, pageSize: 20 };
+    }
+    const w = (dom.grid && dom.grid.clientWidth) || window.innerWidth - 28;
+    const h = (dom.grid && dom.grid.clientHeight) || window.innerHeight - 170;
+    const cols = Math.max(2, Math.min(4, Math.floor((w + 10) / 315)));
+    const rows = h >= 680 ? 2 : 1;
+    if (dom.grid) dom.grid.style.setProperty('--kds-cols', String(cols));
+    return { cols, pageSize: cols * rows };
+  }
+
   function render(opts = {}) {
     const { pendingQty, cookingQty, readyQty, tickets, dishes, readyItems } = collectCountersAndQueues();
     dom.statPending.textContent = String(pendingQty);
     dom.statCooking.textContent = String(cookingQty);
     dom.statReady.textContent = String(readyQty);
 
+    const layout = calcKdsLayout();
+    state.pageSize = layout.pageSize;
+
     const list = state.viewMode === 'dish' ? dishes : tickets;
+    const totalPages = Math.max(1, Math.ceil(list.length / state.pageSize));
+    if (state.page >= totalPages) state.page = totalPages - 1;
+    if (state.page < 0) state.page = 0;
+
+    if (dom.pageLabel) dom.pageLabel.textContent = `Trang ${state.page + 1} / ${totalPages}`;
+    if (dom.prevPage) dom.prevPage.disabled = state.page <= 0;
+    if (dom.nextPage) dom.nextPage.disabled = state.page >= totalPages - 1;
+    if (dom.pager) dom.pager.hidden = list.length <= state.pageSize && window.innerWidth < 900;
+
     if (list.length === 0) {
       dom.grid.innerHTML = '';
       dom.empty.hidden = false;
     } else {
       dom.empty.hidden = true;
+      const start = state.page * state.pageSize;
+      const visible = list.slice(start, start + state.pageSize);
       dom.grid.innerHTML =
         state.viewMode === 'dish'
-          ? dishes.map(renderAggDishCard).join('')
-          : tickets.map(renderTicketCard).join('');
+          ? visible.map(renderAggDishCard).join('')
+          : visible.map(renderTicketCard).join('');
       if ((!hasAnimatedInitial || opts.animate) && HV.animateEnter) {
         hasAnimatedInitial = true;
-        HV.animateEnter('.kds-ticket', { root: dom.grid, stagger: 42, duration: 340 });
+        HV.animateEnter('.kds-ticket', { root: dom.grid, stagger: 36, duration: 280 });
       }
     }
 
@@ -500,11 +542,40 @@
     (dom.grid && (dom.grid.closest('.hv-scr-kitchen') || dom.grid.closest('.kds-page') || dom.grid.closest('.kds-main'))) ||
     document;
 
-  dom.viewTicket.addEventListener('click', () => setViewMode('ticket'));
-  dom.viewDish.addEventListener('click', () => setViewMode('dish'));
+  dom.viewTicket.addEventListener('click', () => { state.page = 0; setViewMode('ticket'); });
+  dom.viewDish.addEventListener('click', () => { state.page = 0; setViewMode('dish'); });
+
+  if (dom.prevPage) {
+    dom.prevPage.addEventListener('click', () => {
+      if (state.page > 0) {
+        state.page--;
+        render({ animate: true });
+      }
+    });
+  }
+  if (dom.nextPage) {
+    dom.nextPage.addEventListener('click', () => {
+      state.page++;
+      render({ animate: true });
+    });
+  }
+
+  let kdsResizeTimer = null;
+  const onKdsResize = () => {
+    clearTimeout(kdsResizeTimer);
+    kdsResizeTimer = setTimeout(() => render(), 120);
+  };
+  window.addEventListener('resize', onKdsResize);
+  if (typeof window.__HV_REGISTER_DISPOSE__ === 'function') {
+    window.__HV_REGISTER_DISPOSE__(() => {
+      clearTimeout(kdsResizeTimer);
+      window.removeEventListener('resize', onKdsResize);
+    });
+  }
 
   dom.search.addEventListener('input', (e) => {
     state.searchQuery = e.target.value || '';
+    state.page = 0;
     render();
   });
 
@@ -512,6 +583,7 @@
     const btn = e.target.closest('[data-cat]');
     if (!btn) return;
     state.catFilter = btn.getAttribute('data-cat') || 'Tất cả';
+    state.page = 0;
     for (const chip of dom.cats.querySelectorAll('[data-cat]')) {
       const active = chip === btn;
       chip.classList.toggle('is-active', active);

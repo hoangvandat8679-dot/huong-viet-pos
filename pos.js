@@ -31,6 +31,8 @@
     statusFilter: 'all',
     menuCat: 'Tất cả',
     menuSearch: '',
+    floorPage: 0,
+    menuPage: 0,
     // Active selection: { kind: 'table', tableCode: '05' } | { kind: 'takeaway', orderId: 12 } | { kind: 'takeaway_draft' } | null
     selection: null,
     activeOrder: null,
@@ -287,7 +289,35 @@
       return true;
     });
 
-    dom.floorGrid.innerHTML = filtered
+    const isDesktop = window.innerWidth >= 900;
+    let tPageSize = filtered.length || 1;
+    if (isDesktop) {
+      const gw = (dom.floorGrid && dom.floorGrid.clientWidth) || 320;
+      const gh = (dom.floorGrid && dom.floorGrid.clientHeight) || 460;
+      const cols = Math.max(2, Math.min(3, Math.floor((gw + 7) / 106)));
+      const rows = Math.max(2, Math.min(4, Math.floor((gh + 7) / 112)));
+      tPageSize = cols * rows;
+      if (dom.floorGrid) dom.floorGrid.style.setProperty('--pos-t-cols', String(cols));
+    } else if (dom.floorGrid) {
+      dom.floorGrid.style.setProperty('--pos-t-cols', '3');
+    }
+    const tTotalPages = Math.max(1, Math.ceil(filtered.length / Math.max(1, tPageSize)));
+    if (state.floorPage >= tTotalPages) state.floorPage = tTotalPages - 1;
+    if (state.floorPage < 0) state.floorPage = 0;
+    const fLabel = document.getElementById('pos-floor-page-label');
+    const fPrev = document.getElementById('pos-floor-prev');
+    const fNext = document.getElementById('pos-floor-next');
+    if (fLabel) fLabel.textContent = `${state.floorPage + 1} / ${tTotalPages}`;
+    if (fPrev) fPrev.disabled = state.floorPage <= 0;
+    if (fNext) fNext.disabled = state.floorPage >= tTotalPages - 1;
+    const fPager = document.getElementById('pos-floor-pager');
+    if (fPager) fPager.hidden = !isDesktop && filtered.length <= 12;
+
+    const visibleTables = isDesktop
+      ? filtered.slice(state.floorPage * tPageSize, state.floorPage * tPageSize + tPageSize)
+      : filtered;
+
+    dom.floorGrid.innerHTML = visibleTables
       .map((t) => {
         const isSelected =
           state.selection &&
@@ -321,7 +351,7 @@
           (a) => a && a.status === 'pending' && String(a.table_code) === String(t.code)
         );
         const bellDot = hasPendingAlert
-          ? `<span class="pos-t-alert-dot" title="Có yêu cầu từ bàn">${HV.morphIcon ? HV.morphIcon('bell', { size: 12, cls: 'hv-mi-ring' }) : '!'}</span>`
+          ? `<span class="pos-t-alert-dot" title="Có yêu cầu từ bàn">${HV.morphIcon ? HV.morphIcon('bell', { size: 11, cls: 'hv-mi-ring' }) : '!'}</span>`
           : '';
 
         let servedInfo = `${t.seats || 4} ghế`;
@@ -329,7 +359,7 @@
         if (openOrd && Array.isArray(openOrd.items)) {
           const activeItems = openOrd.items.filter((i) => i.status !== 'cancelled');
           const servedItems = activeItems.filter((i) => i.status === 'served');
-          servedInfo = `${servedItems.length}/${activeItems.length} món đã ra`;
+          servedInfo = `${servedItems.length}/${activeItems.length} món`;
           if (activeItems.length > 0) {
             progressPct = Math.round((servedItems.length / activeItems.length) * 100);
           }
@@ -351,7 +381,7 @@
             <span class="hv-badge ${badgeClass}">${esc(statusLabel)}</span>
             <span class="pos-t-zone">${esc(t.zone)} · ${esc(servedInfo)}</span>
             ${progressHtml}
-            ${runningSubtotal > 0 ? `<span class="pos-t-total">${HV.vnd(runningSubtotal)}</span>` : '<span class="pos-t-sub">Sẵn sàng mở bàn</span>'}
+            ${runningSubtotal > 0 ? `<span class="pos-t-total">${HV.vnd(runningSubtotal)}</span>` : ''}
           </button>
         `;
       })
@@ -367,15 +397,44 @@
       return true;
     });
 
-    dom.menuGrid.innerHTML = items
+    const isDesktop = window.innerWidth >= 900;
+    let mPageSize = items.length || 1;
+    if (isDesktop) {
+      const mw = (dom.menuGrid && dom.menuGrid.clientWidth) || 360;
+      const mh = (dom.menuGrid && dom.menuGrid.clientHeight) || 460;
+      const cols = Math.max(2, Math.min(3, Math.floor((mw + 7) / 155)));
+      const rows = Math.max(2, Math.min(6, Math.floor((mh + 7) / 100)));
+      mPageSize = cols * rows;
+      if (dom.menuGrid) dom.menuGrid.style.setProperty('--pos-m-cols', String(cols));
+    } else if (dom.menuGrid) {
+      dom.menuGrid.style.setProperty('--pos-m-cols', '2');
+    }
+    const mTotalPages = Math.max(1, Math.ceil(items.length / Math.max(1, mPageSize)));
+    if (state.menuPage >= mTotalPages) state.menuPage = mTotalPages - 1;
+    if (state.menuPage < 0) state.menuPage = 0;
+    const mLabel = document.getElementById('pos-menu-page-label');
+    const mPrev = document.getElementById('pos-menu-prev');
+    const mNext = document.getElementById('pos-menu-next');
+    if (mLabel) mLabel.textContent = `${state.menuPage + 1} / ${mTotalPages}`;
+    if (mPrev) mPrev.disabled = state.menuPage <= 0;
+    if (mNext) mNext.disabled = state.menuPage >= mTotalPages - 1;
+    const mPager = document.getElementById('pos-menu-pager');
+    if (mPager) mPager.hidden = !isDesktop && items.length <= 12;
+
+    const visibleItems = isDesktop
+      ? items.slice(state.menuPage * mPageSize, state.menuPage * mPageSize + mPageSize)
+      : items;
+
+    dom.menuGrid.innerHTML = visibleItems
       .map((dish) => {
         const avail = dish.available !== 0 && dish.available !== false;
-        const isCut = Boolean(Number(dish.is_cutout));
+        const isCut = Boolean(Number(dish.is_cutout)) && !dish.image_url;
+        const src = HV.dishImageSrc ? HV.dishImageSrc(dish) : HV.imgSrc(dish.image_key);
         return `
           <article class="pos-dish-card${avail ? '' : ' is-soldout'}" data-id="${esc(dish.id)}">
             <div class="pos-dish-head">
               <div class="hv-thumb${isCut ? ' is-cutout' : ''}">
-                <img src="${esc(HV.imgSrc(dish.image_key))}" alt="${esc(dish.name)}" loading="lazy">
+                <img src="${esc(src)}" alt="${esc(dish.name)}" loading="lazy">
               </div>
               <div class="pos-dish-info">
                 <strong class="pos-dish-name">${esc(dish.name)}</strong>
@@ -1347,6 +1406,7 @@
     const btn = e.target.closest('[data-zone]');
     if (!btn) return;
     state.zoneFilter = btn.getAttribute('data-zone') || 'Tất cả';
+    state.floorPage = 0;
     for (const c of dom.zoneChips.querySelectorAll('[data-zone]')) {
       const on = c === btn;
       c.classList.toggle('is-active', on);
@@ -1359,6 +1419,7 @@
     const btn = e.target.closest('[data-status]');
     if (!btn) return;
     state.statusFilter = btn.getAttribute('data-status') || 'all';
+    state.floorPage = 0;
     for (const c of dom.statusChips.querySelectorAll('[data-status]')) {
       const on = c === btn;
       c.classList.toggle('is-active', on);
@@ -1369,6 +1430,7 @@
 
   dom.menuSearch.addEventListener('input', (e) => {
     state.menuSearch = e.target.value || '';
+    state.menuPage = 0;
     renderMenuCatalog();
   });
 
@@ -1376,6 +1438,7 @@
     const btn = e.target.closest('[data-mcat]');
     if (!btn) return;
     state.menuCat = btn.getAttribute('data-mcat') || 'Tất cả';
+    state.menuPage = 0;
     for (const c of dom.menuCats.querySelectorAll('[data-mcat]')) {
       const on = c === btn;
       c.classList.toggle('is-active', on);
@@ -1383,6 +1446,35 @@
     }
     renderMenuCatalog();
   });
+
+  document.getElementById('pos-floor-prev')?.addEventListener('click', () => {
+    if (state.floorPage > 0) { state.floorPage--; renderFloorGrid(); }
+  });
+  document.getElementById('pos-floor-next')?.addEventListener('click', () => {
+    state.floorPage++; renderFloorGrid();
+  });
+  document.getElementById('pos-menu-prev')?.addEventListener('click', () => {
+    if (state.menuPage > 0) { state.menuPage--; renderMenuCatalog(); }
+  });
+  document.getElementById('pos-menu-next')?.addEventListener('click', () => {
+    state.menuPage++; renderMenuCatalog();
+  });
+
+  let posResizeTimer = null;
+  const onPosResize = () => {
+    clearTimeout(posResizeTimer);
+    posResizeTimer = setTimeout(() => {
+      renderFloorGrid();
+      renderMenuCatalog();
+    }, 120);
+  };
+  window.addEventListener('resize', onPosResize);
+  if (typeof window.__HV_REGISTER_DISPOSE__ === 'function') {
+    window.__HV_REGISTER_DISPOSE__(() => {
+      clearTimeout(posResizeTimer);
+      window.removeEventListener('resize', onPosResize);
+    });
+  }
 
   dom.discountType.addEventListener('change', updatePricing);
   dom.discountValue.addEventListener('change', updatePricing);
@@ -1399,11 +1491,17 @@
   });
   document.getElementById('btn-open-checkout').addEventListener('click', openCheckoutModal);
 
+  const fakeEv = { preventDefault() {} };
   document.getElementById('form-void').addEventListener('submit', submitVoidItem);
+  document.getElementById('btn-confirm-void')?.addEventListener('click', () => submitVoidItem(fakeEv));
   document.getElementById('form-move').addEventListener('submit', submitMoveTable);
+  document.getElementById('btn-confirm-move')?.addEventListener('click', () => submitMoveTable(fakeEv));
   document.getElementById('form-merge').addEventListener('submit', submitMergeTable);
+  document.getElementById('btn-confirm-merge')?.addEventListener('click', () => submitMergeTable(fakeEv));
   document.getElementById('form-cancel-order').addEventListener('submit', submitCancelOrder);
+  document.getElementById('btn-confirm-cancel-order')?.addEventListener('click', () => submitCancelOrder(fakeEv));
   document.getElementById('form-split').addEventListener('submit', submitSplitBill);
+  document.getElementById('btn-confirm-split')?.addEventListener('click', () => submitSplitBill(fakeEv));
 
   dom.splitTbody.addEventListener('input', updateSplitPreview);
   dom.splitTbody.addEventListener('change', updateSplitPreview);
@@ -1433,6 +1531,9 @@
 
   document.getElementById('form-checkout').addEventListener('submit', (e) => {
     e.preventDefault();
+    executeCheckout(null);
+  });
+  document.getElementById('btn-confirm-checkout')?.addEventListener('click', () => {
     executeCheckout(null);
   });
   document.getElementById('btn-unserved-serve-all').addEventListener('click', () => {

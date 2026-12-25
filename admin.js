@@ -47,7 +47,7 @@
   ];
 
   const state = {
-    activeTab: 'tables',
+    activeTab: 'revenue',
     businessDate: '',
     settings: {},
     network: {
@@ -292,9 +292,9 @@
             <code class="adm-qr-url">${esc(qrUrl)}</code>
             <div class="adm-qr-actions">
               <button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-act="download-png" data-id="${t.id}">Tải ảnh QR</button>
-              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="print-one" data-id="${t.id}">In QR bàn này</button>
-              <button type="button" class="hv-btn hv-btn-sm hv-btn-ghost" data-act="edit-table" data-id="${t.id}">Sửa</button>
-              <button type="button" class="hv-btn hv-btn-sm hv-btn-danger" data-act="delete-table" data-id="${t.id}">Xoá bàn</button>
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="print-one" data-id="${t.id}">In QR</button>
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-table" data-id="${t.id}">Sửa</button>
+              <button type="button" class="adm-more-btn" data-act="more-table" data-id="${t.id}" aria-label="Tuỳ chọn khác cho Bàn ${esc(codeStr)}">${HV.morphIcon ? HV.morphIcon('more', { size: 16 }) : '⋯'}</button>
             </div>
           </article>
         `;
@@ -450,18 +450,21 @@
   function openTableDialog(table = null) {
     const dlg = $('dlg-table');
     if (!dlg) return;
+    state.editingTable = table || null;
     $('dlg-table-title').textContent = table ? `Chỉnh sửa Bàn ${table.code}` : 'Thêm bàn mới';
     $('tbl-edit-id').value = table ? String(table.id) : '';
     $('tbl-code').value = table ? String(table.code) : '';
     $('tbl-name').value = table ? String(table.name || '') : '';
     $('tbl-zone').value = table && table.zone ? table.zone : 'Sân vườn';
     $('tbl-seats').value = table ? String(Number(table.seats) || 4) : '4';
+    const dz = $('tbl-danger-zone');
+    if (dz) dz.hidden = !table;
     openDialog(dlg);
     setTimeout(() => $('tbl-code')?.focus(), 30);
   }
 
   async function submitTableForm(e) {
-    e.preventDefault();
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     const editId = $('tbl-edit-id').value.trim();
     const code = $('tbl-code').value.trim();
     const name = $('tbl-name').value.trim();
@@ -489,8 +492,9 @@
   function promptDeleteTable(table) {
     if (!table) return;
     openConfirmDialog({
-      title: `Xoá Bàn ${table.code}`,
-      message: `Bạn có chắc chắn muốn xoá Bàn ${table.code} (${table.zone}) khỏi sơ đồ nhà hàng? Bàn đang có khách chưa thanh toán sẽ được bảo vệ không cho xoá.`,
+      title: 'Xác nhận xoá bàn',
+      entityName: `Bàn ${table.code} (${table.zone})`,
+      message: 'Bàn sẽ bị xoá khỏi sơ đồ nhà hàng và mã QR của bàn sẽ ngừng hoạt động. Bàn đang có khách chưa thanh toán sẽ được bảo vệ không cho xoá.',
       onConfirm: async () => {
         try {
           await HV.del(`/api/admin/tables/${encodeURIComponent(table.id)}`);
@@ -517,6 +521,83 @@
   /* ========================================================================
      3. MENU STOCK SWITCHES & DISH CRUD (TAB 2)
      ======================================================================== */
+  function syncDishImageStudioPreview() {
+    const customUrl = ($('dish-image-url')?.value || '').trim();
+    const key = $('dish-image-key')?.value || 'pho_bo';
+    const preview = $('dish-img-preview');
+    const badge = $('dish-img-source-badge');
+    const thumbs = $('dish-image-thumbs');
+    if (preview) {
+      preview.src = customUrl && HV.isSafeImageUrl(customUrl) ? customUrl : HV.imgSrc(key);
+    }
+    if (badge) {
+      if (customUrl && customUrl.startsWith('data:')) badge.textContent = 'Ảnh tải lên';
+      else if (customUrl) badge.textContent = 'Ảnh từ URL';
+      else badge.textContent = 'Ảnh thư viện';
+    }
+    if (thumbs) {
+      for (const btn of thumbs.querySelectorAll('.adm-thumb-pick')) {
+        btn.classList.toggle('is-selected', !customUrl && btn.dataset.key === key);
+      }
+    }
+  }
+
+  function resizeImageFileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || !file.type || !file.type.startsWith('image/')) {
+        reject(new Error('Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WebP)'));
+        return;
+      }
+      if (/svg/i.test(file.type)) {
+        reject(new Error('Không hỗ trợ định dạng SVG vì lý do bảo mật'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Không thể giải mã hình ảnh'));
+        img.onload = () => {
+          const maxDim = 800;
+          let w = img.naturalWidth || img.width;
+          let h = img.naturalHeight || img.height;
+          if (w > maxDim || h > maxDim) {
+            const ratio = Math.min(maxDim / w, maxDim / h);
+            w = Math.max(1, Math.round(w * ratio));
+            h = Math.max(1, Math.round(h * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+
+          let out = '';
+          try {
+            out = canvas.toDataURL('image/webp', 0.8);
+            if (!out.startsWith('data:image/webp')) {
+              out = canvas.toDataURL('image/jpeg', 0.82);
+            }
+          } catch (_) {
+            out = canvas.toDataURL('image/jpeg', 0.82);
+          }
+          if (out.length > 480000) {
+            out = canvas.toDataURL('image/jpeg', 0.68);
+          }
+          if (out.length > 1200000) {
+            reject(new Error('Ảnh sau khi nén vẫn quá lớn, vui lòng chọn ảnh nhỏ hơn'));
+            return;
+          }
+          resolve(out);
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
   function populateImageKeySelect(selectedKey = 'pho_bo') {
     const sel = $('dish-image-key');
     if (!sel) return;
@@ -532,6 +613,19 @@
       .map(([k, label]) => `<option value="${esc(k)}">${esc(label)}</option>`)
       .join('');
     sel.value = map.has(selectedKey) ? selectedKey : 'pho_bo';
+
+    const thumbs = $('dish-image-thumbs');
+    if (thumbs) {
+      thumbs.innerHTML = Array.from(map.entries())
+        .map(([k, label]) => `<button type="button" class="adm-thumb-pick" data-key="${esc(k)}" title="${esc(label)}"><img src="${esc(HV.imgSrc(k))}" alt="${esc(label)}" loading="lazy"></button>`)
+        .join('');
+    }
+  }
+
+  function notifyCatalogChanged() {
+    try {
+      window.dispatchEvent(new CustomEvent('hv:menu-updated'));
+    } catch (_) {}
   }
 
   function renderMenuTable() {
@@ -567,12 +661,12 @@
     tbody.innerHTML = filtered
       .map((d) => {
         const avail = isAvail(d.available);
-        const imgUrl = HV.imgSrc(d.image_key);
+        const imgUrl = HV.dishImageSrc ? HV.dishImageSrc(d) : HV.imgSrc(d.image_key);
         return `
           <tr data-id="${esc(d.id)}" data-available="${avail ? '1' : '0'}" class="${avail ? '' : 'is-sold-out'}">
             <td>
               <div class="adm-dish-cell">
-                <img class="adm-dish-thumb" src="${esc(imgUrl)}" alt="${esc(d.name)}" width="48" height="48" loading="lazy">
+                <img class="adm-dish-thumb" src="${esc(imgUrl)}" alt="${esc(d.name)}" width="46" height="46" loading="lazy">
                 <div class="adm-dish-info">
                   <strong>${esc(d.name)}</strong>
                   ${d.description ? `<small>${esc(d.description)}</small>` : ''}
@@ -598,8 +692,8 @@
             </td>
             <td class="is-end">
               <div class="adm-row-actions">
-                <button type="button" class="hv-btn hv-btn-sm hv-btn-ghost" data-act="edit-dish" data-id="${esc(d.id)}">Sửa</button>
-                <button type="button" class="hv-btn hv-btn-sm hv-btn-danger" data-act="delete-dish" data-id="${esc(d.id)}">Xoá món</button>
+                <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-dish" data-id="${esc(d.id)}">Sửa / Ảnh</button>
+                <button type="button" class="adm-more-btn" data-act="more-dish" data-id="${esc(d.id)}" aria-label="Tuỳ chọn khác cho ${esc(d.name)}">${HV.morphIcon ? HV.morphIcon('more', { size: 16 }) : '⋯'}</button>
               </div>
             </td>
           </tr>
@@ -624,6 +718,7 @@
         dish.available = nextAvail;
       }
       renderMenuTable();
+      notifyCatalogChanged();
       HV.toast(
         nextAvail
           ? `Đã mở bán lại "${dish.name}" (Còn hàng)`
@@ -644,6 +739,7 @@
         await refreshMenu();
       }
       renderMenuTable();
+      notifyCatalogChanged();
       HV.toast('Đã đặt lại tất cả món sang trạng thái Còn hàng', 'success');
     } catch (err) {
       HV.toast(err.message || 'Không thể đặt lại tồn kho', 'error');
@@ -653,6 +749,7 @@
   function openDishDialog(dish = null) {
     const dlg = $('dlg-dish');
     if (!dlg) return;
+    state.editingDish = dish || null;
     populateImageKeySelect(dish ? dish.image_key : 'menu/che-khuc-bach');
     $('dlg-dish-title').textContent = dish ? `Chỉnh sửa món: ${dish.name}` : 'Thêm món mới';
     $('dish-edit-id').value = dish ? String(dish.id) : '';
@@ -662,13 +759,40 @@
     $('dish-portion').value = dish && dish.portion ? dish.portion : '1 phần';
     $('dish-price').value = dish ? String(Number(dish.price) || '') : '';
     $('dish-description').value = dish ? String(dish.description || '') : '';
+    const existingUrl = dish && dish.image_url ? String(dish.image_url).trim() : '';
+    $('dish-image-url').value = existingUrl;
+    if ($('dish-image-url-input')) {
+      $('dish-image-url-input').value = existingUrl && !existingUrl.startsWith('data:') ? existingUrl : '';
+    }
+    if ($('dish-image-file')) $('dish-image-file').value = '';
+    if ($('dish-img-hint')) {
+      $('dish-img-hint').textContent = existingUrl.startsWith('data:')
+        ? `Đang dùng ảnh tải lên (${Math.round(existingUrl.length / 1024)} KB). Chọn ảnh mới để thay thế.`
+        : 'Tự động nén về ≤ 800px (WebP/JPEG) khi tải ảnh lên.';
+    }
+    const dz = $('dish-danger-zone');
+    if (dz) dz.hidden = !dish;
+    syncDishImageStudioPreview();
     openDialog(dlg);
     setTimeout(() => $('dish-name')?.focus(), 30);
   }
 
   async function submitDishForm(e) {
-    e.preventDefault();
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
     const editId = $('dish-edit-id').value.trim();
+    const rawCustomUrl = ($('dish-image-url')?.value || '').trim();
+    const typedUrl = ($('dish-image-url-input')?.value || '').trim();
+    let finalImageUrl = null;
+    if (typedUrl) {
+      if (!HV.isSafeImageUrl(typedUrl)) {
+        HV.toast('URL ảnh không hợp lệ (chỉ hỗ trợ https://, http:// hoặc /images/...)', 'error');
+        return;
+      }
+      finalImageUrl = typedUrl;
+    } else if (rawCustomUrl) {
+      finalImageUrl = rawCustomUrl;
+    }
+
     const payload = {
       name: $('dish-name').value.trim(),
       tab: $('dish-tab').value,
@@ -676,6 +800,7 @@
       portion: $('dish-portion').value.trim() || '1 phần',
       price: Number($('dish-price').value),
       image_key: $('dish-image-key').value || 'pho_bo',
+      image_url: finalImageUrl,
       description: $('dish-description').value.trim(),
     };
 
@@ -689,21 +814,52 @@
       }
       closeDialog($('dlg-dish'));
       await refreshMenu();
+      notifyCatalogChanged();
     } catch (err) {
       HV.toast(err.message || 'Không thể lưu món ăn', 'error');
+    }
+  }
+
+  async function restoreDish(dishId, dishName) {
+    try {
+      await HV.patch(`/api/admin/menu/${encodeURIComponent(dishId)}`, { active: 1 });
+      await refreshMenu();
+      notifyCatalogChanged();
+      HV.toast(`Đã khôi phục món "${dishName}"`, 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể khôi phục món', 'error');
     }
   }
 
   function promptDeleteDish(dish) {
     if (!dish) return;
     openConfirmDialog({
-      title: `Xoá món "${dish.name}"`,
-      message: `Bạn có chắc chắn muốn ẩn/xoá "${dish.name}" khỏi thực đơn đang bán? Lịch sử các hoá đơn cũ vẫn được giữ nguyên.`,
+      title: 'Xác nhận xoá món ăn',
+      entityName: dish.name,
+      message: `Món "${dish.name}" sẽ bị gỡ khỏi thực đơn bán hàng. Lịch sử các hoá đơn cũ vẫn được giữ nguyên. Nếu chỉ tạm hết nguyên liệu, hãy chọn "Tạm ẩn (Hết hàng)".`,
+      onHideInstead: async () => {
+        try {
+          await HV.patch(`/api/admin/menu/${encodeURIComponent(dish.id)}`, { available: 0 });
+          await refreshMenu();
+          notifyCatalogChanged();
+          HV.toast(`Đã tạm ẩn "${dish.name}" (Hết món)`, 'info');
+        } catch (err) {
+          HV.toast(err.message || 'Không thể tạm ẩn món', 'error');
+        }
+      },
       onConfirm: async () => {
         try {
           await HV.del(`/api/admin/menu/${encodeURIComponent(dish.id)}`);
-          HV.toast(`Đã xoá món "${dish.name}" khỏi thực đơn`, 'success');
           await refreshMenu();
+          notifyCatalogChanged();
+          HV.toast(`Đã xoá món "${dish.name}" khỏi thực đơn`, {
+            type: 'warn',
+            duration: 8000,
+            action: {
+              label: 'Hoàn tác',
+              onClick: () => restoreDish(dish.id, dish.name),
+            },
+          });
         } catch (err) {
           HV.toast(err.message || 'Không thể xoá món ăn', 'error');
         }
@@ -816,15 +972,15 @@
       const y = Math.round(padT + plotH * (1 - ratio));
       const val = Math.round(maxRev * ratio);
       gridLines.push(
-        `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(244,234,216,0.12)" stroke-dasharray="${i === 0 ? '' : '4 4'}"/>` +
-          `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#bba992" font-size="11">${esc(formatCompactVnd(val))}</text>`
+        `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${i === 0 ? '#cbd5e1' : '#e2e8f0'}" stroke-dasharray="${i === 0 ? '' : '4 4'}"/>` +
+          `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#64748b" font-size="11">${esc(formatCompactVnd(val))}</text>`
       );
     }
 
     if (pts.length === 0) {
       svg.innerHTML =
         gridLines.join('') +
-        `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#bba992" font-size="13">Chưa có dữ liệu doanh thu trong kỳ này</text>`;
+        `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#64748b" font-size="13">Chưa có dữ liệu doanh thu trong kỳ này</text>`;
       return;
     }
 
@@ -839,20 +995,20 @@
       const x = Math.round(padL + idx * slotW + (slotW - barW) / 2);
       const y = padT + plotH - h;
       const cx = Math.round(padL + idx * slotW + slotW / 2);
-      const fill = rev > 0 ? 'url(#hvRevGrad)' : 'rgba(244,234,216,0.08)';
+      const fill = rev > 0 ? 'url(#hvRevGrad)' : '#e2e8f0';
       const tooCloseToEnd = labelStep > 1 && idx !== lastIdx && lastIdx - idx < labelStep;
       const showLabel = (idx % labelStep === 0 && !tooCloseToEnd) || idx === lastIdx;
       const valTag =
         rev > 0 && pts.length <= 16
-          ? `<text x="${cx}" y="${Math.max(14, y - 6)}" text-anchor="middle" fill="#f3ce88" font-size="10.5" font-weight="600">${esc(formatCompactVnd(rev))}</text>`
+          ? `<text x="${cx}" y="${Math.max(14, y - 6)}" text-anchor="middle" fill="#0f766e" font-size="10.5" font-weight="700">${esc(formatCompactVnd(rev))}</text>`
           : '';
       const xLabel = showLabel
-        ? `<text x="${cx}" y="${H - 14}" text-anchor="middle" fill="#bba992" font-size="10.5">${esc(pt.label || '')}</text>`
+        ? `<text x="${cx}" y="${H - 14}" text-anchor="middle" fill="#475569" font-size="10.5">${esc(pt.label || '')}</text>`
         : '';
       return (
         `<g>` +
         `<title>${esc(`${pt.label}: ${HV.vnd(rev)} (${pt.orders || 0} đơn)`)}</title>` +
-        `<rect class="adm-chart-bar" data-bar-label="${esc(pt.label || '')}" data-bar-rev="${rev}" data-bar-orders="${pt.orders || 0}" x="${x}" y="${y}" width="${barW}" height="${h}" rx="5" fill="${fill}"/>` +
+        `<rect class="adm-chart-bar" data-bar-label="${esc(pt.label || '')}" data-bar-rev="${rev}" data-bar-orders="${pt.orders || 0}" x="${x}" y="${y}" width="${barW}" height="${h}" rx="4" fill="${fill}"/>` +
         valTag +
         xLabel +
         `</g>`
@@ -862,9 +1018,8 @@
     svg.innerHTML = `
       <defs>
         <linearGradient id="hvRevGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#fae09e"/>
-          <stop offset="55%" stop-color="#f0b443"/>
-          <stop offset="100%" stop-color="#c4652d"/>
+          <stop offset="0%" stop-color="#0f766e"/>
+          <stop offset="100%" stop-color="#14b8a6"/>
         </linearGradient>
       </defs>
       ${gridLines.join('')}
@@ -1116,13 +1271,65 @@
   /* ========================================================================
      5. CONFIRMATION DIALOG HELPER
      ======================================================================== */
-  function openConfirmDialog({ title, message, onConfirm }) {
+  function openConfirmDialog({ title, entityName, message, onConfirm, onHideInstead }) {
     const dlg = $('dlg-confirm');
     if (!dlg) return;
-    $('dlg-confirm-title').textContent = title || 'Xác nhận thao tác';
+    const titleSpan = $('dlg-confirm-title')?.querySelector('span') || $('dlg-confirm-title');
+    if (titleSpan) titleSpan.textContent = title || 'Xác nhận xoá';
+    if ($('dlg-confirm-entity')) {
+      $('dlg-confirm-entity').textContent = entityName || '';
+      $('dlg-confirm-entity').hidden = !entityName;
+    }
     $('dlg-confirm-msg').textContent = message || 'Bạn có chắc chắn muốn tiếp tục?';
+
+    const chk = $('confirm-safety-chk');
+    const okBtn = $('btn-confirm-ok');
+    if (chk) chk.checked = false;
+    if (okBtn) okBtn.disabled = true;
+
+    const hideBtn = $('btn-confirm-hide');
+    state.confirmHideAction = typeof onHideInstead === 'function' ? onHideInstead : null;
+    if (hideBtn) hideBtn.hidden = !state.confirmHideAction;
+
     state.confirmAction = onConfirm;
     openDialog(dlg);
+  }
+
+  function closeMoreMenu() {
+    const menu = $('adm-more-menu');
+    if (menu) {
+      menu.hidden = true;
+      menu.innerHTML = '';
+    }
+  }
+
+  function openMoreMenu(anchorBtn, items) {
+    const menu = $('adm-more-menu');
+    if (!menu || !anchorBtn) return;
+    menu.innerHTML = items
+      .map(
+        (it, idx) =>
+          `<button type="button" class="adm-more-item${it.danger ? ' is-danger' : ''}" data-more-idx="${idx}">${it.icon || ''}<span>${esc(it.label)}</span></button>`
+      )
+      .join('');
+    menu.hidden = false;
+
+    const rect = anchorBtn.getBoundingClientRect();
+    const mw = menu.offsetWidth || 196;
+    const mh = menu.offsetHeight || 110;
+    const left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.right - mw));
+    const top =
+      rect.bottom + mh + 8 > window.innerHeight ? Math.max(8, rect.top - mh - 6) : rect.bottom + 4;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+
+    menu.onclick = (ev) => {
+      const btn = ev.target.closest('[data-more-idx]');
+      if (!btn) return;
+      const hit = items[Number(btn.getAttribute('data-more-idx'))];
+      closeMoreMenu();
+      if (hit && typeof hit.onClick === 'function') hit.onClick();
+    };
   }
 
   /* ========================================================================
@@ -1185,17 +1392,107 @@
       });
     }
 
-    // Confirm modal OK
-    $('btn-confirm-ok')?.addEventListener('click', async () => {
-      const fn = state.confirmAction;
+    // Dismiss overflow menu on outside click
+    admScopeRoot.addEventListener('click', (e) => {
+      if (!e.target.closest('#adm-more-menu') && !e.target.closest('.adm-more-btn')) {
+        closeMoreMenu();
+      }
+    });
+
+    // 2-step delete confirmation safety checkbox & safe alternative
+    $('confirm-safety-chk')?.addEventListener('change', (e) => {
+      if ($('btn-confirm-ok')) $('btn-confirm-ok').disabled = !e.target.checked;
+    });
+
+    $('btn-confirm-hide')?.addEventListener('click', async () => {
+      const fn = state.confirmHideAction;
+      state.confirmHideAction = null;
       state.confirmAction = null;
       closeDialog($('dlg-confirm'));
       if (typeof fn === 'function') await fn();
     });
 
-    // Tab 1: Base URL save & LAN chips
+    // Confirm modal OK (gated behind checkbox)
+    $('btn-confirm-ok')?.addEventListener('click', async () => {
+      if ($('confirm-safety-chk') && !$('confirm-safety-chk').checked) return;
+      const fn = state.confirmAction;
+      state.confirmAction = null;
+      state.confirmHideAction = null;
+      closeDialog($('dlg-confirm'));
+      if (typeof fn === 'function') await fn();
+    });
+
+    // Danger zone buttons inside Edit modals
+    $('btn-tbl-delete-inside')?.addEventListener('click', () => {
+      const t = state.editingTable;
+      closeDialog($('dlg-table'));
+      if (t) promptDeleteTable(t);
+    });
+
+    $('btn-dish-delete-inside')?.addEventListener('click', () => {
+      const d = state.editingDish;
+      closeDialog($('dlg-dish'));
+      if (d) promptDeleteDish(d);
+    });
+
+    // Dish Photo Studio interactions
+    $('dish-image-file')?.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        if ($('dish-img-hint')) $('dish-img-hint').textContent = 'Đang nén ảnh…';
+        const dataUrl = await resizeImageFileToDataUrl(file);
+        if ($('dish-image-url')) $('dish-image-url').value = dataUrl;
+        if ($('dish-image-url-input')) $('dish-image-url-input').value = '';
+        if ($('dish-img-hint')) {
+          $('dish-img-hint').textContent = `Đã sẵn sàng tải lên (${Math.round(dataUrl.length / 1024)} KB). Nhấn "Lưu món" để áp dụng.`;
+        }
+        syncDishImageStudioPreview();
+      } catch (err) {
+        if ($('dish-img-hint')) $('dish-img-hint').textContent = err.message || 'Không thể xử lý ảnh';
+        HV.toast(err.message || 'Không thể xử lý tệp ảnh', 'error');
+      }
+    });
+
+    $('dish-image-url-input')?.addEventListener('input', (e) => {
+      const val = (e.target.value || '').trim();
+      if ($('dish-image-url')) {
+        $('dish-image-url').value = val && HV.isSafeImageUrl(val) ? val : '';
+      }
+      syncDishImageStudioPreview();
+    });
+
+    $('dish-image-key')?.addEventListener('change', () => {
+      if ($('dish-image-url')) $('dish-image-url').value = '';
+      if ($('dish-image-url-input')) $('dish-image-url-input').value = '';
+      syncDishImageStudioPreview();
+    });
+
+    $('dish-image-thumbs')?.addEventListener('click', (e) => {
+      const pick = e.target.closest('.adm-thumb-pick[data-key]');
+      if (!pick) return;
+      const key = pick.getAttribute('data-key');
+      if ($('dish-image-key')) $('dish-image-key').value = key;
+      if ($('dish-image-url')) $('dish-image-url').value = '';
+      if ($('dish-image-url-input')) $('dish-image-url-input').value = '';
+      if ($('dish-image-file')) $('dish-image-file').value = '';
+      syncDishImageStudioPreview();
+    });
+
+    $('btn-dish-img-reset')?.addEventListener('click', () => {
+      if ($('dish-image-url')) $('dish-image-url').value = '';
+      if ($('dish-image-url-input')) $('dish-image-url-input').value = '';
+      if ($('dish-image-file')) $('dish-image-file').value = '';
+      if ($('dish-img-hint')) $('dish-img-hint').textContent = 'Đã đặt lại về ảnh thư viện mặc định.';
+      syncDishImageStudioPreview();
+    });
+
+    // Tab: Base URL save & LAN chips
     $('form-base-url')?.addEventListener('submit', (e) => {
       e.preventDefault();
+      saveBaseUrl($('qr-base-url')?.value || '');
+    });
+    $('btn-save-base-url')?.addEventListener('click', () => {
       saveBaseUrl($('qr-base-url')?.value || '');
     });
 
@@ -1209,6 +1506,11 @@
 
     $('btn-add-table')?.addEventListener('click', () => openTableDialog(null));
     $('form-table')?.addEventListener('submit', submitTableForm);
+    $('btn-submit-table')?.addEventListener('click', () => {
+      const form = $('form-table');
+      if (form && typeof form.reportValidity === 'function' && !form.reportValidity()) return;
+      submitTableForm(null);
+    });
 
     $('btn-print-all-qr')?.addEventListener('click', () => {
       state.lastPrintJob = 'batch_qr';
@@ -1251,13 +1553,24 @@
         openTableDialog(table);
       } else if (act === 'delete-table') {
         promptDeleteTable(table);
+      } else if (act === 'more-table') {
+        openMoreMenu(btn, [
+          { label: 'Sửa thông tin bàn', icon: HV.morphIcon ? HV.morphIcon('edit', { size: 14 }) : '', onClick: () => openTableDialog(table) },
+          { label: 'In mã QR bàn này', icon: HV.morphIcon ? HV.morphIcon('printer', { size: 14 }) : '', onClick: () => { state.lastPrintJob = 'single_qr'; populatePrintQrSheet([table], true); window.print(); } },
+          { label: 'Xoá bàn…', danger: true, icon: HV.morphIcon ? HV.morphIcon('trash', { size: 14 }) : '', onClick: () => promptDeleteTable(table) },
+        ]);
       }
     });
 
-    // Tab 2: Menu filters, stock toggles & Dish CRUD
+    // Tab: Menu filters, stock toggles & Dish CRUD
     $('btn-reset-stock')?.addEventListener('click', resetAllStock);
     $('btn-add-dish')?.addEventListener('click', () => openDishDialog(null));
     $('form-dish')?.addEventListener('submit', submitDishForm);
+    $('btn-submit-dish')?.addEventListener('click', () => {
+      const form = $('form-dish');
+      if (form && typeof form.reportValidity === 'function' && !form.reportValidity()) return;
+      submitDishForm(null);
+    });
 
     $('adm-menu-search')?.addEventListener('input', (e) => {
       state.menuSearch = e.target.value;
@@ -1302,6 +1615,13 @@
         openDishDialog(dish);
       } else if (act === 'delete-dish') {
         promptDeleteDish(dish);
+      } else if (act === 'more-dish') {
+        const avail = isAvail(dish.available);
+        openMoreMenu(btn, [
+          { label: 'Sửa / Đổi ảnh món', icon: HV.morphIcon ? HV.morphIcon('image', { size: 14 }) : '', onClick: () => openDishDialog(dish) },
+          { label: avail ? 'Tạm ẩn (Hết hàng)' : 'Mở bán lại (Còn hàng)', icon: HV.morphIcon ? HV.morphIcon('eyeOff', { size: 14 }) : '', onClick: () => toggleDishStock(dishId) },
+          { label: 'Xoá món khỏi menu…', danger: true, icon: HV.morphIcon ? HV.morphIcon('trash', { size: 14 }) : '', onClick: () => promptDeleteDish(dish) },
+        ]);
       }
     });
 

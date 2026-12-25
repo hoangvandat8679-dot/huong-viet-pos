@@ -14,6 +14,8 @@
     alertsById: new Map(),
     zoneFilter: 'Tất cả',
     searchQuery: '',
+    page: 0,
+    pageSize: 3,
     busyKeys: new Set(),
   };
 
@@ -33,6 +35,10 @@
     recentList: document.getElementById('hall-recent-list'),
     soundBtn: document.getElementById('hall-sound-btn'),
     refreshBtn: document.getElementById('hall-refresh-btn'),
+    pager: document.getElementById('hall-pager'),
+    prevPage: document.getElementById('hall-prev-page'),
+    nextPage: document.getElementById('hall-next-page'),
+    pageLabel: document.getElementById('hall-page-label'),
   };
 
   function syncSoundButton() {
@@ -130,48 +136,31 @@
       return;
     }
 
-    const checkSvg = HV.morphIcon ? HV.morphIcon('check', { size: 15 }) : '';
+    const checkSvg = HV.morphIcon ? HV.morphIcon('check', { size: 13 }) : '';
     dom.alertsWrap.hidden = false;
     dom.alertsList.innerHTML = pendingAlerts
       .map((alert) => {
         const isBill = alert.type === 'request_bill';
-        const typeIcon = HV.morphIcon
-          ? HV.morphIcon(isBill ? 'receipt' : 'bell', { size: 13, cls: isBill ? '' : 'hv-mi-ring' })
-          : '';
-        const typeLabel = isBill ? `${typeIcon}Yêu cầu thanh toán` : `${typeIcon}Gọi nhân viên`;
-        const defaultMsg = isBill
-          ? 'Khách yêu cầu kiểm tra hoá đơn & thanh toán tại bàn'
-          : 'Khách cần nhân viên hỗ trợ tại bàn';
-        const msg = String(alert.message || '').trim() || defaultMsg;
-        const tInfo = state.tablesByCode.get(String(alert.table_code || ''));
-        const zone = alert.zone || (tInfo && tInfo.zone) || 'Sân vườn';
+        const typeLabel = isBill ? 'Thanh toán' : 'Hỗ trợ';
+        const rawMsg = String(alert.message || '').trim();
+        const isDup =
+          !rawMsg ||
+          fold(rawMsg) === fold(typeLabel) ||
+          fold(rawMsg) === fold(isBill ? 'Yêu cầu thanh toán' : 'Gọi nhân viên');
         const waitSecs = HV.elapsedSeconds(alert.created_at);
         const slaLvl = HV.slaLevel(waitSecs, 120, 300);
 
         return `
-          <article class="hall-alert hv-alert-banner is-${esc(alert.type)}" data-code="${esc(alert.table_code)}" data-alert-id="${alert.id}">
-            <div class="hall-alert-top">
-              <div class="hall-alert-title">
-                <span class="hall-alert-table">Bàn ${esc(alert.table_code)}</span>
-                <span class="hv-badge ${isBill ? 'hv-badge-payment' : 'hv-badge-ready'}">${typeLabel}</span>
-                <span class="hv-muted">${esc(zone)}</span>
-              </div>
-              <span class="hv-sla hv-sla-${slaLvl}" data-wait-since="${esc(alert.created_at || '')}">
-                ${HV.formatDuration(waitSecs)}
-              </span>
-            </div>
-            <p class="hall-alert-msg">${esc(msg)}</p>
-            <div class="hall-alert-foot">
-              <span class="hv-muted">Lúc ${esc(HV.formatTime(alert.created_at))}</span>
-              <button type="button" class="hv-btn hv-btn-gold" data-resolve-alert="${alert.id}">${checkSvg}Đã hỗ trợ</button>
-            </div>
+          <article class="hall-alert is-${esc(alert.type)}" data-code="${esc(alert.table_code)}" data-alert-id="${alert.id}">
+            <span class="hall-alert-table">Bàn ${esc(alert.table_code)}</span>
+            <span class="hv-badge ${isBill ? 'hv-badge-payment' : 'hv-badge-pending'}">${typeLabel}</span>
+            ${isDup ? '' : `<span class="hall-alert-msg" title="${esc(rawMsg)}">${esc(rawMsg)}</span>`}
+            <span class="hv-sla hv-sla-${slaLvl}" data-wait-since="${esc(alert.created_at || '')}">${HV.formatDuration(waitSecs)}</span>
+            <button type="button" class="hv-btn hv-btn-gold" data-resolve-alert="${alert.id}">${checkSvg}Đã hỗ trợ</button>
           </article>
         `;
       })
       .join('');
-    if (HV.animateEnter) {
-      HV.animateEnter('.hall-alert', { root: dom.alertsList, stagger: 40, duration: 300 });
-    }
   }
 
   function renderQueue() {
@@ -226,12 +215,34 @@
       (a, b) => Date.parse(a.earliestReady || 0) - Date.parse(b.earliestReady || 0)
     );
 
+    const isDesktop = window.innerWidth >= 900;
+    let cols = 1;
+    let pageSize = 20;
+    if (isDesktop) {
+      const w = (dom.queue && dom.queue.clientWidth) || window.innerWidth - 28;
+      const h = (dom.queue && dom.queue.clientHeight) || window.innerHeight - 220;
+      cols = Math.max(2, Math.min(4, Math.floor((w + 10) / 315)));
+      const rows = h >= 680 ? 2 : 1;
+      pageSize = cols * rows;
+      if (dom.queue) dom.queue.style.setProperty('--hall-cols', String(cols));
+    } else if (dom.queue) {
+      dom.queue.style.removeProperty('--hall-cols');
+    }
+    state.pageSize = pageSize;
+    const totalPages = Math.max(1, Math.ceil(trays.length / pageSize));
+    if (state.page >= totalPages) state.page = totalPages - 1;
+    if (state.page < 0) state.page = 0;
+    if (dom.pageLabel) dom.pageLabel.textContent = `Trang ${state.page + 1} / ${totalPages}`;
+    if (dom.prevPage) dom.prevPage.disabled = state.page <= 0;
+    if (dom.nextPage) dom.nextPage.disabled = state.page >= totalPages - 1;
+
     if (trays.length === 0) {
       dom.queue.innerHTML = '';
       dom.empty.hidden = false;
     } else {
       dom.empty.hidden = true;
-      dom.queue.innerHTML = trays
+      const visibleTrays = trays.slice(state.page * pageSize, state.page * pageSize + pageSize);
+      dom.queue.innerHTML = visibleTrays
         .map(({ order, zone, seats, items }) => {
           const isTakeaway =
             order.order_type === 'takeaway' || String(order.table_code || '').toUpperCase() === 'MV';
@@ -244,7 +255,7 @@
               const qty = Math.max(1, Number(item.qty) || 1);
               const isCut = Boolean(Number(item.is_cutout));
               const custHtml = HV.renderItemCustomizationHtml
-                ? HV.renderItemCustomizationHtml(item, order)
+                ? HV.renderItemCustomizationHtml(item, order, { excludeOrderNote: true })
                 : '';
               const waitIso = item.ready_at || item.ordered_at;
               const waitSecs = HV.elapsedSeconds(waitIso);
@@ -254,7 +265,7 @@
                 <article class="hall-item" data-item-id="${item.id}">
                   <div class="hall-item-top">
                     <div class="hv-thumb hall-thumb${isCut ? ' is-cutout' : ''}">
-                      <img src="${esc(HV.imgSrc(item.image_key))}" alt="${esc(item.dish_name)}">
+                      <img src="${esc(HV.dishImageSrc ? HV.dishImageSrc(item) : HV.imgSrc(item.image_key))}" alt="${esc(item.dish_name)}">
                     </div>
                     <div class="hall-item-body">
                       <div class="hall-item-title">
@@ -264,12 +275,10 @@
                       <div class="hall-item-meta">
                         <span>${esc(item.portion || '1 phần')}</span>
                         <span>·</span>
-                        <span>SL: ${qty}</span>
-                        <span>·</span>
                         <span>Lượt ${Number(item.round_no) || 1}</span>
                       </div>
                       <div class="hall-item-times">
-                        <span>Gọi ${esc(HV.formatTime(item.ordered_at))} · Bếp ra ${esc(HV.formatTime(item.ready_at))}</span>
+                        <span>Bếp ra ${esc(HV.formatTime(item.ready_at))}</span>
                         <span class="hv-sla hv-sla-${slaLvl}" data-wait-since="${esc(waitIso || '')}">
                           ${HV.formatDuration(waitSecs)}
                         </span>
@@ -278,7 +287,7 @@
                   </div>
                   ${custHtml}
                   <button type="button" class="hv-btn hv-btn-green hall-serve-btn" data-serve-item="${item.id}">
-                    ${HV.morphIcon ? HV.morphIcon('check', { size: 15 }) : ''}Xác nhận đã đáp món cho khách
+                    ${HV.morphIcon ? HV.morphIcon('check', { size: 14 }) : ''}Xác nhận đã đáp món cho khách
                   </button>
                 </article>
               `;
@@ -296,11 +305,11 @@
                   <div class="hall-tray-sub">
                     <span>${esc(seatMeta + guestMeta)}</span>
                     <span>·</span>
-                    <span>${items.length} dòng món chờ đáp</span>
+                    <span>${items.length} món chờ</span>
                   </div>
                 </div>
                 <button type="button" class="hv-btn hv-btn-gold" data-serve-tray="${order.id}" data-tray-table="${esc(isTakeaway ? '' : order.table_code)}">
-                  ${HV.morphIcon ? HV.morphIcon('check', { size: 15 }) : ''}Đáp tất cả
+                  ${HV.morphIcon ? HV.morphIcon('check', { size: 14 }) : ''}Đáp tất cả
                 </button>
               </header>
               <div class="hall-items">${itemsHtml}</div>
@@ -310,7 +319,7 @@
         .join('');
       if (!hasAnimatedHall && HV.animateEnter) {
         hasAnimatedHall = true;
-        HV.animateEnter('.hall-tray', { root: dom.queue, stagger: 44, duration: 340 });
+        HV.animateEnter('.hall-tray', { root: dom.queue, stagger: 36, duration: 280 });
       }
     }
 
@@ -332,13 +341,12 @@
           return `
             <div class="hall-recent-card">
               <div class="hv-thumb${isCut ? ' is-cutout' : ''}">
-                <img src="${esc(HV.imgSrc(item.image_key))}" alt="${esc(item.dish_name)}" loading="lazy">
+                <img src="${esc(HV.dishImageSrc ? HV.dishImageSrc(item) : HV.imgSrc(item.image_key))}" alt="${esc(item.dish_name)}" loading="lazy">
               </div>
               <div class="hall-recent-info">
                 <strong>${esc(item.dish_name)} ×${Number(item.qty) || 1}</strong>
-                <span>${esc(formatTableHeading(order))} · ${esc(zone)} · Đáp lúc ${esc(HV.formatTime(item.served_at))}</span>
+                <span>${esc(formatTableHeading(order))} · ${esc(zone)} · ${esc(HV.formatTime(item.served_at))}</span>
               </div>
-              <span class="hv-badge hv-badge-served">Đã phục vụ</span>
             </div>
           `;
         })
@@ -462,10 +470,41 @@
     (dom.queue && (dom.queue.closest('.hv-scr-hall') || dom.queue.closest('.hall-page') || dom.queue.closest('.hall-main'))) ||
     document;
 
+  if (dom.prevPage) {
+    dom.prevPage.addEventListener('click', () => {
+      if (state.page > 0) {
+        state.page--;
+        hasAnimatedHall = false;
+        renderQueue();
+      }
+    });
+  }
+  if (dom.nextPage) {
+    dom.nextPage.addEventListener('click', () => {
+      state.page++;
+      hasAnimatedHall = false;
+      renderQueue();
+    });
+  }
+
+  let hallResizeTimer = null;
+  const onHallResize = () => {
+    clearTimeout(hallResizeTimer);
+    hallResizeTimer = setTimeout(() => renderQueue(), 120);
+  };
+  window.addEventListener('resize', onHallResize);
+  if (typeof window.__HV_REGISTER_DISPOSE__ === 'function') {
+    window.__HV_REGISTER_DISPOSE__(() => {
+      clearTimeout(hallResizeTimer);
+      window.removeEventListener('resize', onHallResize);
+    });
+  }
+
   dom.zones.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-zone]');
     if (!btn) return;
     state.zoneFilter = btn.getAttribute('data-zone') || 'Tất cả';
+    state.page = 0;
     for (const chip of dom.zones.querySelectorAll('[data-zone]')) {
       const active = chip === btn;
       chip.classList.toggle('is-active', active);
@@ -477,6 +516,7 @@
 
   dom.search.addEventListener('input', (e) => {
     state.searchQuery = e.target.value || '';
+    state.page = 0;
     renderQueue();
   });
 

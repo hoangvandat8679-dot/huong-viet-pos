@@ -456,6 +456,26 @@
     return `/images/${s}.webp`;
   }
 
+  function isSafeImageUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    const s = url.trim();
+    if (!s) return false;
+    if (/^data:image\/(webp|png|jpeg|jpg);base64,[a-z0-9+/=\s]+$/i.test(s)) return true;
+    if (/^\/images\/[^\s<>"']+$/i.test(s)) return true;
+    if (/^https?:\/\/[^\s<>"']+$/i.test(s)) return true;
+    return false;
+  }
+
+  function dishImageSrc(dish) {
+    if (!dish) return imgSrc('');
+    if (typeof dish === 'string') {
+      return isSafeImageUrl(dish) ? dish.trim() : imgSrc(dish);
+    }
+    const rawUrl = dish.image_url || dish.imageUrl || '';
+    if (isSafeImageUrl(rawUrl)) return String(rawUrl).trim();
+    return imgSrc(dish.image_key || dish.key || '');
+  }
+
   const HTML_ESCAPE_MAP = {
     '&': '&amp;',
     '<': '&lt;',
@@ -712,11 +732,15 @@
 
     let type = 'info';
     let duration = durationMs;
+    let action = null;
     if (typeof typeOrOpts === 'string') {
       type = typeOrOpts;
     } else if (typeOrOpts && typeof typeOrOpts === 'object') {
       type = typeOrOpts.type || 'info';
       if (duration === undefined) duration = typeOrOpts.duration;
+      if (typeOrOpts.action && typeof typeOrOpts.action.onClick === 'function') {
+        action = typeOrOpts.action;
+      }
     }
     if (type === 'warning') type = 'warn';
     if (type === 'danger') type = 'error';
@@ -724,6 +748,8 @@
     const ttl =
       Number(duration) > 0
         ? Number(duration)
+        : action
+        ? 7000
         : type === 'error' || type === 'warn'
         ? 4500
         : 3200;
@@ -742,6 +768,19 @@
     closeBtn.textContent = '✕';
 
     item.appendChild(msgSpan);
+    if (action) {
+      const actBtn = document.createElement('button');
+      actBtn.type = 'button';
+      actBtn.className = 'hv-toast-action';
+      actBtn.textContent = String(action.label || 'Hoàn tác');
+      actBtn.addEventListener('click', () => {
+        try {
+          action.onClick();
+        } catch (_) {}
+        item.remove();
+      });
+      item.appendChild(actBtn);
+    }
     item.appendChild(closeBtn);
 
     while (stack.children.length >= 5) {
@@ -902,6 +941,13 @@
     layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
     trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6M9 6V4h6v2"/>',
     edit: '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z"/>',
+    chevronLeft: '<polyline points="15 18 9 12 15 6"/>',
+    chevronRight: '<polyline points="9 18 15 12 9 6"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+    image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
+    more: '<circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/><circle cx="5" cy="12" r="1.4"/>',
+    shieldAlert: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
+    eyeOff: '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>',
   });
 
   function morphIcon(name, opts = {}) {
@@ -1026,6 +1072,8 @@
     parseVnd,
     fold,
     imgSrc,
+    isSafeImageUrl,
+    dishImageSrc,
     escapeHtml,
     extractModifiers,
     renderItemCustomizationHtml,

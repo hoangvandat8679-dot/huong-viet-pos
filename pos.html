@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="/shared/ops.css">
   <link rel="stylesheet" href="/pos.css">
 </head>
-<body class="hv-app pos-page" data-hv-screen="pos">
+<body class="hv-app hv-workstation pos-page" data-hv-screen="pos">
   <header class="hv-topbar hv-no-print">
     <div class="hv-topbar-brand">
       <a href="/" class="hv-brand">HƯƠNG VIỆT</a>
@@ -64,10 +64,10 @@
         <div class="pos-col-head">
           <div>
             <span class="hv-eyebrow">SƠ ĐỒ NHÀ HÀNG</span>
-            <h2 class="pos-col-title">Bàn &amp; Đơn mang về</h2>
+            <h2 class="pos-col-title">Bàn &amp; Mang về</h2>
           </div>
           <button type="button" id="btn-new-takeaway" class="hv-btn hv-btn-sm hv-btn-gold">
-            + Tạo đơn mang về
+            + Mang về
           </button>
         </div>
 
@@ -84,21 +84,27 @@
         </div>
 
         <div class="hv-chips pos-status-chips" id="pos-status-chips" role="group" aria-label="Lọc theo trạng thái bàn">
-          <button type="button" class="hv-chip is-active" data-status="all" aria-pressed="true">Tất cả trạng thái</button>
+          <button type="button" class="hv-chip is-active" data-status="all" aria-pressed="true">Tất cả</button>
           <button type="button" class="hv-chip" data-status="occupied" aria-pressed="false">Có khách</button>
-          <button type="button" class="hv-chip" data-status="payment_requested" aria-pressed="false">Chờ thanh toán</button>
+          <button type="button" class="hv-chip" data-status="payment_requested" aria-pressed="false">Chờ TT</button>
           <button type="button" class="hv-chip" data-status="empty" aria-pressed="false">Trống</button>
-          <button type="button" class="hv-chip" data-status="reserved" aria-pressed="false">Đã đặt trước</button>
+          <button type="button" class="hv-chip" data-status="reserved" aria-pressed="false">Đặt trước</button>
         </div>
 
         <div id="pos-floor-grid" class="pos-floor-grid"></div>
+
+        <div class="hv-pager pos-col-pager" id="pos-floor-pager">
+          <button type="button" class="hv-pager-btn" id="pos-floor-prev" aria-label="Trang bàn trước">‹</button>
+          <span class="hv-pager-label" id="pos-floor-page-label">1 / 1</span>
+          <button type="button" class="hv-pager-btn" id="pos-floor-next" aria-label="Trang bàn sau">›</button>
+        </div>
       </section>
 
       <!-- Column 2: Searchable Menu Catalog -->
       <section class="pos-col pos-menu-col hv-card" id="pos-menu-panel" aria-label="Thực đơn gọi thêm món">
         <div class="pos-col-head">
           <div>
-            <span class="hv-eyebrow">THỰC ĐƠN NHÀ HÀNG</span>
+            <span class="hv-eyebrow">THỰC ĐƠN</span>
             <h2 class="pos-col-title">Thêm món vào đơn</h2>
           </div>
           <label class="pos-instant-toggle">
@@ -107,20 +113,26 @@
           </label>
         </div>
 
-        <label class="hv-search">
-          <span aria-hidden="true">⌕</span>
-          <input type="search" id="pos-menu-search" name="posMenuSearch" placeholder="Tìm tên món (không dấu)…" autocomplete="off" aria-label="Tìm món trong POS">
+        <label class="hv-search pos-menu-search-box">
+          <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+          <input type="search" id="pos-menu-search" name="posMenuSearch" placeholder="Tìm món (không dấu)…" autocomplete="off" aria-label="Tìm món trong POS">
         </label>
 
         <div class="hv-chips pos-menu-cats" id="pos-menu-cats" role="group" aria-label="Nhóm thực đơn">
           <button type="button" class="hv-chip is-active" data-mcat="Tất cả" aria-pressed="true">Tất cả</button>
           <button type="button" class="hv-chip" data-mcat="Phở & Bún" aria-pressed="false">Phở &amp; Bún</button>
           <button type="button" class="hv-chip" data-mcat="Cơm & Bánh" aria-pressed="false">Cơm &amp; Bánh</button>
-          <button type="button" class="hv-chip" data-mcat="Khai vị & Món nhậu" aria-pressed="false">Khai vị &amp; Món nhậu</button>
-          <button type="button" class="hv-chip" data-mcat="Đồ uống & Tráng miệng" aria-pressed="false">Đồ uống &amp; Tráng miệng</button>
+          <button type="button" class="hv-chip" data-mcat="Khai vị & Món nhậu" aria-pressed="false">Khai vị</button>
+          <button type="button" class="hv-chip" data-mcat="Đồ uống & Tráng miệng" aria-pressed="false">Đồ uống</button>
         </div>
 
         <div id="pos-menu-grid" class="pos-menu-grid"></div>
+
+        <div class="hv-pager pos-col-pager" id="pos-menu-pager">
+          <button type="button" class="hv-pager-btn" id="pos-menu-prev" aria-label="Trang món trước">‹</button>
+          <span class="hv-pager-label" id="pos-menu-page-label">1 / 1</span>
+          <button type="button" class="hv-pager-btn" id="pos-menu-next" aria-label="Trang món sau">›</button>
+        </div>
       </section>
 
       <!-- Column 3: Active Bill & Checkout -->
@@ -252,7 +264,7 @@
       </div>
       <div class="hv-dialog-foot">
         <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-void">Đóng</button>
-        <button type="submit" class="hv-btn hv-btn-danger">Xác nhận</button>
+        <button type="button" id="btn-confirm-void" class="hv-btn hv-btn-danger">Xác nhận</button>
       </div>
     </form>
   </dialog>
@@ -273,7 +285,7 @@
       </div>
       <div class="hv-dialog-foot">
         <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-move">Đóng</button>
-        <button type="submit" class="hv-btn hv-btn-gold">Xác nhận</button>
+        <button type="button" id="btn-confirm-move" class="hv-btn hv-btn-gold">Xác nhận</button>
       </div>
     </form>
   </dialog>
@@ -294,7 +306,7 @@
       </div>
       <div class="hv-dialog-foot">
         <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-merge">Đóng</button>
-        <button type="submit" class="hv-btn hv-btn-gold">Xác nhận</button>
+        <button type="button" id="btn-confirm-merge" class="hv-btn hv-btn-gold">Xác nhận</button>
       </div>
     </form>
   </dialog>
@@ -315,7 +327,7 @@
       </div>
       <div class="hv-dialog-foot">
         <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-cancel-order">Quay lại</button>
-        <button type="submit" class="hv-btn hv-btn-danger">Xác nhận</button>
+        <button type="button" id="btn-confirm-cancel-order" class="hv-btn hv-btn-danger">Xác nhận</button>
       </div>
     </form>
   </dialog>
@@ -359,7 +371,7 @@
       </div>
       <div class="hv-dialog-foot">
         <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-split">Đóng</button>
-        <button type="submit" class="hv-btn hv-btn-gold">Thanh toán phần tách</button>
+        <button type="button" id="btn-confirm-split" class="hv-btn hv-btn-gold">Thanh toán phần tách</button>
       </div>
     </form>
   </dialog>
@@ -432,7 +444,7 @@
       </div>
       <div class="hv-dialog-foot">
         <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-checkout">Quay lại</button>
-        <button type="submit" id="btn-confirm-checkout" class="hv-btn hv-btn-gold">Xác nhận thanh toán</button>
+        <button type="button" id="btn-confirm-checkout" class="hv-btn hv-btn-gold">Xác nhận thanh toán</button>
       </div>
     </form>
   </dialog>

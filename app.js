@@ -132,10 +132,18 @@ const imgSrc = (key) => {
   return `images/${s}.webp`;
 };
 
+const SAFE_IMG_URL_RE = /^(?:data:image\/(?:webp|png|jpeg|jpg);base64,[a-z0-9+/=\s]+|https?:\/\/\S+|\/images\/\S+)$/i;
+const dishImgSrc = (it) => {
+  if (!it) return imgSrc("");
+  const custom = typeof it.image_url === "string" ? it.image_url.trim() : "";
+  if (custom && SAFE_IMG_URL_RE.test(custom)) return custom;
+  return imgSrc(it.key || it.image_key);
+};
+
 MENU.forEach((t) => t.cols.forEach((c) => c.items.forEach(([id, name, portion, price]) => {
   const entry = {
     id, name, portion, price, tab: t.tab, cat: c.title, desc: DESC[id] || "",
-    key: CUTOUT[id] || `menu/${id}`, cut: !!CUTOUT[id], available: true, active: true,
+    key: CUTOUT[id] || `menu/${id}`, image_url: null, cut: !!CUTOUT[id], available: true, active: true,
   };
   ITEMS[id] = entry;
   KNOWN_ITEMS[id] = entry;
@@ -502,7 +510,7 @@ const fpos = { x: 0, y: 0, tx: 0, ty: 0, rot: 0, raf: 0, fresh: true };
 function setFollower(id) {
   const it = ITEMS[id];
   if (!it) { follower.classList.remove("on"); return; }
-  const src = imgSrc(it.key);
+  const src = dishImgSrc(it);
   if (followerImg.getAttribute("src") !== src) followerImg.setAttribute("src", src);
   follower.classList.toggle("photo", !it.cut);
   follower.classList.add("on");
@@ -682,8 +690,8 @@ async function apiJson(url, opts = {}) {
 
 /* submit reservation */
 let bookingBusy = false;
-$("#booking-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
+async function handleBookingSubmit(e) {
+  if (e && typeof e.preventDefault === "function") e.preventDefault();
   if (bookingBusy) return;
   const name = $("#f-name"), phone = $("#f-phone");
   const cleanName = name.value.trim();
@@ -738,7 +746,10 @@ $("#booking-form").addEventListener("submit", async (e) => {
     (dishes.length ? `<br>Món đặt trước: ${dishes.join(", ")}` : "") +
     `<br><br>Chúng tôi sẽ gọi xác nhận tới số ${esc(cleanPhone)}.`;
   $("#confirm").showModal();
-});
+}
+$("#booking-form")?.addEventListener("submit", handleBookingSubmit);
+$("#submit-book")?.addEventListener("click", handleBookingSubmit);
+$("#confirm-close")?.addEventListener("click", () => $("#confirm")?.close());
 
 $$("#eve-grab").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); toast("Liên kết GrabFood (minh hoạ)"); }));
 
@@ -1015,7 +1026,7 @@ function openSheet(id, mode, editLineKey = null) {
   };
 
   const img = $("#ds-img");
-  img.src = imgSrc(it.key);
+  img.src = dishImgSrc(it);
   img.alt = it.name;
   $("#ds-media").classList.toggle("cut", Boolean(it.cut));
   $("#ds-cat").textContent = `${it.tab} · ${it.cat}`;
@@ -1496,7 +1507,7 @@ function renderGrid() {
     <article class="ov-card${avail ? "" : " sold-out"}${totalQ > 0 ? " in" : ""}" data-id="${esc(it.id)}">
       <button class="ov-photo${it.cut ? " cut" : ""}" aria-label="Xem &amp; tùy chọn ${esc(it.name)}">
         ${avail ? "" : '<span class="ov-sold-badge">Hết món</span>'}
-        <img src="${imgSrc(it.key)}" alt="${esc(it.name)}" loading="lazy">
+        <img src="${esc(dishImgSrc(it))}" alt="${esc(it.name)}" loading="lazy">
       </button>
       <div class="ov-info">
         <h4>${esc(it.name)}</h4>
@@ -1692,7 +1703,7 @@ function renderOrder() {
     const unit = (Number(it.price) || 0) + M.calcExtraPrice(entry.modifiers);
     const modSummary = M.formatNoteWithModifiers(entry.modifiers, entry.customNote);
     return `<li data-id="${esc(entry.itemId)}" data-line-key="${esc(entry.lineKey)}" class="${avail ? "" : "sold-out-line"}">
-      <img src="${imgSrc(it.key)}" alt="" class="${it.cut ? "cut" : ""}">
+      <img src="${esc(dishImgSrc(it))}" alt="" class="${it.cut ? "cut" : ""}">
       <div class="ln">
         <b>${esc(it.name)}${avail ? "" : '<em class="so-inline">Hết món</em>'}</b>
         ${modSummary ? `<div class="ln-mods">${esc(modSummary)}</div>` : ""}
@@ -1928,11 +1939,16 @@ $("#sv-presets")?.addEventListener("click", (e) => {
   sendTableAlert(tp, msg);
 });
 
-$("#sv-custom-form")?.addEventListener("submit", (e) => {
-  e.preventDefault();
+function handleServiceCustomSubmit(e) {
+  if (e && typeof e.preventDefault === "function") e.preventDefault();
   const msg = ($("#sv-custom-input")?.value || "").trim() || "Khách gọi nhân viên hỗ trợ tại bàn";
   serviceSheet?.close();
   sendTableAlert("call_waiter", msg);
+}
+$("#sv-custom-form")?.addEventListener("submit", handleServiceCustomSubmit);
+$("#sv-custom-send")?.addEventListener("click", handleServiceCustomSubmit);
+$("#sv-custom-input")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") handleServiceCustomSubmit(e);
 });
 
 $("#ov-call").onclick = () => sendTableAlert("call_waiter");
@@ -2076,6 +2092,9 @@ async function route() {
     if (ovTopEl) view.style.setProperty("--ov-top-h", `${ovTopEl.offsetHeight}px`);
     if (!wasOn) view.scrollTop = 0;
     if (!bootstrapDone) return; // initBackend() will reconcile table binding immediately after bootstrap
+    if (!wasOn && isBackendMode) {
+      refreshMenuFromServer();
+    }
 
     const urlBan = readUrlBan();
     if (urlBan !== null) {
@@ -2134,7 +2153,9 @@ function applyServerCatalog(rawMenu) {
   for (const m of rawMenu) {
     if (!m || !m.id) continue;
     const key = m.image_key || CUTOUT[m.id] || `menu/${m.id}`;
-    const cut = m.is_cutout !== undefined ? Boolean(Number(m.is_cutout)) : Boolean(CUTOUT[m.id]);
+    const rawCustomUrl = typeof m.image_url === "string" ? m.image_url.trim() : "";
+    const imageUrl = rawCustomUrl && SAFE_IMG_URL_RE.test(rawCustomUrl) ? rawCustomUrl : null;
+    const cut = imageUrl ? false : (m.is_cutout !== undefined ? Boolean(Number(m.is_cutout)) : Boolean(CUTOUT[m.id]));
     const avail = m.available === undefined ? true : Boolean(Number(m.available));
     const act = m.active === undefined ? true : Boolean(Number(m.active));
     const entry = {
@@ -2146,6 +2167,7 @@ function applyServerCatalog(rawMenu) {
       cat: m.cat || "Món Việt",
       desc: m.description ?? DESC[m.id] ?? "",
       key,
+      image_url: imageUrl,
       cut,
       available: avail,
       active: act,
@@ -2197,7 +2219,20 @@ function applyServerCatalog(rawMenu) {
   renderOrderCategories();
   renderGrid();
   renderOrder();
-  if (sheet.open && sheetCtx) updateSheet();
+  if (sheet.open && sheetCtx) {
+    const curItem = getItem(sheetCtx.id);
+    if (curItem) {
+      const dsImg = $("#ds-img");
+      const nextSrc = dishImgSrc(curItem);
+      if (dsImg && dsImg.getAttribute("src") !== nextSrc) dsImg.src = nextSrc;
+      $("#ds-media")?.classList.toggle("cut", Boolean(curItem.cut));
+      if ($("#ds-name")) $("#ds-name").textContent = curItem.name;
+      if ($("#ds-portion")) $("#ds-portion").textContent = curItem.portion;
+      if ($("#ds-price")) $("#ds-price").textContent = vnd(curItem.price);
+      if ($("#ds-desc")) $("#ds-desc").textContent = curItem.desc;
+    }
+    updateSheet();
+  }
 }
 
 function applyServerTables(rawTables) {
@@ -2217,6 +2252,7 @@ async function refreshMenuFromServer() {
     if (data && Array.isArray(data.items)) applyServerCatalog(data.items);
   } catch {}
 }
+addEventListener("hv:menu-updated", () => { refreshMenuFromServer(); });
 
 function connectLiveWs() {
   if (!isBackendMode || typeof WebSocket === "undefined") return;

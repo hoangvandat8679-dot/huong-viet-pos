@@ -4,15 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Phục vụ Hall — Hương Việt</title>
-  <meta name="theme-color" content="#140f0d">
+  <meta name="theme-color" content="#f1f5f9">
   <link rel="icon" href="/favicon.ico">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/shared/ops.css">
   <link rel="stylesheet" href="/hall.css">
 </head>
-<body class="hv-app hall-page" data-hv-screen="hall">
+<body class="hv-app hv-workstation hall-page" data-hv-screen="hall">
   <header class="hv-topbar">
     <div class="hv-topbar-brand">
       <a href="/" class="hv-brand">HƯƠNG VIỆT</a>
@@ -44,60 +44,62 @@
   </header>
 
   <main class="hv-main hall-main">
+    <!-- Compact Waiter Call Alert Strip -->
     <section id="hall-alerts-wrap" class="hall-alerts-wrap" aria-label="Yêu cầu hỗ trợ từ khách tại bàn" hidden>
       <div class="hall-alerts-header">
         <span class="hall-bell-orb" aria-hidden="true">
-          <svg class="hv-mi hv-mi-lg hv-mi-ring" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <svg class="hv-mi hv-mi-sm hv-mi-ring" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
         </span>
-        <div class="hall-section-head">
-          <span class="hv-eyebrow">ƯU TIÊN HỖ TRỢ NGAY · CHUÔNG GỌI NHÂN VIÊN</span>
-          <h2 class="hall-section-title">Khách gọi phục vụ &amp; yêu cầu thanh toán (<span id="alert-count" class="hv-num">0</span>)</h2>
-        </div>
+        <span class="hall-alerts-label">
+          <strong>Chuông gọi:</strong> <span id="alert-count" class="hv-num">0</span>
+        </span>
       </div>
       <div id="hall-alerts" class="hall-alerts"></div>
     </section>
 
+    <!-- Slim Toolbar: Stats + Zones + Search + Pager -->
     <section class="hall-toolbar" aria-label="Bộ lọc khu vực và thống kê Hall">
-      <div class="hall-stats">
-        <div class="hall-stat is-ready">
-          <div class="hall-stat-meta">
+      <div class="hall-toolbar-top">
+        <div class="hall-stats">
+          <div class="hall-stat is-ready">
             <span class="hall-stat-dot" aria-hidden="true"></span>
-            <span class="hall-stat-label">Món chờ đáp</span>
+            <span class="hall-stat-label">Chờ đáp</span>
+            <strong class="hall-stat-val hv-num" id="hall-stat-ready">0</strong>
           </div>
-          <strong class="hall-stat-val hv-num" id="hall-stat-ready">0</strong>
-        </div>
-        <div class="hall-stat is-alert">
-          <div class="hall-stat-meta">
+          <div class="hall-stat is-alert">
             <span class="hall-stat-dot" aria-hidden="true"></span>
-            <span class="hall-stat-label">Yêu cầu khách</span>
+            <span class="hall-stat-label">Chuông gọi</span>
+            <strong class="hall-stat-val hv-num" id="hall-stat-alerts">0</strong>
           </div>
-          <strong class="hall-stat-val hv-num" id="hall-stat-alerts">0</strong>
-        </div>
-        <div class="hall-stat is-served">
-          <div class="hall-stat-meta">
+          <div class="hall-stat is-served">
             <span class="hall-stat-dot" aria-hidden="true"></span>
-            <span class="hall-stat-label">Đã phục vụ</span>
+            <span class="hall-stat-label">Đã đáp</span>
+            <strong class="hall-stat-val hv-num" id="hall-stat-served">0</strong>
           </div>
-          <strong class="hall-stat-val hv-num" id="hall-stat-served">0</strong>
-        </div>
-      </div>
-
-      <div class="hall-filter-row">
-        <div class="hv-chips hall-zones" id="hall-zones" role="group" aria-label="Lọc theo khu vực">
-          <button type="button" class="hv-chip is-active" data-zone="Tất cả" aria-pressed="true">Tất cả</button>
-          <button type="button" class="hv-chip" data-zone="Sân vườn" aria-pressed="false">Sân vườn</button>
-          <button type="button" class="hv-chip" data-zone="Trong nhà" aria-pressed="false">Trong nhà</button>
-          <button type="button" class="hv-chip" data-zone="Phòng riêng" aria-pressed="false">Phòng riêng</button>
-          <button type="button" class="hv-chip" data-zone="Mang về" aria-pressed="false">Mang về</button>
         </div>
 
         <label class="hv-search hall-search">
           <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
           <input type="search" id="hall-search" name="hallSearch" placeholder="Tìm bàn, khu vực, tên món…" autocomplete="off" aria-label="Tìm món chờ đáp">
         </label>
+
+        <div class="hv-pager hall-pager" id="hall-pager" aria-label="Phân trang bàn chờ đáp">
+          <button type="button" class="hv-pager-btn" id="hall-prev-page" aria-label="Trang trước">‹</button>
+          <span class="hv-pager-label" id="hall-page-label">Trang 1 / 1</span>
+          <button type="button" class="hv-pager-btn" id="hall-next-page" aria-label="Trang sau">›</button>
+        </div>
+      </div>
+
+      <div class="hv-chips hall-zones" id="hall-zones" role="group" aria-label="Lọc theo khu vực">
+        <button type="button" class="hv-chip is-active" data-zone="Tất cả" aria-pressed="true">Tất cả</button>
+        <button type="button" class="hv-chip" data-zone="Sân vườn" aria-pressed="false">Sân vườn</button>
+        <button type="button" class="hv-chip" data-zone="Trong nhà" aria-pressed="false">Trong nhà</button>
+        <button type="button" class="hv-chip" data-zone="Phòng riêng" aria-pressed="false">Phòng riêng</button>
+        <button type="button" class="hv-chip" data-zone="Mang về" aria-pressed="false">Mang về</button>
       </div>
     </section>
 
+    <!-- Non-Scrolling Fitted Delivery Queue -->
     <section class="hall-queue-section" aria-label="Hàng đợi đáp món từ Bếp">
       <div id="hall-queue" class="hall-queue"></div>
       <div id="hall-empty" class="hv-card hv-empty" hidden>
@@ -109,10 +111,12 @@
       </div>
     </section>
 
+    <!-- Compact Single-Row Recently Served Strip -->
     <section id="hall-recent-wrap" class="hall-recent-wrap" aria-label="Món vừa đáp cho khách" hidden>
-      <div class="hall-section-head">
-        <span class="hv-eyebrow">ĐÃ PHỤC VỤ GẦN ĐÂY</span>
-        <h2 class="hall-section-title">Món vừa đáp ra bàn (<span id="recent-served-count" class="hv-num">0</span>)</h2>
+      <div class="hall-recent-head">
+        <span class="hall-recent-pill">
+          <strong>Vừa đáp bàn:</strong> <span id="recent-served-count" class="hv-num">0</span> món
+        </span>
       </div>
       <div id="hall-recent-list" class="hall-recent-list"></div>
     </section>
