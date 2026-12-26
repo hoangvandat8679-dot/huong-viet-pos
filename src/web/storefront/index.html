@@ -490,6 +490,14 @@
         <button class="btn btn-gold ov-send" id="ov-send" disabled>Gửi bếp</button>
       </div>
 
+      <div class="ov-group-strip" id="ov-group-strip" hidden>
+        <div class="ov-gs-top">
+          <strong id="ov-gs-title">Nhóm bàn —</strong>
+          <button type="button" class="ov-gs-join" id="ov-gs-join-btn">Tham gia</button>
+        </div>
+        <div class="ov-gs-members" id="ov-gs-members"></div>
+      </div>
+
       <div class="ov-rounds" id="ov-rounds">
         <div class="ov-rounds-head">
           <h3>Lịch sử đã gửi bếp</h3>
@@ -507,6 +515,10 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/></svg>
             Yêu cầu thanh toán
           </button>
+          <button type="button" class="chip is-qrpay" id="ov-pay-qr-open" hidden>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v1M14 20h1M17 17h4v4h-4z"/></svg>
+            Thanh toán QR
+          </button>
         </div>
       </div>
     </aside>
@@ -514,6 +526,7 @@
   <div class="ov-bar show" id="ov-bar">
     <span><b id="ov-bar-count">0 món</b> · <span id="ov-bar-total">0đ</span></span>
     <div class="ov-bar-btns">
+      <button type="button" class="ov-bar-hist" id="ov-bar-pay" hidden>Thanh toán QR</button>
       <button type="button" class="ov-bar-hist" id="ov-bar-hist" aria-label="Xem lịch sử và tổng tiền">Đã gọi</button>
       <button type="button" class="btn btn-gold" id="ov-bar-open">Xem giỏ</button>
     </div>
@@ -526,6 +539,96 @@
       <div class="ov-tables" id="ov-tables"></div>
     </div>
   </div>
+
+  <!-- Wave-7: Group QR Onboarding Sheet -->
+  <dialog id="group-join-sheet" class="confirm ov-w7-dialog" closedby="any" aria-labelledby="gj-title">
+    <div class="ov-w7-box">
+      <div class="ov-w7-head">
+        <h3 id="gj-title">Bàn bạn có mấy người?</h3>
+        <button type="button" class="sheet-close" id="gj-close" aria-label="Đóng">✕</button>
+      </div>
+      <p id="gj-sub" class="ov-w7-sub">Cùng gọi món chung trên một giỏ bàn theo thời gian thực.</p>
+      <div id="gj-full-notice" class="ov-w7-warn" hidden></div>
+      <div id="gj-form-fields">
+        <div id="gj-party-wrap" class="ov-w7-field">
+          <span class="ov-w7-lbl">Số người tại bàn</span>
+          <div class="ov-w7-stepper">
+            <button type="button" id="gj-party-minus" aria-label="Giảm số người">−</button>
+            <input type="number" id="gj-party-input" min="1" max="20" step="1" value="2" inputmode="numeric" aria-label="Số người tại bàn">
+            <button type="button" id="gj-party-plus" aria-label="Tăng số người">+</button>
+          </div>
+          <small id="gj-party-err" class="ov-w7-err" hidden></small>
+        </div>
+        <label class="ov-w7-field" for="gj-name-input">
+          <span class="ov-w7-lbl">Tên của bạn (để phân biệt món gọi chung)</span>
+          <input type="text" id="gj-name-input" maxlength="32" placeholder="Ví dụ: Minh, Lan, Anh Tuấn…" autocomplete="off">
+        </label>
+        <p class="ov-w7-privacy">Hệ thống không lưu tên sau khi thanh toán — tự động xoá sạch ngay khi đóng hoá đơn bàn.</p>
+        <div class="ov-w7-actions">
+          <button type="button" class="chip" id="gj-skip">Để sau</button>
+          <button type="button" class="btn btn-gold" id="gj-submit">Vào bàn gọi món</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Wave-7: Pay-at-Table VietQR + Split Check Sheet -->
+  <dialog id="pay-sheet" class="confirm ov-w7-dialog ov-pay-dialog" closedby="any" aria-labelledby="ps-title">
+    <div class="ov-w7-box">
+      <div class="ov-w7-head">
+        <h3 id="ps-title">Thanh toán VietQR tại bàn</h3>
+        <button type="button" class="sheet-close" id="ps-close" aria-label="Đóng">✕</button>
+      </div>
+      <div id="ps-status-strip" class="ov-pay-strip"></div>
+
+      <div class="ov-pay-modes" id="ps-modes" role="tablist" aria-label="Chọn cách thanh toán">
+        <button type="button" class="ov-pm-btn on" data-pay-mode="full" role="tab" aria-selected="true">Toàn bộ</button>
+        <button type="button" class="ov-pm-btn" data-pay-mode="equal" role="tab" aria-selected="false">Chia đều</button>
+        <button type="button" class="ov-pm-btn" data-pay-mode="by_item" role="tab" aria-selected="false">Theo món</button>
+      </div>
+
+      <div id="ps-equal-wrap" class="ov-w7-field" hidden>
+        <span class="ov-w7-lbl">Chia đều cho mấy người?</span>
+        <div class="ov-w7-stepper">
+          <button type="button" id="ps-eq-minus" aria-label="Giảm">−</button>
+          <input type="number" id="ps-eq-input" min="2" max="20" value="2" inputmode="numeric" aria-label="Số người chia đều">
+          <button type="button" id="ps-eq-plus" aria-label="Tăng">+</button>
+        </div>
+      </div>
+
+      <div id="ps-items-wrap" class="ov-pay-items" hidden></div>
+
+      <div class="ov-pay-qr-card">
+        <div id="ps-qr-svg" class="ov-pay-svg"></div>
+        <div class="ov-pay-meta">
+          <div><span>Số tiền thanh toán</span><strong id="ps-amount">0đ</strong></div>
+          <div><span>Ngân hàng</span><strong id="ps-bank">—</strong></div>
+          <div><span>Số tài khoản</span><strong id="ps-acct">—</strong></div>
+          <div><span>Nội dung CK</span><strong id="ps-ref">—</strong></div>
+        </div>
+      </div>
+
+      <div id="ps-pending-box" class="ov-w7-pending" hidden></div>
+
+      <div class="ov-w7-actions">
+        <button type="button" class="chip" id="ps-refresh">Kiểm tra lại</button>
+        <button type="button" class="btn btn-gold" id="ps-claim-btn">Tôi đã chuyển khoản</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Wave-7: Thank-You Screen (Admin-Configurable Template) -->
+  <dialog id="thank-you-sheet" class="confirm ov-w7-dialog ov-ty-dialog" closedby="any" aria-labelledby="ty-modal-title">
+    <div id="ty-modal-card" class="ov-ty-card tpl-truyen_thong">
+      <div class="ov-ty-brand">HƯƠNG VIỆT</div>
+      <div class="ov-ty-check" aria-hidden="true">✓</div>
+      <h3 id="ty-modal-title">Cảm ơn Quý khách đã dùng bữa!</h3>
+      <p id="ty-modal-msg">Hương Việt rất hân hạnh được phục vụ Quý khách.</p>
+      <div id="ty-modal-voucher" class="ov-ty-voucher" hidden></div>
+      <small id="ty-modal-note">Hẹn gặp lại Quý khách!</small>
+      <button type="button" class="btn btn-gold" id="ty-modal-close" style="margin-top:12px">Về trang chủ</button>
+    </div>
+  </dialog>
 </section>
 
 <div class="toast" id="toast" role="status"></div>

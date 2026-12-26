@@ -44,6 +44,11 @@
         <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2v20l2-1.2L8 22l2-1.2L12 22l2-1.2L16 22l2-1.2L20 22V2l-2 1.2L16 2l-2 1.2L12 2l-2 1.2L8 2l-2 1.2z"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
         Hoá đơn
       </button>
+      <button type="button" id="btn-open-qr-payments" class="hv-btn hv-btn-sm hv-btn-outline">
+        <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v1M14 20h1M17 17h4v4h-4z"/></svg>
+        <span>Thanh toán QR</span>
+        <span id="pos-qr-pay-badge" class="pos-qr-badge hv-num" hidden>0</span>
+      </button>
       <button type="button" id="pos-sound-btn" class="hv-btn hv-btn-sm hv-btn-outline" aria-pressed="true">
         <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
         <span>Âm báo</span>
@@ -137,6 +142,7 @@
                 <div class="pos-bill-title-left">
                   <h2 id="bill-title">Bàn —</h2>
                   <span id="bill-status-badge" class="hv-badge hv-badge-empty">Trống</span>
+                  <button type="button" id="btn-edit-party-size" class="hv-btn hv-btn-outline pos-party-btn" hidden>Sửa số khách</button>
                 </div>
                 <button type="button" id="btn-open-add-item" class="hv-btn hv-btn-sm hv-btn-gold pos-add-item-cta">
                   <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -816,6 +822,47 @@
     <div class="hv-dialog-foot">
       <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-invoice-adjust">Đóng</button>
       <button type="button" id="btn-confirm-invadj" class="hv-btn hv-btn-danger">Xác nhận &amp; In Credit Note</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Wave-7 Pay-at-Table VietQR Payments Verification -->
+  <dialog id="dlg-qr-payments" class="hv-dialog is-wide hv-no-print" closedby="any" aria-labelledby="dlg-qrpay-title">
+    <div class="hv-dialog-head">
+      <h2 id="dlg-qrpay-title">Thanh toán VietQR tại bàn</h2>
+      <button type="button" class="hv-round-btn" data-close-dlg="dlg-qr-payments" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body">
+      <div class="pos-qrpay-kpis">
+        <div class="pos-shift-kpi"><span>Chờ xác nhận</span><strong id="qrpay-kpi-pending" style="color:#b45309;">0</strong></div>
+        <div class="pos-shift-kpi"><span>Đã xác nhận</span><strong id="qrpay-kpi-verified" style="color:#15803d;">0</strong></div>
+        <div class="pos-shift-kpi"><span>Đã từ chối</span><strong id="qrpay-kpi-rejected" style="color:#b91c1c;">0</strong></div>
+      </div>
+      <div id="qrpay-list-wrap" class="hv-table-wrap">
+        <div class="hv-empty">Đang tải danh sách chuyển khoản QR…</div>
+      </div>
+    </div>
+    <div class="hv-dialog-foot">
+      <button type="button" class="hv-btn hv-btn-outline" id="btn-refresh-qr-payments">Làm mới</button>
+      <button type="button" class="hv-btn hv-btn-gold" data-close-dlg="dlg-qr-payments">Đóng</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Wave-7 Edit Table Party Size -->
+  <dialog id="dlg-party-size" class="hv-dialog hv-auth-dialog hv-no-print" closedby="any" aria-labelledby="dlg-party-title">
+    <div class="hv-dialog-head">
+      <h2 id="dlg-party-title">Sửa số khách tối đa tại bàn</h2>
+      <button type="button" class="hv-round-btn" data-close-dlg="dlg-party-size" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body">
+      <p id="party-size-desc" class="hv-muted" style="font-size:0.84rem;">Cập nhật số lượng khách khi bàn đi thêm người (giới hạn QR nhóm).</p>
+      <div class="hv-field">
+        <label class="hv-label" for="party-size-input">Số khách (1 – 30)</label>
+        <input type="number" id="party-size-input" class="hv-input" min="1" max="30" step="1" value="4">
+      </div>
+    </div>
+    <div class="hv-dialog-foot">
+      <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-party-size">Huỷ</button>
+      <button type="button" id="btn-confirm-party-size" class="hv-btn hv-btn-primary">Lưu số khách</button>
     </div>
   </dialog>
 

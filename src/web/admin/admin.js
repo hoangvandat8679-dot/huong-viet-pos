@@ -101,6 +101,7 @@
     'crm',
     'staff',
     'promos',
+    'features',
     'tables',
     'settings',
   ];
@@ -186,6 +187,10 @@
     attStaffId: 'all',
     anomalies: [],
     promotions: [],
+    featSubtab: 'toggles',
+    stations: [],
+    editingStation: null,
+    thankYouTpl: 'truyen_thong',
 
     // Dialog / Guard state
     editingTable: null,
@@ -295,6 +300,9 @@
       loadAttendance({ silent: true });
     } else if (target === 'promos') {
       loadPromotions({ silent: true });
+    } else if (target === 'features') {
+      loadStoreSettings({ silent: true });
+      loadStations({ silent: true });
     } else if (target === 'settings') {
       loadStoreSettings({ silent: true });
       loadHealth({ silent: true });
@@ -2927,6 +2935,7 @@
     if ($('set-qr-max-items')) $('set-qr-max-items').value = String(num(s.qr_max_items, 20));
     if ($('set-qr-max-qty')) $('set-qr-max-qty').value = String(num(s.qr_max_qty_per_line, 10));
     renderVietQrPreview();
+    fillFeaturesForm(s);
   }
 
   async function saveStoreSettings() {
@@ -3123,6 +3132,8 @@
       if (crmSub) switchCrmSubtab(crmSub.dataset.crmSubtab);
       const staffSub = e.target.closest('[data-staff-subtab]');
       if (staffSub) switchStaffSubtab(staffSub.dataset.staffSubtab);
+      const featSub = e.target.closest('[data-feat-subtab]');
+      if (featSub) switchFeatSubtab(featSub.dataset.featSubtab);
 
       const closeBtn = e.target.closest('[data-close-dialog]');
       if (closeBtn) closeDialog($(closeBtn.getAttribute('data-close-dialog')) || closeBtn.closest('dialog'));
@@ -3616,6 +3627,63 @@
     $('btn-refresh-drawer-events')?.addEventListener('click', () => loadDrawerEvents({ silent: false }));
     $('adm-inv-adj-kind')?.addEventListener('change', syncAdminInvoiceAdjustFields);
     $('btn-submit-adm-inv-adjust')?.addEventListener('click', submitAdminInvoiceAdjust);
+
+    // Wave-7: Feature Toggles, Kitchen Stations & Thank-You Designer listeners
+    for (const id of [
+      'tog-station-split',
+      'tog-kds-voice',
+      'tog-qr-group',
+      'tog-pay-table',
+      'tog-pay-equal',
+      'tog-pay-item',
+      'tog-pay-tts',
+      'tog-ty-show-voucher',
+    ]) {
+      $(id)?.addEventListener('click', () => {
+        const el = $(id);
+        const next = el.getAttribute('aria-checked') !== 'true';
+        setSwitchState(el, next);
+        if (id === 'tog-ty-show-voucher') renderThankYouPreview();
+      });
+    }
+    $('btn-save-features')?.addEventListener('click', saveFeatures);
+    $('btn-save-thankyou')?.addEventListener('click', saveThankYou);
+    for (const b of document.querySelectorAll('[data-ty-tpl]')) {
+      b.addEventListener('click', () => {
+        state.thankYouTpl = b.dataset.tyTpl;
+        for (const x of document.querySelectorAll('[data-ty-tpl]')) {
+          const on = x === b;
+          x.classList.toggle('is-active', on);
+          x.setAttribute('aria-checked', on ? 'true' : 'false');
+        }
+        renderThankYouPreview();
+      });
+    }
+    for (const id of ['ty-title-input', 'ty-message-input', 'ty-note-input', 'ty-voucher-input']) {
+      $(id)?.addEventListener('input', renderThankYouPreview);
+    }
+    $('btn-add-station')?.addEventListener('click', () => openStationDialog(null));
+    $('btn-submit-station')?.addEventListener('click', submitStationForm);
+    $('btn-assign-station-cat')?.addEventListener('click', assignCategoryToStation);
+    $('stations-tbody')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const st = state.stations.find((x) => x.id === btn.dataset.id);
+      if (!st) return;
+      if (btn.dataset.act === 'edit-station') openStationDialog(st);
+      else if (btn.dataset.act === 'delete-station') promptDeleteStation(st);
+      else if (btn.dataset.act === 'toggle-station') {
+        const next = isAvail(st.active ?? 1) ? 0 : 1;
+        try {
+          await HV.patch(`/api/admin/stations/${encodeURIComponent(st.id)}`, { active: next });
+          st.active = next;
+          renderStations();
+          HV.toast(`${st.name}: ${next ? 'Đang bật' : 'Tạm tắt'}`, 'info');
+        } catch (err) {
+          HV.toast(err.message || 'Không thể cập nhật khu bếp', 'error');
+        }
+      }
+    });
     $('audit-search')?.addEventListener('input', (e) => { state.auditSearch = e.target.value; renderAuditLogs(); });
     $('audit-action-chips')?.addEventListener('click', (e) => {
       const chip = e.target.closest('[data-audit-cat]');
@@ -4109,6 +4177,282 @@
     }
   }
 
+  /* ========================================================================
+     14. WAVE-7: FEATURE TOGGLES, KITCHEN STATIONS & THANK-YOU DESIGNER
+     ======================================================================== */
+  const TY_DEFAULTS = {
+    truyen_thong: {
+      title: 'Cảm ơn Quý khách đã dùng bữa!',
+      message: 'Hương Việt trân trọng cảm ơn sự đồng hành của Quý khách. Chúc Quý khách một buổi tối ấm áp.',
+      note: 'Hẹn gặp lại Quý khách lần tới tại Hương Việt.',
+    },
+    hien_dai: {
+      title: 'Thanh toán hoàn tất',
+      message: 'Cảm ơn Quý khách đã lựa chọn Hương Việt. Hoá đơn đã được ghi nhận thành công.',
+      note: 'Rất hân hạnh được phục vụ Quý khách.',
+    },
+    tri_an_voucher: {
+      title: 'Tri ân Quý khách thân thiết!',
+      message: 'Hương Việt gửi tặng Quý khách mã ưu đãi cho lần ghé thăm tiếp theo.',
+      note: 'Áp dụng tại quầy hoặc gọi món trực tiếp tại bàn.',
+    },
+  };
+
+  function switchFeatSubtab(sub) {
+    state.featSubtab = ['stations', 'thankyou'].includes(sub) ? sub : 'toggles';
+    $('subtab-feat-toggles')?.classList.toggle('is-active', state.featSubtab === 'toggles');
+    $('subtab-feat-toggles')?.setAttribute('aria-selected', state.featSubtab === 'toggles' ? 'true' : 'false');
+    $('subtab-feat-stations')?.classList.toggle('is-active', state.featSubtab === 'stations');
+    $('subtab-feat-stations')?.setAttribute('aria-selected', state.featSubtab === 'stations' ? 'true' : 'false');
+    $('subtab-feat-thankyou')?.classList.toggle('is-active', state.featSubtab === 'thankyou');
+    $('subtab-feat-thankyou')?.setAttribute('aria-selected', state.featSubtab === 'thankyou' ? 'true' : 'false');
+    if ($('feat-pane-toggles')) $('feat-pane-toggles').hidden = state.featSubtab !== 'toggles';
+    if ($('feat-pane-stations')) $('feat-pane-stations').hidden = state.featSubtab !== 'stations';
+    if ($('feat-pane-thankyou')) $('feat-pane-thankyou').hidden = state.featSubtab !== 'thankyou';
+    if (state.featSubtab === 'stations') loadStations({ silent: true });
+    if (state.featSubtab === 'thankyou') renderThankYouPreview();
+  }
+
+  function setSwitchState(btn, on) {
+    if (!btn) return;
+    btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    if (btn.id === 'tog-ty-show-voucher') {
+      btn.textContent = on ? 'Hiện mã voucher' : 'Ẩn mã voucher';
+    } else {
+      btn.textContent = on ? 'Đang bật' : 'Đang tắt';
+    }
+  }
+
+  function fillFeaturesForm(s = {}) {
+    const flagMap = {
+      'tog-station-split': s.station_split_enabled ?? 1,
+      'tog-kds-voice': s.kds_voice_enabled ?? 1,
+      'tog-qr-group': s.qr_group_session_enabled ?? 1,
+      'tog-pay-table': s.pay_at_table_enabled ?? 1,
+      'tog-pay-equal': s.pay_split_equal_enabled ?? 1,
+      'tog-pay-item': s.pay_split_by_item_enabled ?? 1,
+      'tog-pay-tts': s.pay_at_table_tts_enabled ?? 1,
+      'tog-ty-show-voucher': s.thank_you_show_voucher ?? 1,
+    };
+    for (const [id, val] of Object.entries(flagMap)) {
+      setSwitchState($(id), isAvail(val));
+    }
+    if ($('feat-wake-phrases')) $('feat-wake-phrases').value = s.kds_voice_wake_phrases || 'ra đồ,đáp đồ,lên món,xong món';
+    if ($('feat-voice-conf')) $('feat-voice-conf').value = String(num(s.kds_voice_min_confidence, 0.65));
+    if ($('feat-max-party')) $('feat-max-party').value = String(Math.max(1, Math.min(30, num(s.qr_max_party_size, 20))));
+
+    const tpl = ['truyen_thong', 'hien_dai', 'tri_an_voucher'].includes(s.thank_you_template)
+      ? s.thank_you_template
+      : 'truyen_thong';
+    state.thankYouTpl = tpl;
+    for (const b of document.querySelectorAll('[data-ty-tpl]')) {
+      const on = b.dataset.tyTpl === tpl;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+    if ($('ty-title-input')) $('ty-title-input').value = s.thank_you_title || '';
+    if ($('ty-message-input')) $('ty-message-input').value = s.thank_you_message || '';
+    if ($('ty-note-input')) $('ty-note-input').value = s.thank_you_note || '';
+    if ($('ty-voucher-input')) $('ty-voucher-input').value = s.thank_you_voucher_code || 'CAMON10';
+    renderThankYouPreview();
+  }
+
+  async function saveFeatures() {
+    const payload = {
+      station_split_enabled: $('tog-station-split')?.getAttribute('aria-checked') === 'true' ? 1 : 0,
+      kds_voice_enabled: $('tog-kds-voice')?.getAttribute('aria-checked') === 'true' ? 1 : 0,
+      qr_group_session_enabled: $('tog-qr-group')?.getAttribute('aria-checked') === 'true' ? 1 : 0,
+      pay_at_table_enabled: $('tog-pay-table')?.getAttribute('aria-checked') === 'true' ? 1 : 0,
+      pay_split_equal_enabled: $('tog-pay-equal')?.getAttribute('aria-checked') === 'true' ? 1 : 0,
+      pay_split_by_item_enabled: $('tog-pay-item')?.getAttribute('aria-checked') === 'true' ? 1 : 0,
+      pay_at_table_tts_enabled: $('tog-pay-tts')?.getAttribute('aria-checked') === 'true' ? 1 : 0,
+      kds_voice_wake_phrases: ($('feat-wake-phrases')?.value || 'ra đồ,đáp đồ,lên món,xong món').trim(),
+      kds_voice_min_confidence: Math.max(0.3, Math.min(0.99, num($('feat-voice-conf')?.value, 0.65))),
+      qr_max_party_size: Math.max(1, Math.min(30, Math.round(num($('feat-max-party')?.value, 20)))),
+    };
+    try {
+      const res = await HV.patch('/api/admin/settings', payload);
+      state.storeSettings = Object.assign({}, state.storeSettings, res.settings || payload);
+      HV.toast('Đã lưu công tắc tính năng vận hành', 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu cấu hình tính năng', 'error');
+    }
+  }
+
+  function renderThankYouPreview() {
+    const box = $('ty-live-preview');
+    if (!box) return;
+    const tpl = state.thankYouTpl || 'truyen_thong';
+    const def = TY_DEFAULTS[tpl] || TY_DEFAULTS.truyen_thong;
+    const title = ($('ty-title-input')?.value || '').trim() || def.title;
+    const msg = ($('ty-message-input')?.value || '').trim() || def.message;
+    const note = ($('ty-note-input')?.value || '').trim() || def.note;
+    const voucher = ($('ty-voucher-input')?.value || 'CAMON10').trim().toUpperCase();
+    const showVoucher = $('tog-ty-show-voucher')?.getAttribute('aria-checked') !== 'false' && Boolean(voucher);
+    box.className = `adm-ty-phone tpl-${tpl}`;
+    box.innerHTML = `
+      <div style="font-size:0.68rem;letter-spacing:0.14em;text-transform:uppercase;opacity:0.78">HƯƠNG VIỆT</div>
+      <div style="width:48px;height:48px;border-radius:50%;border:2px solid currentColor;display:grid;place-items:center;opacity:0.95">${icon('check', 24) || '✓'}</div>
+      <h3 style="margin:0;font-size:1.12rem;line-height:1.3">${esc(title)}</h3>
+      <p style="margin:0;font-size:0.83rem;line-height:1.5;opacity:0.9">${esc(msg)}</p>
+      ${showVoucher ? `<div class="adm-ty-prev-voucher">${esc(voucher)}</div>` : ''}
+      <small style="opacity:0.78;font-size:0.74rem;margin-top:4px">${esc(note)}</small>
+    `;
+  }
+
+  async function saveThankYou() {
+    const payload = {
+      thank_you_template: state.thankYouTpl || 'truyen_thong',
+      thank_you_title: ($('ty-title-input')?.value || '').trim(),
+      thank_you_message: ($('ty-message-input')?.value || '').trim(),
+      thank_you_note: ($('ty-note-input')?.value || '').trim(),
+      thank_you_voucher_code: ($('ty-voucher-input')?.value || 'CAMON10').trim().toUpperCase(),
+      thank_you_show_voucher: $('tog-ty-show-voucher')?.getAttribute('aria-checked') === 'true' ? 1 : 0,
+    };
+    try {
+      const res = await HV.patch('/api/admin/settings', payload);
+      state.storeSettings = Object.assign({}, state.storeSettings, res.settings || payload);
+      renderThankYouPreview();
+      HV.toast('Đã lưu mẫu Màn hình Cảm ơn sau thanh toán', 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu mẫu Màn hình Cảm ơn', 'error');
+    }
+  }
+
+  async function loadStations(opts = {}) {
+    try {
+      const res = await HV.get('/api/stations');
+      state.stations = Array.isArray(res.stations) ? res.stations : Array.isArray(res.items) ? res.items : [];
+      renderStations();
+      populateStationAssignSelects();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải danh sách khu bếp', 'error');
+    }
+  }
+
+  function populateStationAssignSelects() {
+    const catSel = $('assign-station-cat');
+    const stSel = $('assign-station-target');
+    if (catSel) {
+      const cats = Array.from(new Set(state.menu.map((m) => m.cat || m.tab).filter(Boolean)));
+      catSel.innerHTML = cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    }
+    if (stSel) {
+      stSel.innerHTML = state.stations
+        .map((st) => `<option value="${esc(st.id)}">${esc(st.name)} (${esc(st.short_name || st.id)})</option>`)
+        .join('');
+    }
+  }
+
+  function renderStations() {
+    const tbody = $('stations-tbody');
+    if (!tbody) return;
+    if (!state.stations.length) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:24px;" class="hv-muted">Chưa có khu bếp nào.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = state.stations
+      .map((st) => {
+        const on = isAvail(st.active ?? 1);
+        const color = st.color || '#0f766e';
+        const isDefaultHot = st.id === 'hot';
+        return `
+          <tr data-station-id="${esc(st.id)}">
+            <td><code class="hv-num">${esc(st.id)}</code></td>
+            <td>
+              <span class="adm-station-dot" style="background:${esc(color)}"></span>
+              <strong>${esc(st.name)}</strong>
+              <div class="adm-muted-sm">Nhãn ngắn: ${esc(st.short_name || st.name)}</div>
+            </td>
+            <td class="is-num hv-num">${num(st.sort_order)}</td>
+            <td><a href="/kitchen?station=${encodeURIComponent(st.id)}" class="hv-btn hv-btn-sm hv-btn-outline">/kitchen?station=${esc(st.id)}</a></td>
+            <td><button type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" data-act="toggle-station" data-id="${esc(st.id)}" class="adm-stock-switch">${on ? 'Đang bật' : 'Tạm tắt'}</button></td>
+            <td class="is-end">
+              <div class="adm-row-actions">
+                <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-station" data-id="${esc(st.id)}">Sửa</button>
+                ${isDefaultHot ? '' : `<button type="button" class="adm-more-btn" data-act="delete-station" data-id="${esc(st.id)}" aria-label="Xoá khu ${esc(st.name)}">${icon('trash', 14) || '×'}</button>`}
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  function openStationDialog(st = null) {
+    state.editingStation = st;
+    $('dlg-station-title').textContent = st ? `Sửa khu bếp: ${st.name}` : 'Thêm khu bếp mới';
+    $('station-edit-id').value = st ? String(st.id) : '';
+    if ($('station-id-input')) {
+      $('station-id-input').value = st ? String(st.id) : '';
+      $('station-id-input').readOnly = Boolean(st);
+    }
+    if ($('station-name-input')) $('station-name-input').value = st ? String(st.name || '') : '';
+    if ($('station-short-input')) $('station-short-input').value = st ? String(st.short_name || '') : '';
+    if ($('station-color-input')) $('station-color-input').value = st && /^#[0-9a-f]{6}$/i.test(st.color) ? st.color : '#0f766e';
+    if ($('station-sort-input')) $('station-sort-input').value = st ? String(num(st.sort_order, 10)) : '10';
+    openDialog($('dlg-adm-station'));
+  }
+
+  async function submitStationForm() {
+    const editId = $('station-edit-id')?.value.trim();
+    const id = ($('station-id-input')?.value || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '');
+    const payload = {
+      name: ($('station-name-input')?.value || '').trim(),
+      short_name: ($('station-short-input')?.value || '').trim(),
+      color: $('station-color-input')?.value || '#0f766e',
+      sort_order: num($('station-sort-input')?.value, 10),
+    };
+    if (!payload.name || (!editId && !id)) {
+      HV.toast('Vui lòng nhập đầy đủ mã và tên khu bếp', 'error');
+      return;
+    }
+    try {
+      if (editId) {
+        await HV.patch(`/api/admin/stations/${encodeURIComponent(editId)}`, payload);
+        HV.toast(`Đã cập nhật khu "${payload.name}"`, 'success');
+      } else {
+        await HV.post('/api/admin/stations', Object.assign({ id }, payload));
+        HV.toast(`Đã thêm khu bếp "${payload.name}"`, 'success');
+      }
+      closeDialog($('dlg-adm-station'));
+      await loadStations();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu khu bếp', 'error');
+    }
+  }
+
+  function promptDeleteStation(st) {
+    if (!st || st.id === 'hot') return;
+    openConfirmDialog({
+      title: 'Xoá khu bếp?',
+      entityName: `${st.name} (${st.id})`,
+      message: 'Tất cả món ăn đang gắn với khu bếp này sẽ được tự động chuyển về khu "Bếp nóng" (hot).',
+      onConfirm: async () => {
+        try {
+          await HV.del(`/api/admin/stations/${encodeURIComponent(st.id)}`);
+          HV.toast(`Đã xoá khu "${st.name}"`, 'success');
+          await loadStations();
+        } catch (err) {
+          HV.toast(err.message || 'Không thể xoá khu bếp', 'error');
+        }
+      },
+    });
+  }
+
+  async function assignCategoryToStation() {
+    const category = $('assign-station-cat')?.value;
+    const station_id = $('assign-station-target')?.value;
+    if (!category || !station_id) return;
+    try {
+      await HV.post('/api/admin/stations/assign', { category, station_id });
+      HV.toast(`Đã gán nhóm "${category}" sang khu ${station_id}`, 'success');
+      await refreshMenu();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể gán nhóm món sang khu bếp', 'error');
+    }
+  }
+
   function setupWebSocket() {
     const ws = HV.connectWS();
     ws.on('tables:updated', (payload) => {
@@ -4125,11 +4469,24 @@
       else refreshMenu().catch(() => {});
     });
     ws.on('settings:updated', (payload) => {
-      if (payload?.settings) state.settings = payload.settings;
+      if (payload?.settings) {
+        state.settings = payload.settings;
+        state.storeSettings = Object.assign({}, state.storeSettings, payload.settings);
+        fillFeaturesForm(state.storeSettings);
+      }
       if (payload?.network) state.network = payload.network;
       renderNetworkConfig();
       renderTablesGrid();
       if (state.lastPrintJob === 'batch_qr') populatePrintQrSheet(state.tables, false);
+    });
+    ws.on('stations:updated', () => loadStations({ silent: true }));
+    ws.on('payment:claimed', (p) => {
+      HV.toast(`Bàn ${p?.table_code || '?'} vừa báo chuyển khoản ${HV.vnd(p?.amount || 0)} (${p?.transfer_ref || ''})`, 'info');
+    });
+    ws.on('payment:verified', (p) => {
+      HV.toast(p?.speak_text || `Đã xác nhận chuyển khoản Bàn ${p?.table_code || '?'}`, 'success');
+      loadRevenueReport({ silent: true });
+      loadShifts({ silent: true });
     });
     ws.on('reservation:created', () => loadReservations({ silent: true }));
     ws.on('reservation:updated', () => loadReservations({ silent: true }));

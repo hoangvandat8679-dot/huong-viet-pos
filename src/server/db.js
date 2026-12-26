@@ -34,7 +34,45 @@ const DEFAULT_SETTINGS = Object.freeze({
   drawer_printer_host: '',
   drawer_printer_port: '9100',
   drawer_pin: '0',
+  // Wave-7 feature toggles, KDS voice, group QR, pay-at-table & thank-you screen
+  station_split_enabled: '1',
+  kds_voice_enabled: '1',
+  kds_voice_wake_phrases: 'ra đồ,đáp đồ,lên món,xong món,bếp xong',
+  kds_voice_min_confidence: '0.65',
+  qr_group_session_enabled: '1',
+  qr_max_party_size: '20',
+  pay_at_table_enabled: '1',
+  pay_split_equal_enabled: '1',
+  pay_split_by_item_enabled: '1',
+  pay_at_table_tts_enabled: '1',
+  thank_you_template: 'truyen_thong',
+  thank_you_title: '',
+  thank_you_message: '',
+  thank_you_note: '',
+  thank_you_voucher_code: 'CAMON10',
+  thank_you_show_voucher: '1',
 });
+
+const SEED_KITCHEN_STATIONS = Object.freeze([
+  { id: 'hot', name: 'Bếp nóng / Nấu chính', short_name: 'Bếp nóng', color: '#c2410c', sort_order: 1, active: 1 },
+  { id: 'drink', name: 'Khu nước / Pha chế', short_name: 'Khu nước', color: '#0284c7', sort_order: 2, active: 1 },
+  { id: 'cold', name: 'Khai vị / Gỏi & Cuốn', short_name: 'Khai vị', color: '#15803d', sort_order: 3, active: 1 },
+  { id: 'dessert', name: 'Tráng miệng', short_name: 'Tráng miệng', color: '#a21caf', sort_order: 4, active: 1 },
+]);
+
+function inferDishStationId(dish = {}) {
+  const hay = foldVi(`${dish.tab || ''} ${dish.cat || ''} ${dish.name || ''}`);
+  if (/(ca phe|tra |nuoc |do uong|sinh to|nuoc mia|nuoc ep|soda|bia )/.test(` ${hay} `)) {
+    return 'drink';
+  }
+  if (/(che |flan|sua chua|trang mieng|kem |bingsu)/.test(` ${hay} `)) {
+    return 'dessert';
+  }
+  if (/(goi |nem |cha gio|cuon |khai vi|banh cuon|salad|nộm|nom )/.test(` ${hay} `)) {
+    return 'cold';
+  }
+  return 'hot';
+}
 
 const SEED_TABLES = Object.freeze([
   // '01'..'10' — Sân vườn (seats: 2, 4, 4, 4, 6, 6, 4, 4, 8, 8)
@@ -979,6 +1017,7 @@ CREATE TABLE IF NOT EXISTS menu_items (
   image_key TEXT NOT NULL DEFAULT 'pho_bo',
   image_url TEXT DEFAULT NULL,
   allergens TEXT NOT NULL DEFAULT '[]',
+  station_id TEXT NOT NULL DEFAULT 'hot',
   is_cutout INTEGER NOT NULL DEFAULT 0 CHECK (is_cutout IN (0, 1)),
   available INTEGER NOT NULL DEFAULT 1 CHECK (available IN (0, 1)),
   active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
@@ -1054,6 +1093,8 @@ CREATE TABLE IF NOT EXISTS order_items (
   source TEXT NOT NULL DEFAULT 'qr' CHECK (source IN ('qr', 'pos', 'reservation')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending_approval', 'pending', 'cooking', 'ready_for_hall', 'served', 'cancelled')),
   cancel_reason TEXT NOT NULL DEFAULT '',
+  guest_session_id INTEGER DEFAULT NULL,
+  guest_label TEXT DEFAULT NULL,
   ordered_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   cooking_at TEXT DEFAULT NULL,
   ready_at TEXT DEFAULT NULL,
@@ -1378,6 +1419,50 @@ BEFORE DELETE ON audit_logs
 BEGIN
   SELECT RAISE(ABORT, 'audit_logs is append-only');
 END;
+
+CREATE TABLE IF NOT EXISTS kitchen_stations (
+  id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0),
+  name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+  short_name TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '#c2410c',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS table_guest_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  table_code TEXT NOT NULL,
+  order_id INTEGER DEFAULT NULL,
+  party_size INTEGER NOT NULL DEFAULT 1 CHECK (party_size >= 1 AND party_size <= 30),
+  guest_token_hash TEXT NOT NULL UNIQUE,
+  guest_name TEXT NOT NULL CHECK (length(trim(guest_name)) > 0),
+  role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('host', 'member')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS qr_payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  order_code TEXT NOT NULL DEFAULT '',
+  table_code TEXT NOT NULL DEFAULT '',
+  split_mode TEXT NOT NULL DEFAULT 'full' CHECK (split_mode IN ('full', 'equal', 'by_item')),
+  part_label TEXT NOT NULL DEFAULT '',
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  transfer_ref TEXT NOT NULL UNIQUE,
+  item_ids_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'pending_verify' CHECK (status IN ('pending_verify', 'verified', 'rejected')),
+  source TEXT NOT NULL DEFAULT 'guest_claim' CHECK (source IN ('guest_claim', 'webhook')),
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  verified_at TEXT DEFAULT NULL,
+  verified_by_id INTEGER DEFAULT NULL,
+  verified_by_name TEXT DEFAULT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_guest_sess_table ON table_guest_sessions(table_code, id ASC);
+CREATE INDEX IF NOT EXISTS idx_guest_sess_order ON table_guest_sessions(order_id);
+CREATE INDEX IF NOT EXISTS idx_qr_pay_order ON qr_payments(order_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_qr_pay_status ON qr_payments(status, created_at DESC);
 `;
 
 function sqlVal(v) {
@@ -1408,6 +1493,7 @@ function normMenuRow(r) {
     cost_price: costVal,
     image_url: typeof r.image_url === 'string' && r.image_url.length > 0 ? r.image_url : null,
     allergens: normalizeAllergens(r.allergens),
+    station_id: typeof r.station_id === 'string' && r.station_id.trim().length > 0 ? r.station_id.trim() : inferDishStationId(r),
   };
 }
 
@@ -1495,6 +1581,14 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
         updAlg.run(JSON.stringify(algs), dId);
       }
     }
+    if (!menuCols.includes('station_id')) {
+      rawDb.exec("ALTER TABLE menu_items ADD COLUMN station_id TEXT NOT NULL DEFAULT 'hot'");
+      const allMenu = rawDb.prepare('SELECT id, name, tab, cat FROM menu_items').all();
+      const updSt = rawDb.prepare('UPDATE menu_items SET station_id = ? WHERE id = ?');
+      for (const m of allMenu) {
+        updSt.run(inferDishStationId(m), m.id);
+      }
+    }
   } catch (_) {}
   try {
     const cols = rawDb.prepare("PRAGMA table_info('order_items')").all().map((c) => c.name);
@@ -1509,6 +1603,12 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     }
     if (!cols.includes('allergens')) {
       rawDb.exec("ALTER TABLE order_items ADD COLUMN allergens TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!cols.includes('guest_session_id')) {
+      rawDb.exec('ALTER TABLE order_items ADD COLUMN guest_session_id INTEGER DEFAULT NULL');
+    }
+    if (!cols.includes('guest_label')) {
+      rawDb.exec('ALTER TABLE order_items ADD COLUMN guest_label TEXT DEFAULT NULL');
     }
   } catch (_) {}
   try {
@@ -1923,8 +2023,11 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
         ? item.image_url.trim()
         : null;
     const normAllergensJson = JSON.stringify(normalizeAllergens(item.allergens));
+    const normStationId = typeof item.station_id === 'string' && item.station_id.trim()
+      ? item.station_id.trim()
+      : inferDishStationId(item);
     runStmt(
-      'INSERT INTO menu_items (id, name, tab, cat, portion, price, cost_price, description, image_key, image_url, allergens, is_cutout, available, active, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO menu_items (id, name, tab, cat, portion, price, cost_price, description, image_key, image_url, allergens, station_id, is_cutout, available, active, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       item.id,
       item.name,
       item.tab,
@@ -1936,6 +2039,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       item.image_key || 'pho_bo',
       normImageUrl,
       normAllergensJson,
+      normStationId,
       item.is_cutout ? 1 : 0,
       item.available === undefined ? 1 : item.available ? 1 : 0,
       item.active === undefined ? 1 : item.active ? 1 : 0,
@@ -1960,6 +2064,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       'image_key',
       'image_url',
       'allergens',
+      'station_id',
       'is_cutout',
       'available',
       'active',
@@ -2062,10 +2167,31 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     return getStmt('SELECT * FROM orders WHERE id = ?', Number(id));
   }
 
+  function attachStationMeta(items) {
+    if (!Array.isArray(items) || items.length === 0) return items || [];
+    const stations = allStmt('SELECT id, name, short_name, color FROM kitchen_stations');
+    const stMap = new Map(stations.map((s) => [s.id, s]));
+    const defaultSt = stMap.get('hot') || { id: 'hot', name: 'Bếp nóng / Nấu chính', short_name: 'Bếp nóng', color: '#c2410c' };
+    const menuRows = allStmt('SELECT id, station_id, tab, cat, name FROM menu_items');
+    const menuStMap = new Map(menuRows.map((m) => [m.id, m.station_id || inferDishStationId(m)]));
+    return items.map((it) => {
+      const sid = (it.item_id && menuStMap.get(it.item_id)) || inferDishStationId({ tab: it.tab, cat: it.cat, name: it.dish_name });
+      const st = stMap.get(sid) || defaultSt;
+      return Object.assign({}, it, {
+        station_id: st.id,
+        station_name: st.name,
+        station_short_name: st.short_name || st.name,
+        station_color: st.color || '#c2410c',
+      });
+    });
+  }
+
   function listOrderItems(orderId) {
-    return allStmt(
-      'SELECT * FROM order_items WHERE order_id = ? ORDER BY round_no ASC, id ASC',
-      Number(orderId)
+    return attachStationMeta(
+      allStmt(
+        'SELECT * FROM order_items WHERE order_id = ? ORDER BY round_no ASC, id ASC',
+        Number(orderId)
+      )
     );
   }
 
@@ -2084,10 +2210,12 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     }
     if (orders.length === 0) return [];
     const ids = orders.map((o) => o.id);
-    const allItems = chunkedInQuery(ids, 500, (chunk, ph) =>
-      allStmt(
-        `SELECT * FROM order_items WHERE order_id IN (${ph}) ORDER BY round_no ASC, id ASC`,
-        ...chunk
+    const allItems = attachStationMeta(
+      chunkedInQuery(ids, 500, (chunk, ph) =>
+        allStmt(
+          `SELECT * FROM order_items WHERE order_id IN (${ph}) ORDER BY round_no ASC, id ASC`,
+          ...chunk
+        )
       )
     );
     const byOrder = new Map();
@@ -2181,7 +2309,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
         : null;
     const normAllergensJson = JSON.stringify(normalizeAllergens(row.allergens));
     const info = runStmt(
-      'INSERT INTO order_items (order_id, round_no, item_id, dish_name, portion, image_key, image_url, allergens, is_cutout, tab, cat, unit_price, qty, note, custom_note, modifiers_json, round_note, source, status, cancel_reason, ordered_at, cooking_at, ready_at, served_at, cancelled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO order_items (order_id, round_no, item_id, dish_name, portion, image_key, image_url, allergens, is_cutout, tab, cat, unit_price, qty, note, custom_note, modifiers_json, round_note, source, status, cancel_reason, guest_session_id, guest_label, ordered_at, cooking_at, ready_at, served_at, cancelled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       row.order_id,
       row.round_no ?? 1,
       row.item_id ?? null,
@@ -2202,6 +2330,8 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       row.source || 'qr',
       row.status || 'pending',
       row.cancel_reason || '',
+      row.guest_session_id ?? null,
+      row.guest_label ?? null,
       nowIso,
       row.cooking_at ?? null,
       row.ready_at ?? null,
@@ -2222,6 +2352,8 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       'round_note',
       'status',
       'cancel_reason',
+      'guest_session_id',
+      'guest_label',
       'cooking_at',
       'ready_at',
       'served_at',
@@ -3505,6 +3637,202 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     return allStmt('SELECT * FROM audit_logs ORDER BY created_at DESC, id DESC LIMIT ?', safeLimit);
   }
 
+  // --- Kitchen Stations ---
+  function listKitchenStations({ activeOnly = false } = {}) {
+    if (activeOnly) {
+      return allStmt('SELECT * FROM kitchen_stations WHERE active = 1 ORDER BY sort_order ASC, id ASC');
+    }
+    return allStmt('SELECT * FROM kitchen_stations ORDER BY sort_order ASC, id ASC');
+  }
+
+  function getKitchenStationById(id) {
+    return normRow(getStmt('SELECT * FROM kitchen_stations WHERE id = ?', String(id || '').trim()));
+  }
+
+  function insertKitchenStation(data) {
+    const id = String(data.id || '').trim().toLowerCase();
+    runStmt(
+      'INSERT INTO kitchen_stations (id, name, short_name, color, sort_order, active) VALUES (?, ?, ?, ?, ?, ?)',
+      id,
+      String(data.name || id).trim(),
+      String(data.short_name || data.name || id).trim(),
+      String(data.color || '#c2410c').trim(),
+      Math.round(Number(data.sort_order) || 0),
+      data.active === undefined ? 1 : data.active ? 1 : 0
+    );
+    return getKitchenStationById(id);
+  }
+
+  function updateKitchenStation(id, patch) {
+    const existing = getKitchenStationById(id);
+    if (!existing) return null;
+    const allowed = ['name', 'short_name', 'color', 'sort_order', 'active'];
+    const sets = [];
+    const vals = [];
+    for (const col of allowed) {
+      if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
+        sets.push(`${col} = ?`);
+        if (col === 'active') vals.push(patch[col] ? 1 : 0);
+        else if (col === 'sort_order') vals.push(Math.round(Number(patch[col]) || 0));
+        else vals.push(String(patch[col]).trim());
+      }
+    }
+    if (sets.length) {
+      vals.push(String(id));
+      runStmt(`UPDATE kitchen_stations SET ${sets.join(', ')} WHERE id = ?`, ...vals);
+    }
+    return getKitchenStationById(id);
+  }
+
+  function deleteKitchenStation(id) {
+    const sid = String(id || '').trim();
+    runStmt("UPDATE menu_items SET station_id = 'hot' WHERE station_id = ?", sid);
+    const info = runStmt('DELETE FROM kitchen_stations WHERE id = ?', sid);
+    return Number(info.changes) > 0;
+  }
+
+  function assignDishesToStation({ item_ids = [], category = '', tab = '', station_id = 'hot' }) {
+    const sid = String(station_id || 'hot').trim();
+    let updatedCount = 0;
+    if (Array.isArray(item_ids) && item_ids.length > 0) {
+      const upd = rawDb.prepare('UPDATE menu_items SET station_id = ? WHERE id = ?');
+      for (const dishId of item_ids) {
+        const res = upd.run(sid, String(dishId));
+        updatedCount += Number(res.changes) || 0;
+      }
+    } else if (category) {
+      const res = runStmt('UPDATE menu_items SET station_id = ? WHERE cat = ?', sid, String(category));
+      updatedCount = Number(res.changes) || 0;
+    } else if (tab) {
+      const res = runStmt('UPDATE menu_items SET station_id = ? WHERE tab = ?', sid, String(tab));
+      updatedCount = Number(res.changes) || 0;
+    }
+    return { updatedCount, station_id: sid };
+  }
+
+  // --- Group QR Table Sessions (Ephemeral Privacy) ---
+  function listGuestSessionsByTable(tableCode) {
+    return allStmt(
+      'SELECT * FROM table_guest_sessions WHERE table_code = ? ORDER BY id ASC',
+      String(tableCode || '').trim()
+    );
+  }
+
+  function getGuestSessionByTokenHash(tokenHash) {
+    if (!tokenHash) return null;
+    return normRow(
+      getStmt('SELECT * FROM table_guest_sessions WHERE guest_token_hash = ?', String(tokenHash))
+    );
+  }
+
+  function insertGuestSession(data, nowIso = new Date().toISOString()) {
+    const info = runStmt(
+      'INSERT INTO table_guest_sessions (table_code, order_id, party_size, guest_token_hash, guest_name, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      String(data.table_code || '').trim(),
+      data.order_id ?? null,
+      Math.max(1, Math.min(30, Math.round(Number(data.party_size) || 1))),
+      String(data.guest_token_hash),
+      String(data.guest_name || 'Khách').trim().slice(0, 32),
+      data.role === 'host' ? 'host' : 'member',
+      data.created_at || nowIso
+    );
+    return normRow(getStmt('SELECT * FROM table_guest_sessions WHERE id = ?', Number(info.lastInsertRowid)));
+  }
+
+  function updateGroupPartySize(tableCode, partySize) {
+    const n = Math.max(1, Math.min(30, Math.round(Number(partySize) || 1)));
+    runStmt('UPDATE table_guest_sessions SET party_size = ? WHERE table_code = ?', n, String(tableCode || '').trim());
+    return listGuestSessionsByTable(tableCode);
+  }
+
+  function linkGuestSessionsToOrder(tableCode, orderId) {
+    runStmt(
+      'UPDATE table_guest_sessions SET order_id = ? WHERE table_code = ? AND order_id IS NULL',
+      Number(orderId),
+      String(tableCode || '').trim()
+    );
+  }
+
+  function purgeGroupSessionsForOrder(orderId, tableCode = null) {
+    if (orderId !== null && orderId !== undefined) {
+      runStmt('UPDATE order_items SET guest_session_id = NULL, guest_label = NULL WHERE order_id = ?', Number(orderId));
+      runStmt('DELETE FROM table_guest_sessions WHERE order_id = ?', Number(orderId));
+    }
+    if (tableCode) {
+      runStmt('DELETE FROM table_guest_sessions WHERE table_code = ?', String(tableCode).trim());
+    }
+  }
+
+  // --- Pay-at-Table QR Payments ---
+  function listQrPayments({ order_id = null, status = '', limit = 200 } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 200)));
+    if (order_id !== null && order_id !== undefined) {
+      return allStmt(
+        'SELECT * FROM qr_payments WHERE order_id = ? ORDER BY created_at DESC, id DESC LIMIT ?',
+        Number(order_id),
+        safeLimit
+      );
+    }
+    if (status && status !== 'all') {
+      return allStmt(
+        'SELECT * FROM qr_payments WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT ?',
+        String(status),
+        safeLimit
+      );
+    }
+    return allStmt('SELECT * FROM qr_payments ORDER BY created_at DESC, id DESC LIMIT ?', safeLimit);
+  }
+
+  function getQrPaymentById(id) {
+    return normRow(getStmt('SELECT * FROM qr_payments WHERE id = ?', Number(id)));
+  }
+
+  function getQrPaymentByRef(ref) {
+    const r = String(ref || '').trim().toUpperCase();
+    if (!r) return null;
+    return normRow(getStmt('SELECT * FROM qr_payments WHERE upper(transfer_ref) = ?', r));
+  }
+
+  function insertQrPayment(data, nowIso = new Date().toISOString()) {
+    const itemIdsJson = typeof data.item_ids_json === 'string'
+      ? data.item_ids_json
+      : JSON.stringify(Array.isArray(data.item_ids) ? data.item_ids : []);
+    const info = runStmt(
+      'INSERT INTO qr_payments (order_id, order_code, table_code, split_mode, part_label, amount, transfer_ref, item_ids_json, status, source, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      Number(data.order_id),
+      String(data.order_code || ''),
+      String(data.table_code || ''),
+      String(data.split_mode || 'full'),
+      String(data.part_label || ''),
+      Math.max(1, Math.round(Number(data.amount) || 0)),
+      String(data.transfer_ref).trim().toUpperCase(),
+      itemIdsJson,
+      String(data.status || 'pending_verify'),
+      String(data.source || 'guest_claim'),
+      String(data.note || '').trim(),
+      data.created_at || nowIso
+    );
+    return getQrPaymentById(Number(info.lastInsertRowid));
+  }
+
+  function updateQrPayment(id, patch) {
+    const existing = getQrPaymentById(id);
+    if (!existing) return null;
+    const allowed = ['status', 'note', 'verified_at', 'verified_by_id', 'verified_by_name', 'source'];
+    const sets = [];
+    const vals = [];
+    for (const col of allowed) {
+      if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
+        sets.push(`${col} = ?`);
+        vals.push(patch[col]);
+      }
+    }
+    if (!sets.length) return existing;
+    vals.push(Number(id));
+    runStmt(`UPDATE qr_payments SET ${sets.join(', ')} WHERE id = ?`, ...vals);
+    return getQrPaymentById(id);
+  }
+
   // --- Initial Seeding ---
   tx(() => {
     const nowIso = (seedNow instanceof Date ? seedNow : new Date(seedNow || Date.now())).toISOString();
@@ -3513,6 +3841,13 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     );
     for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
       settingStmt.run(k, v, nowIso);
+    }
+
+    const stCount = getStmt('SELECT COUNT(*) AS c FROM kitchen_stations');
+    if (!stCount || Number(stCount.c) === 0) {
+      for (const st of SEED_KITCHEN_STATIONS) {
+        insertKitchenStation(st);
+      }
     }
 
     const tblCount = getStmt('SELECT COUNT(*) AS c FROM tables');
@@ -3529,7 +3864,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     const menuCount = getStmt('SELECT COUNT(*) AS c FROM menu_items');
     if (!menuCount || Number(menuCount.c) === 0) {
       const mStmt = rawDb.prepare(
-        'INSERT INTO menu_items (id, name, tab, cat, portion, price, cost_price, description, image_key, image_url, allergens, is_cutout, available, active, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO menu_items (id, name, tab, cat, portion, price, cost_price, description, image_key, image_url, allergens, station_id, is_cutout, available, active, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       );
       for (let i = 0; i < SEED_MENU_ITEMS.length; i++) {
         const m = SEED_MENU_ITEMS[i];
@@ -3545,6 +3880,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
           m.image_key,
           m.image_url ?? null,
           JSON.stringify(normalizeAllergens(m.allergens || SEED_DISH_ALLERGENS[m.id] || [])),
+          m.station_id || inferDishStationId(m),
           m.is_cutout,
           m.available,
           m.active,
@@ -3752,6 +4088,23 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     replaceDishRecipe,
     insertAuditLog,
     listAuditLogs,
+    listKitchenStations,
+    getKitchenStationById,
+    insertKitchenStation,
+    updateKitchenStation,
+    deleteKitchenStation,
+    assignDishesToStation,
+    listGuestSessionsByTable,
+    getGuestSessionByTokenHash,
+    insertGuestSession,
+    updateGroupPartySize,
+    linkGuestSessionsToOrder,
+    purgeGroupSessionsForOrder,
+    listQrPayments,
+    getQrPaymentById,
+    getQrPaymentByRef,
+    insertQrPayment,
+    updateQrPayment,
   };
 }
 
@@ -3783,6 +4136,8 @@ function createJsonFallbackStore(dbPath, seedNow) {
         cash_movements: 0,
         drawer_events: 0,
         invoice_adjustments: 0,
+        table_guest_sessions: 0,
+        qr_payments: 0,
       },
       settings: {},
       tables: [],
@@ -3804,6 +4159,9 @@ function createJsonFallbackStore(dbPath, seedNow) {
       cash_movements: [],
       drawer_events: [],
       invoice_adjustments: [],
+      kitchen_stations: [],
+      table_guest_sessions: [],
+      qr_payments: [],
       modifier_overrides: [],
       dish_recipes: [],
       audit_logs: [],
@@ -3852,6 +4210,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
                   allergens: normalizeAllergens(
                     m.allergens !== undefined ? m.allergens : SEED_DISH_ALLERGENS[m.id] || []
                   ),
+                  station_id: m.station_id || inferDishStationId(m),
                   cost_price:
                     m.cost_price !== undefined
                       ? m.cost_price
@@ -3870,7 +4229,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
               : it
           );
         }
-        for (const key of ['ingredients', 'inventory_logs', 'staff', 'staff_sessions', 'attendance_logs', 'customers', 'promotions', 'shifts', 'cash_movements', 'drawer_events', 'invoice_adjustments', 'modifier_overrides', 'dish_recipes', 'audit_logs']) {
+        for (const key of ['ingredients', 'inventory_logs', 'staff', 'staff_sessions', 'attendance_logs', 'customers', 'promotions', 'shifts', 'cash_movements', 'drawer_events', 'invoice_adjustments', 'kitchen_stations', 'table_guest_sessions', 'qr_payments', 'modifier_overrides', 'dish_recipes', 'audit_logs']) {
           if (!Array.isArray(state[key])) state[key] = [];
         }
         const usedCodes = new Set(state.staff.map((s) => String(s?.staff_code || '').toUpperCase()).filter(Boolean));
@@ -4150,6 +4509,9 @@ function createJsonFallbackStore(dbPath, seedNow) {
         image_key: String(item.image_key || 'pho_bo'),
         image_url: normImageUrl,
         allergens: normalizeAllergens(item.allergens),
+        station_id: typeof item.station_id === 'string' && item.station_id.trim()
+          ? item.station_id.trim()
+          : inferDishStationId(item),
         is_cutout: item.is_cutout ? 1 : 0,
         available: item.available === undefined ? 1 : item.available ? 1 : 0,
         active: item.active === undefined ? 1 : item.active ? 1 : 0,
@@ -4180,6 +4542,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
         'image_key',
         'image_url',
         'allergens',
+        'station_id',
         'is_cutout',
         'available',
         'active',
@@ -4256,12 +4619,31 @@ function createJsonFallbackStore(dbPath, seedNow) {
     return normRow(state.orders.find((o) => o.id === Number(id)) || null);
   }
 
+  function attachStationMeta(items) {
+    if (!Array.isArray(items) || items.length === 0) return items || [];
+    const stMap = new Map(state.kitchen_stations.map((s) => [s.id, s]));
+    const defaultSt = stMap.get('hot') || { id: 'hot', name: 'Bếp nóng / Nấu chính', short_name: 'Bếp nóng', color: '#c2410c' };
+    const menuStMap = new Map(state.menu_items.map((m) => [m.id, m.station_id || inferDishStationId(m)]));
+    return items.map((it) => {
+      const sid = (it.item_id && menuStMap.get(it.item_id)) || inferDishStationId({ tab: it.tab, cat: it.cat, name: it.dish_name });
+      const st = stMap.get(sid) || defaultSt;
+      return Object.assign({}, it, {
+        station_id: st.id,
+        station_name: st.name,
+        station_short_name: st.short_name || st.name,
+        station_color: st.color || '#c2410c',
+      });
+    });
+  }
+
   function listOrderItems(orderId) {
     const num = Number(orderId);
-    return state.order_items
-      .filter((it) => it.order_id === num)
-      .sort((a, b) => a.round_no - b.round_no || a.id - b.id)
-      .map(normRow);
+    return attachStationMeta(
+      state.order_items
+        .filter((it) => it.order_id === num)
+        .sort((a, b) => a.round_no - b.round_no || a.id - b.id)
+        .map(normRow)
+    );
   }
 
   function getHydratedOrder(id) {
@@ -4402,6 +4784,8 @@ function createJsonFallbackStore(dbPath, seedNow) {
         source: String(row.source || 'qr'),
         status: String(row.status || 'pending'),
         cancel_reason: String(row.cancel_reason || ''),
+        guest_session_id: row.guest_session_id ?? null,
+        guest_label: row.guest_label ?? null,
         ordered_at: nowIso,
         cooking_at: row.cooking_at ?? null,
         ready_at: row.ready_at ?? null,
@@ -4428,6 +4812,8 @@ function createJsonFallbackStore(dbPath, seedNow) {
         'round_note',
         'status',
         'cancel_reason',
+        'guest_session_id',
+        'guest_label',
         'cooking_at',
         'ready_at',
         'served_at',
@@ -5741,12 +6127,248 @@ function createJsonFallbackStore(dbPath, seedNow) {
       .map(normRow);
   }
 
+  // --- Kitchen Stations ---
+  function listKitchenStations({ activeOnly = false } = {}) {
+    return state.kitchen_stations
+      .filter((s) => !activeOnly || Number(s.active) === 1)
+      .slice()
+      .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0) || String(a.id).localeCompare(String(b.id)))
+      .map(normRow);
+  }
+
+  function getKitchenStationById(id) {
+    return normRow(state.kitchen_stations.find((s) => s.id === String(id || '').trim()) || null);
+  }
+
+  function insertKitchenStation(data) {
+    return autoPersist(() => {
+      const id = String(data.id || '').trim().toLowerCase();
+      if (state.kitchen_stations.some((s) => s.id === id)) {
+        throw new Error('UNIQUE constraint failed: kitchen_stations.id');
+      }
+      const row = {
+        id,
+        name: String(data.name || id).trim(),
+        short_name: String(data.short_name || data.name || id).trim(),
+        color: String(data.color || '#c2410c').trim(),
+        sort_order: Math.round(Number(data.sort_order) || 0),
+        active: data.active === undefined ? 1 : data.active ? 1 : 0,
+      };
+      state.kitchen_stations.push(row);
+      return normRow(row);
+    });
+  }
+
+  function updateKitchenStation(id, patch) {
+    return autoPersist(() => {
+      const row = state.kitchen_stations.find((s) => s.id === String(id || '').trim());
+      if (!row) return null;
+      const allowed = ['name', 'short_name', 'color', 'sort_order', 'active'];
+      for (const col of allowed) {
+        if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
+          if (col === 'active') row[col] = patch[col] ? 1 : 0;
+          else if (col === 'sort_order') row[col] = Math.round(Number(patch[col]) || 0);
+          else row[col] = String(patch[col]).trim();
+        }
+      }
+      return normRow(row);
+    });
+  }
+
+  function deleteKitchenStation(id) {
+    return autoPersist(() => {
+      const sid = String(id || '').trim();
+      for (const m of state.menu_items) {
+        if (m.station_id === sid) m.station_id = 'hot';
+      }
+      const idx = state.kitchen_stations.findIndex((s) => s.id === sid);
+      if (idx === -1) return false;
+      state.kitchen_stations.splice(idx, 1);
+      return true;
+    });
+  }
+
+  function assignDishesToStation({ item_ids = [], category = '', tab = '', station_id = 'hot' }) {
+    return autoPersist(() => {
+      const sid = String(station_id || 'hot').trim();
+      let updatedCount = 0;
+      if (Array.isArray(item_ids) && item_ids.length > 0) {
+        const set = new Set(item_ids.map(String));
+        for (const m of state.menu_items) {
+          if (set.has(String(m.id))) {
+            m.station_id = sid;
+            updatedCount++;
+          }
+        }
+      } else if (category) {
+        for (const m of state.menu_items) {
+          if (m.cat === String(category)) {
+            m.station_id = sid;
+            updatedCount++;
+          }
+        }
+      } else if (tab) {
+        for (const m of state.menu_items) {
+          if (m.tab === String(tab)) {
+            m.station_id = sid;
+            updatedCount++;
+          }
+        }
+      }
+      return { updatedCount, station_id: sid };
+    });
+  }
+
+  // --- Group QR Table Sessions (Ephemeral Privacy) ---
+  function listGuestSessionsByTable(tableCode) {
+    const code = String(tableCode || '').trim();
+    return state.table_guest_sessions
+      .filter((s) => s.table_code === code)
+      .sort((a, b) => a.id - b.id)
+      .map(normRow);
+  }
+
+  function getGuestSessionByTokenHash(tokenHash) {
+    if (!tokenHash) return null;
+    return normRow(state.table_guest_sessions.find((s) => s.guest_token_hash === String(tokenHash)) || null);
+  }
+
+  function insertGuestSession(data, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = {
+        id: ++state.seq.table_guest_sessions,
+        table_code: String(data.table_code || '').trim(),
+        order_id: data.order_id ?? null,
+        party_size: Math.max(1, Math.min(30, Math.round(Number(data.party_size) || 1))),
+        guest_token_hash: String(data.guest_token_hash),
+        guest_name: String(data.guest_name || 'Khách').trim().slice(0, 32),
+        role: data.role === 'host' ? 'host' : 'member',
+        created_at: data.created_at || nowIso,
+      };
+      state.table_guest_sessions.push(row);
+      return normRow(row);
+    });
+  }
+
+  function updateGroupPartySize(tableCode, partySize) {
+    return autoPersist(() => {
+      const code = String(tableCode || '').trim();
+      const n = Math.max(1, Math.min(30, Math.round(Number(partySize) || 1)));
+      for (const s of state.table_guest_sessions) {
+        if (s.table_code === code) s.party_size = n;
+      }
+      return listGuestSessionsByTable(code);
+    });
+  }
+
+  function linkGuestSessionsToOrder(tableCode, orderId) {
+    return autoPersist(() => {
+      const code = String(tableCode || '').trim();
+      for (const s of state.table_guest_sessions) {
+        if (s.table_code === code && s.order_id == null) s.order_id = Number(orderId);
+      }
+    });
+  }
+
+  function purgeGroupSessionsForOrder(orderId, tableCode = null) {
+    return autoPersist(() => {
+      if (orderId !== null && orderId !== undefined) {
+        for (const it of state.order_items) {
+          if (Number(it.order_id) === Number(orderId)) {
+            it.guest_session_id = null;
+            it.guest_label = null;
+          }
+        }
+        state.table_guest_sessions = state.table_guest_sessions.filter((s) => Number(s.order_id) !== Number(orderId));
+      }
+      if (tableCode) {
+        state.table_guest_sessions = state.table_guest_sessions.filter((s) => s.table_code !== String(tableCode).trim());
+      }
+    });
+  }
+
+  // --- Pay-at-Table QR Payments ---
+  function listQrPayments({ order_id = null, status = '', limit = 200 } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 200)));
+    return state.qr_payments
+      .filter((p) => {
+        if (order_id !== null && order_id !== undefined && Number(p.order_id) !== Number(order_id)) return false;
+        if (status && status !== 'all' && p.status !== String(status)) return false;
+        return true;
+      })
+      .slice()
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id)
+      .slice(0, safeLimit)
+      .map(normRow);
+  }
+
+  function getQrPaymentById(id) {
+    return normRow(state.qr_payments.find((p) => p.id === Number(id)) || null);
+  }
+
+  function getQrPaymentByRef(ref) {
+    const r = String(ref || '').trim().toUpperCase();
+    if (!r) return null;
+    return normRow(state.qr_payments.find((p) => String(p.transfer_ref || '').toUpperCase() === r) || null);
+  }
+
+  function insertQrPayment(data, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const ref = String(data.transfer_ref).trim().toUpperCase();
+      if (state.qr_payments.some((p) => String(p.transfer_ref || '').toUpperCase() === ref)) {
+        throw new Error('UNIQUE constraint failed: qr_payments.transfer_ref');
+      }
+      const itemIdsJson = typeof data.item_ids_json === 'string'
+        ? data.item_ids_json
+        : JSON.stringify(Array.isArray(data.item_ids) ? data.item_ids : []);
+      const row = {
+        id: ++state.seq.qr_payments,
+        order_id: Number(data.order_id),
+        order_code: String(data.order_code || ''),
+        table_code: String(data.table_code || ''),
+        split_mode: String(data.split_mode || 'full'),
+        part_label: String(data.part_label || ''),
+        amount: Math.max(1, Math.round(Number(data.amount) || 0)),
+        transfer_ref: ref,
+        item_ids_json: itemIdsJson,
+        status: String(data.status || 'pending_verify'),
+        source: String(data.source || 'guest_claim'),
+        note: String(data.note || '').trim(),
+        created_at: data.created_at || nowIso,
+        verified_at: null,
+        verified_by_id: null,
+        verified_by_name: null,
+      };
+      state.qr_payments.push(row);
+      return normRow(row);
+    });
+  }
+
+  function updateQrPayment(id, patch) {
+    return autoPersist(() => {
+      const row = state.qr_payments.find((p) => p.id === Number(id));
+      if (!row) return null;
+      const allowed = ['status', 'note', 'verified_at', 'verified_by_id', 'verified_by_name', 'source'];
+      for (const col of allowed) {
+        if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
+          row[col] = patch[col];
+        }
+      }
+      return normRow(row);
+    });
+  }
+
   // --- Initial Seeding ---
   tx(() => {
     const nowIso = (seedNow instanceof Date ? seedNow : new Date(seedNow || Date.now())).toISOString();
     for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
       if (!Object.prototype.hasOwnProperty.call(state.settings, k)) {
         state.settings[k] = v;
+      }
+    }
+    if (state.kitchen_stations.length === 0) {
+      for (const st of SEED_KITCHEN_STATIONS) {
+        insertKitchenStation(st);
       }
     }
     if (state.tables.length === 0) {
@@ -5762,6 +6384,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
             ...m,
             cost_price: m.cost_price ?? defaultDishCostPrice(m.price),
             allergens: m.allergens || SEED_DISH_ALLERGENS[m.id] || [],
+            station_id: m.station_id || inferDishStationId(m),
           },
           nowIso
         );
@@ -5942,6 +6565,23 @@ function createJsonFallbackStore(dbPath, seedNow) {
     replaceDishRecipe,
     insertAuditLog,
     listAuditLogs,
+    listKitchenStations,
+    getKitchenStationById,
+    insertKitchenStation,
+    updateKitchenStation,
+    deleteKitchenStation,
+    assignDishesToStation,
+    listGuestSessionsByTable,
+    getGuestSessionByTokenHash,
+    insertGuestSession,
+    updateGroupPartySize,
+    linkGuestSessionsToOrder,
+    purgeGroupSessionsForOrder,
+    listQrPayments,
+    getQrPaymentById,
+    getQrPaymentByRef,
+    insertQrPayment,
+    updateQrPayment,
   };
 }
 
@@ -5971,6 +6611,8 @@ module.exports = {
   calcAttendanceMinutes,
   sanitizeStaff,
   DEMO_STAFF_PINS,
+  SEED_KITCHEN_STATIONS,
+  inferDishStationId,
   chunkedInQuery,
   normalizeTableCode,
   foldVi,

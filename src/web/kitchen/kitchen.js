@@ -8,10 +8,25 @@
   const esc = HV.escapeHtml;
   const fold = HV.fold;
 
+  const urlParams = (() => {
+    try { return new URLSearchParams(window.location.search || ''); } catch (_) { return new URLSearchParams(); }
+  })();
+
   const state = {
     ordersById: new Map(),
     viewMode: 'ticket', // 'ticket' | 'dish'
     catFilter: 'Tất cả',
+    stationFilter: urlParams.get('station') || 'all',
+    stations: [],
+    stationSplitEnabled: true,
+    voiceEnabled: true,
+    voiceWakePhrases: ['ra đồ', 'đáp đồ', 'lên món', 'xong món', 'bếp xong'],
+    voiceMinConfidence: 0.65,
+    voiceListening: false,
+    voiceRecognition: null,
+    voiceLastItemId: null,
+    voiceUndoTimer: null,
+    expandedCollapsedKeys: new Set(),
     searchQuery: '',
     page: 0,
     pageSize: 3,
@@ -28,7 +43,15 @@
     viewTicket: document.getElementById('view-ticket'),
     viewDish: document.getElementById('view-dish'),
     search: document.getElementById('kds-search'),
+    stationsBar: document.getElementById('kds-stations'),
     cats: document.getElementById('kds-cats'),
+    voiceBtn: document.getElementById('kds-voice-btn'),
+    voiceBar: document.getElementById('kds-voice-bar'),
+    voiceStatus: document.getElementById('kds-voice-status'),
+    voiceTestInput: document.getElementById('kds-voice-test-input'),
+    voiceTestBtn: document.getElementById('kds-voice-test-btn'),
+    voiceUndoBtn: document.getElementById('kds-voice-undo-btn'),
+    voiceCloseBtn: document.getElementById('kds-voice-close-btn'),
     soundBtn: document.getElementById('kds-sound-btn'),
     refreshBtn: document.getElementById('kds-refresh-btn'),
     readyWrap: document.getElementById('kds-ready-wrap'),
@@ -39,6 +62,20 @@
     nextPage: document.getElementById('kds-next-page'),
     pageLabel: document.getElementById('kds-page-label'),
   };
+
+  function getStationById(stationId) {
+    const id = String(stationId || 'hot').trim() || 'hot';
+    return state.stations.find((s) => s && String(s.id) === id) || null;
+  }
+
+  function getStationShortName(item) {
+    if (item && item.station_short_name) return item.station_short_name;
+    const st = getStationById(item && item.station_id);
+    if (st) return st.short_name || st.name || st.id;
+    if (item && item.station_name) return item.station_name;
+    const map = { hot: 'Bếp nóng', drink: 'Khu nước', cold: 'Khai vị', dessert: 'Tráng miệng' };
+    return map[String((item && item.station_id) || 'hot')] || 'Bếp nóng';
+  }
 
   function syncSoundButton() {
     const on = HV.isSoundEnabled();
@@ -64,7 +101,11 @@
     return `Bàn ${order.table_code}`;
   }
 
-  function matchesFilters(item, order) {
+  function matchesFilters(item, order, ignoreStation = false) {
+    if (!ignoreStation && state.stationSplitEnabled && state.stationFilter && state.stationFilter !== 'all') {
+      const sid = String(item.station_id || 'hot').trim();
+      if (sid !== String(state.stationFilter)) return false;
+    }
     if (state.catFilter !== 'Tất cả') {
       const tab = String(item.tab || '').trim();
       if (tab !== state.catFilter) return false;
@@ -109,6 +150,8 @@
     let readyQty = 0;
 
     const ticketMap = new Map();
+    const allRoundMap = new Map();
+    const stationCounts = new Map();
     const dishMap = new Map();
     const readyItems = [];
 
@@ -116,8 +159,13 @@
       if (!order || order.status !== 'open') continue;
       const items = Array.isArray(order.items) ? order.items : [];
       for (const item of items) {
-        if (!item || item.status === 'cancelled') continue;
+        if (!item || item.status === 'cancelled' || item.status === 'pending_approval') continue;
         const qty = Math.max(1, Number(item.qty) || 1);
+        const stId = String(item.station_id || 'hot').trim() || 'hot';
+
+        if (item.status === 'pending' || item.status === 'cooking') {
+          stationCounts.set(stId, (stationCounts.get(stId) || 0) + qty);
+        }
 
         if (item.status === 'pending') pendingQty += qty;
         else if (item.status === 'cooking') cookingQty += qty;
@@ -126,11 +174,19 @@
           readyItems.push({ item, order });
         }
 
-        if (item.status !== 'pending' && item.status !== 'cooking') continue;
-        if (!matchesFilters(item, order)) continue;
-
+        // Track full round across ALL stations so tickets collapse cleanly instead of disappearing
         const roundNo = Number(item.round_no) || 1;
         const tKey = `${order.id}:${roundNo}`;
+        let fullRec = allRoundMap.get(tKey);
+        if (!fullRec) {
+          fullRec = { key: tKey, order, roundNo, items: [] };
+          allRoundMap.set(tKey, fullRec);
+        }
+        fullRec.items.push(item);
+
+        if (item.status !== 'pending' && item.status !== 'cooking') continue;
+        if (!matchesFilters(item, order, false)) continue;
+
         let ticket = ticketMap.get(tKey);
         if (!ticket) {
           ticket = {
@@ -180,6 +236,23 @@
     const tickets = Array.from(ticketMap.values()).sort(
       (a, b) => Date.parse(a.earliestOrderedAt || 0) - Date.parse(b.earliestOrderedAt || 0)
     );
+
+    // Collapsed text-only tickets: station/filter has 0 pending/cooking items,
+    // BUT the table round is NOT 100% served yet -> keep visible as compact text strip!
+    const collapsedTickets = [];
+    for (const [tKey, fullRec] of allRoundMap.entries()) {
+      if (ticketMap.has(tKey)) continue;
+      const unserved = fullRec.items.filter((i) => i.status !== 'served');
+      if (unserved.length === 0) continue;
+      // Only show if there is at least one pushed/ready/other-station active item
+      const q = fold(state.searchQuery);
+      if (q) {
+        const hay = fold([fullRec.order.table_code, fullRec.order.order_code, ...fullRec.items.map((i) => i.dish_name)].join(' '));
+        if (!hay.includes(q)) continue;
+      }
+      collapsedTickets.push(fullRec);
+    }
+
     const dishes = Array.from(dishMap.values()).sort(
       (a, b) =>
         b.totalQty - a.totalQty ||
@@ -189,7 +262,35 @@
       (a, b) => Date.parse(b.item.ready_at || b.item.ordered_at || 0) - Date.parse(a.item.ready_at || a.item.ordered_at || 0)
     );
 
-    return { pendingQty, cookingQty, readyQty, tickets, dishes, readyItems };
+    return { pendingQty, cookingQty, readyQty, tickets, collapsedTickets, stationCounts, dishes, readyItems };
+  }
+
+  function buildCrossStationHtml(order) {
+    if (!order || !Array.isArray(order.items)) return '';
+    const active = order.items.filter((i) => i && i.status !== 'cancelled' && i.status !== 'pending_approval');
+    if (active.length === 0) return '';
+    const byStation = new Map();
+    let totalCount = 0;
+    let servedCount = 0;
+    for (const it of active) {
+      const sid = String(it.station_id || 'hot').trim() || 'hot';
+      const label = getStationShortName(it);
+      if (!byStation.has(sid)) byStation.set(sid, { label, done: 0, total: 0, cooking: 0 });
+      const rec = byStation.get(sid);
+      rec.total += 1;
+      totalCount += 1;
+      if (it.status === 'ready_for_hall' || it.status === 'served') rec.done += 1;
+      if (it.status === 'cooking') rec.cooking += 1;
+      if (it.status === 'served') servedCount += 1;
+    }
+    const pills = [];
+    for (const rec of byStation.values()) {
+      const isDone = rec.done >= rec.total;
+      const stTxt = isDone ? 'xong' : rec.cooking > 0 ? 'đang làm' : 'chờ';
+      pills.push(`<span class="kds-cross-pill${isDone ? ' is-done' : ''}">${esc(rec.label)} ${rec.done}/${rec.total} ${stTxt}</span>`);
+    }
+    pills.push(`<span class="kds-cross-pill is-hall">Hall đáp ${servedCount}/${totalCount}</span>`);
+    return `<div class="kds-cross-bar" aria-label="Tiến độ toàn bộ đơn">${pills.join('')}</div>`;
   }
 
   function renderTicketCard(ticket, ticketIdx = -1) {
@@ -202,6 +303,7 @@
     if (newExp && newExp <= now) state.newTicketKeys.delete(ticket.key);
 
     const hasPending = items.some((i) => i.status === 'pending');
+    const isDense = items.length >= 6;
     const tableAttr = order.order_type === 'takeaway' ? 'MV' : String(order.table_code || '');
     const zoneLabel = order.zone || (order.order_type === 'takeaway' ? 'Mang về' : 'Sân vườn');
     const bumpNum = ticketIdx >= 0 && ticketIdx < 9 ? ticketIdx + 1 : 0;
@@ -220,6 +322,9 @@
           item.status === 'cooking'
             ? '<span class="hv-badge hv-badge-cooking">Đang nấu</span>'
             : '<span class="hv-badge hv-badge-pending">Chờ nấu</span>';
+        const stationTag = state.stationSplitEnabled && state.stationFilter === 'all'
+          ? `<span class="kds-station-tag">${esc(getStationShortName(item))}</span>`
+          : '';
         const flameSvg = HV.morphIcon ? HV.morphIcon('flame', { size: 15 }) : '';
         const checkSvg = HV.morphIcon ? HV.morphIcon('check', { size: 15 }) : '';
         const cookBtn =
@@ -238,6 +343,7 @@
                   <strong class="kds-qty">×${Number(item.qty) || 1}</strong>
                   <span class="kds-dish-name">${esc(item.dish_name)}</span>
                   ${stBadge}
+                  ${stationTag}
                 </div>
                 <span class="kds-portion">${esc(item.portion || '1 phần')} · SL: ${Number(item.qty) || 1}</span>
                 ${algHtml}
@@ -270,7 +376,7 @@
       : '';
 
     return `
-      <article class="kds-ticket hv-card${slaCardCls}${isNew ? ' is-new' : ''}" data-code="${esc(tableAttr)}" data-order-id="${order.id}" data-round="${roundNo}">
+      <article class="kds-ticket hv-card${slaCardCls}${isNew ? ' is-new' : ''}${isDense ? ' is-dense' : ''}" data-code="${esc(tableAttr)}" data-order-id="${order.id}" data-round="${roundNo}">
         <header class="kds-ticket-head">
           <div class="kds-table-meta">
             <div class="kds-table-title">
@@ -286,6 +392,7 @@
           </div>
           ${buildSlaBadgeHtml(earliestOrderedAt)}
         </header>
+        ${buildCrossStationHtml(order)}
         ${ticketNoteHtml}
         <ul class="kds-items">${itemsHtml}</ul>
         <footer class="kds-ticket-foot">
@@ -405,11 +512,112 @@
     return { cols, pageSize: cols * rows };
   }
 
+  function renderStationBar(stationCounts) {
+    if (!dom.stationsBar) return;
+    if (!state.stationSplitEnabled || !Array.isArray(state.stations) || state.stations.length === 0) {
+      dom.stationsBar.hidden = true;
+      dom.stationsBar.innerHTML = '';
+      return;
+    }
+    dom.stationsBar.hidden = false;
+    let totalActive = 0;
+    for (const v of stationCounts.values()) totalActive += v;
+    const allChip = `<button type="button" class="hv-chip kds-station-chip${state.stationFilter === 'all' ? ' is-active' : ''}" data-station="all" aria-pressed="${state.stationFilter === 'all'}">
+      <span>Tất cả khu</span>
+      <span class="kds-station-count">${totalActive}</span>
+    </button>`;
+    const stChips = state.stations
+      .filter((s) => s && s.active !== 0)
+      .map((s) => {
+        const sid = String(s.id);
+        const active = String(state.stationFilter) === sid;
+        const cnt = stationCounts.get(sid) || 0;
+        const dotColor = s.color || '#0f766e';
+        return `<button type="button" class="hv-chip kds-station-chip${active ? ' is-active' : ''}" data-station="${esc(sid)}" aria-pressed="${active}">
+          <span class="kds-station-dot" style="background:${esc(dotColor)}"></span>
+          <span>${esc(s.name || s.short_name || sid)}</span>
+          <span class="kds-station-count">${cnt}</span>
+        </button>`;
+      })
+      .join('');
+    dom.stationsBar.innerHTML = allChip + stChips;
+  }
+
+  function ensureCollapsedStripEl() {
+    let strip = document.getElementById('kds-collapsed-strip');
+    if (!strip && dom.grid && dom.grid.parentElement) {
+      strip = document.createElement('div');
+      strip.id = 'kds-collapsed-strip';
+      strip.className = 'kds-collapsed-strip';
+      strip.setAttribute('aria-label', 'Phiếu đã đẩy hết tại khu này nhưng bàn chưa đáp xong');
+      strip.hidden = true;
+      dom.grid.parentElement.appendChild(strip);
+    }
+    return strip;
+  }
+
+  function renderCollapsedTickets(collapsedTickets) {
+    const strip = ensureCollapsedStripEl();
+    if (!strip) return;
+    if (!collapsedTickets || collapsedTickets.length === 0) {
+      strip.hidden = true;
+      strip.innerHTML = '';
+      return;
+    }
+    strip.hidden = false;
+    const rowsHtml = collapsedTickets
+      .map((rec) => {
+        const { key, order, roundNo, items } = rec;
+        const total = items.length;
+        const pushed = items.filter((i) => i.status === 'ready_for_hall' || i.status === 'served').length;
+        const served = items.filter((i) => i.status === 'served').length;
+        const waitingNames = items
+          .filter((i) => i.status !== 'served')
+          .slice(0, 3)
+          .map((i) => i.dish_name)
+          .join(', ');
+        const expanded = state.expandedCollapsedKeys.has(key);
+        const detailHtml = expanded
+          ? `<div class="kds-collapsed-detail">${items
+              .map((i) => {
+                const stMap = {
+                  pending: 'Chờ làm',
+                  cooking: 'Đang nấu',
+                  ready_for_hall: 'Chờ Hall',
+                  served: 'Đã đáp',
+                };
+                return `<span class="kds-collapsed-item-pill is-${esc(i.status)}">${esc(i.dish_name)} ×${Number(i.qty) || 1} · ${esc(getStationShortName(i))} (${esc(stMap[i.status] || i.status)})</span>`;
+              })
+              .join('')}</div>`
+          : '';
+        return `
+          <div class="kds-collapsed-row${expanded ? ' is-expanded' : ''}" data-collapsed-key="${esc(key)}">
+            <div class="kds-collapsed-top">
+              <span>
+                <strong>${esc(formatTableHeading(order))}</strong> (Lượt ${roundNo})
+                · Đã đẩy ${pushed}/${total}
+                · Hall đáp ${served}/${total}
+                ${waitingNames ? ` · Chờ: ${esc(waitingNames)}` : ''}
+              </span>
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-toggle-collapsed="${esc(key)}" style="min-height:24px;padding:1px 8px;font-size:0.69rem;">
+                ${expanded ? 'Thu gọn' : 'Mở rộng'}
+              </button>
+            </div>
+            ${detailHtml}
+          </div>
+        `;
+      })
+      .join('');
+    strip.innerHTML = `<div class="kds-collapsed-head">Phiếu đang theo dõi (chưa đáp hết 100%) — ${collapsedTickets.length}</div><div class="kds-collapsed-list">${rowsHtml}</div>`;
+  }
+
   function render(opts = {}) {
-    const { pendingQty, cookingQty, readyQty, tickets, dishes, readyItems } = collectCountersAndQueues();
+    const { pendingQty, cookingQty, readyQty, tickets, collapsedTickets, stationCounts, dishes, readyItems } = collectCountersAndQueues();
     dom.statPending.textContent = String(pendingQty);
     dom.statCooking.textContent = String(cookingQty);
     dom.statReady.textContent = String(readyQty);
+
+    renderStationBar(stationCounts);
 
     const layout = calcKdsLayout();
     state.pageSize = layout.pageSize;
@@ -426,7 +634,7 @@
 
     if (list.length === 0) {
       dom.grid.innerHTML = '';
-      dom.empty.hidden = false;
+      dom.empty.hidden = collapsedTickets.length > 0;
     } else {
       dom.empty.hidden = true;
       const start = state.page * state.pageSize;
@@ -441,6 +649,7 @@
       }
     }
 
+    renderCollapsedTickets(collapsedTickets);
     renderReadyUndoList(readyItems);
   }
 
@@ -462,16 +671,68 @@
     }
   }
 
+  function applySettingsToKds(settings) {
+    if (!settings || typeof settings !== 'object') return;
+    if (settings.station_split_enabled !== undefined) {
+      state.stationSplitEnabled = Number(settings.station_split_enabled) !== 0;
+    }
+    if (settings.kds_voice_enabled !== undefined) {
+      state.voiceEnabled = Number(settings.kds_voice_enabled) !== 0;
+    }
+    if (typeof settings.kds_voice_wake_phrases === 'string' && settings.kds_voice_wake_phrases.trim()) {
+      state.voiceWakePhrases = settings.kds_voice_wake_phrases
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+    if (settings.kds_voice_min_confidence !== undefined) {
+      const mc = Number(settings.kds_voice_min_confidence);
+      if (Number.isFinite(mc) && mc > 0 && mc <= 1) state.voiceMinConfidence = mc;
+    }
+    if (dom.voiceBtn) {
+      dom.voiceBtn.hidden = !state.voiceEnabled;
+    }
+    if (!state.voiceEnabled && dom.voiceBar) {
+      dom.voiceBar.hidden = true;
+    }
+  }
+
+  async function loadStations() {
+    try {
+      const res = await HV.get('/api/stations');
+      const list = Array.isArray(res?.stations) ? res.stations : Array.isArray(res?.items) ? res.items : [];
+      if (list.length > 0) state.stations = list;
+    } catch (_) {
+      if (state.stations.length === 0) {
+        state.stations = [
+          { id: 'hot', name: 'Bếp nóng', short_name: 'Bếp nóng', color: '#dc2626', active: 1 },
+          { id: 'drink', name: 'Khu nước (Drink)', short_name: 'Khu nước', color: '#2563eb', active: 1 },
+          { id: 'cold', name: 'Khai vị', short_name: 'Khai vị', color: '#0f766e', active: 1 },
+          { id: 'dessert', name: 'Tráng miệng', short_name: 'Tráng miệng', color: '#d97706', active: 1 },
+        ];
+      }
+    }
+  }
+
   async function loadOpenOrders() {
     try {
-      const [boot, ordData] = await Promise.all([
+      const [boot, ordData, stData] = await Promise.all([
         HV.get('/api/bootstrap').catch(() => null),
         HV.get('/api/orders', { status: 'open' }),
+        HV.get('/api/stations').catch(() => null),
       ]);
       if (boot && boot.serverTime) HV.syncServerTime(boot.serverTime);
+      if (boot && boot.settings) applySettingsToKds(boot.settings);
+      if (stData) {
+        const list = Array.isArray(stData.stations) ? stData.stations : Array.isArray(stData.items) ? stData.items : [];
+        if (list.length > 0) state.stations = list;
+      } else if (state.stations.length === 0) {
+        await loadStations();
+      }
       state.ordersById.clear();
       const orders = (ordData && ordData.orders) || [];
       for (const ord of orders) upsertOrder(ord);
+      if (dom.voiceBtn) dom.voiceBtn.hidden = !state.voiceEnabled;
       render();
     } catch (err) {
       HV.toast(err.message || 'Không thể tải danh sách phiếu bếp', 'error');
@@ -724,8 +985,202 @@
       if (action && itemIds.length > 0) {
         handleBatchAction(action, { item_ids: itemIds });
       }
+      return;
+    }
+
+    const stBtn = e.target.closest('[data-station]');
+    if (stBtn) {
+      state.stationFilter = stBtn.getAttribute('data-station') || 'all';
+      state.page = 0;
+      render({ animate: true });
+      return;
+    }
+
+    const toggleCol = e.target.closest('[data-toggle-collapsed]');
+    if (toggleCol) {
+      const key = toggleCol.getAttribute('data-toggle-collapsed');
+      if (key) {
+        if (state.expandedCollapsedKeys.has(key)) state.expandedCollapsedKeys.delete(key);
+        else state.expandedCollapsedKeys.add(key);
+        render();
+      }
     }
   });
+
+  /* ---------------- Wave-7 Hands-Free Voice Bump Controller ---------------- */
+  function setVoiceStatus(text, isListening = state.voiceListening) {
+    if (dom.voiceStatus) dom.voiceStatus.textContent = text;
+    if (dom.voiceBar) dom.voiceBar.classList.toggle('is-listening', Boolean(isListening));
+    if (dom.voiceBtn) {
+      dom.voiceBtn.classList.toggle('is-listening', Boolean(isListening));
+      dom.voiceBtn.setAttribute('aria-pressed', String(Boolean(isListening)));
+    }
+  }
+
+  function showVoiceUndo(itemId) {
+    state.voiceLastItemId = itemId;
+    if (state.voiceUndoTimer) clearTimeout(state.voiceUndoTimer);
+    if (dom.voiceUndoBtn) dom.voiceUndoBtn.hidden = false;
+    state.voiceUndoTimer = setTimeout(() => {
+      state.voiceLastItemId = null;
+      if (dom.voiceUndoBtn) dom.voiceUndoBtn.hidden = true;
+    }, 5500);
+  }
+
+  async function processVoiceTranscript(transcript, confidence = 1) {
+    const raw = String(transcript || '').trim();
+    if (!raw) return;
+    setVoiceStatus(`Đang xử lý: “${raw}”…`);
+    try {
+      const res = await HV.post('/api/kitchen/voice-bump', {
+        transcript: raw,
+        confidence: Number(confidence) || 1,
+      });
+      if (res && res.matched && res.item) {
+        if (res.order) upsertOrder(res.order);
+        else await loadOpenOrders();
+        HV.playChime('ready');
+        showVoiceUndo(res.item.id);
+        setVoiceStatus(`✓ Đã ra món Bàn ${res.tableCode}: ${res.item.dish_name} (Độ khớp ${Math.round((res.score || 1) * 100)}%)`);
+        HV.toast(`Voice Bump: Đã ra ${res.item.dish_name} (Bàn ${res.tableCode})`, 'success');
+        render();
+        return;
+      }
+      const reasonMap = {
+        NO_WAKE_PHRASE: 'Chưa nghe câu mở đầu (VD: “đáp đồ bàn 5 phở bò”)',
+        LOW_CONFIDENCE: 'Giọng nói chưa rõ (độ tin cậy thấp) — vui lòng nói lại',
+        NO_TABLE: 'Chưa nhận diện được số bàn (VD: “bàn 5”)',
+        NO_DISH_MATCH: `Không tìm thấy món khớp tại Bàn ${res?.tableCode || '—'}`,
+        AMBIGUOUS: `Trùng nhiều món gần giống ở Bàn ${res?.tableCode || '—'} — vui lòng nói rõ hơn hoặc bấm tay`,
+      };
+      const reason = (res && res.reason) || 'NO_DISH_MATCH';
+      setVoiceStatus(`⚠ ${reasonMap[reason] || reason}`);
+      if (reason !== 'NO_WAKE_PHRASE') {
+        HV.playChime('warn');
+      }
+    } catch (err) {
+      // Offline / local preview fallback using /shared/voice.js UMD module
+      if (window.HVVoice && typeof window.HVVoice.matchVoiceCommand === 'function') {
+        const activeItems = [];
+        for (const o of state.ordersById.values()) {
+          if (!o || o.status !== 'open') continue;
+          for (const it of o.items || []) {
+            if (it && (it.status === 'pending' || it.status === 'cooking')) {
+              activeItems.push(Object.assign({}, it, { table_code: o.table_code }));
+            }
+          }
+        }
+        const m = window.HVVoice.matchVoiceCommand(raw, {
+          activeItems,
+          wakePhrases: state.voiceWakePhrases,
+          minConfidence: state.voiceMinConfidence,
+          confidence,
+        });
+        if (m && m.matched && m.item) {
+          await handleSingleItemAction(m.item.id, 'ready');
+          showVoiceUndo(m.item.id);
+          setVoiceStatus(`✓ [Cục bộ] Đã ra món Bàn ${m.tableCode}: ${m.item.dish_name}`);
+          return;
+        }
+      }
+      setVoiceStatus(`⚠ ${err.message || 'Không thể xử lý lệnh giọng nói'}`);
+    }
+  }
+
+  function stopVoiceListening() {
+    state.voiceListening = false;
+    if (state.voiceRecognition) {
+      try { state.voiceRecognition.onend = null; state.voiceRecognition.stop(); } catch (_) {}
+      state.voiceRecognition = null;
+    }
+    setVoiceStatus('Đã tạm dừng mic. Nhấn “Giọng nói” để nghe lại.', false);
+  }
+
+  function toggleVoiceListening() {
+    if (state.voiceListening) {
+      stopVoiceListening();
+      if (dom.voiceBar) dom.voiceBar.hidden = true;
+      return;
+    }
+    if (dom.voiceBar) dom.voiceBar.hidden = false;
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setVoiceStatus(
+        'Trình duyệt không hỗ trợ Web Speech — khuyên dùng Chrome/Edge hoặc gateway offline PhoWhisper + Silero VAD. Có thể nhập thử lệnh bên phải:',
+        false
+      );
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'vi-VN';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.onresult = (event) => {
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const r = event.results[i];
+          const text = r && r[0] && r[0].transcript ? r[0].transcript : '';
+          const conf = r && r[0] && typeof r[0].confidence === 'number' && r[0].confidence > 0 ? r[0].confidence : 0.9;
+          if (r.isFinal) {
+            processVoiceTranscript(text, conf);
+          } else if (text.trim()) {
+            setVoiceStatus(`Đang nghe: “${text.trim()}”…`, true);
+          }
+        }
+      };
+      rec.onerror = (ev) => {
+        if (ev && (ev.error === 'not-allowed' || ev.error === 'service-not-allowed')) {
+          stopVoiceListening();
+          setVoiceStatus('Micro bị từ chối quyền — hãy cho phép micro hoặc nhập thử lệnh bên phải.', false);
+        }
+      };
+      rec.onend = () => {
+        if (state.voiceListening) {
+          try { rec.start(); } catch (_) {}
+        }
+      };
+      state.voiceRecognition = rec;
+      state.voiceListening = true;
+      rec.start();
+      setVoiceStatus('Đang nghe (vi-VN) — Nói: “Đáp đồ bàn 5 phở bò tái”', true);
+    } catch (_) {
+      setVoiceStatus('Không thể khởi động Micro. Có thể nhập thử lệnh bên phải.', false);
+    }
+  }
+
+  dom.voiceBtn?.addEventListener('click', toggleVoiceListening);
+  dom.voiceCloseBtn?.addEventListener('click', () => {
+    stopVoiceListening();
+    if (dom.voiceBar) dom.voiceBar.hidden = true;
+  });
+  dom.voiceTestBtn?.addEventListener('click', () => {
+    const val = (dom.voiceTestInput && dom.voiceTestInput.value) || '';
+    if (!val.trim()) return;
+    processVoiceTranscript(val.trim(), 1);
+    dom.voiceTestInput.value = '';
+  });
+  dom.voiceTestInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      dom.voiceTestBtn?.click();
+    }
+  });
+  dom.voiceUndoBtn?.addEventListener('click', () => {
+    const id = state.voiceLastItemId;
+    if (!id) return;
+    if (state.voiceUndoTimer) clearTimeout(state.voiceUndoTimer);
+    state.voiceLastItemId = null;
+    if (dom.voiceUndoBtn) dom.voiceUndoBtn.hidden = true;
+    handleSingleItemAction(id, 'undo');
+    setVoiceStatus('Đã hoàn tác món vừa ra bằng giọng nói.');
+  });
+
+  if (typeof window.__HV_REGISTER_DISPOSE__ === 'function') {
+    window.__HV_REGISTER_DISPOSE__(() => {
+      stopVoiceListening();
+      if (state.voiceUndoTimer) clearTimeout(state.voiceUndoTimer);
+    });
+  }
 
   /* ---------------- Real-Time WebSocket Sync (Auth-Gated) ---------------- */
   syncSoundButton();
@@ -780,6 +1235,28 @@
             render();
           } else {
             loadOpenOrders();
+          }
+        },
+        'item:ready'(payload) {
+          if (payload && payload.order) {
+            upsertOrder(payload.order);
+            render();
+          } else {
+            loadOpenOrders();
+          }
+        },
+        'stations:updated'(payload) {
+          if (payload && Array.isArray(payload.stations)) {
+            state.stations = payload.stations;
+            render();
+          } else {
+            loadStations().then(() => render());
+          }
+        },
+        'settings:updated'(payload) {
+          if (payload && payload.settings) {
+            applySettingsToKds(payload.settings);
+            render();
           }
         },
         'invoice:paid'(payload) {

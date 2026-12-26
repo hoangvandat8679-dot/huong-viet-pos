@@ -49,6 +49,9 @@
     cmovKind: 'cash_in',
     adjInvoice: null,
     adjMode: 'discount_adjust',
+    qrPayments: [],
+    qrPayPendingCount: 0,
+    payAtTableTtsEnabled: true,
     busy: false,
   };
 
@@ -574,6 +577,10 @@
     dom.billStatusBadge.className = `hv-badge ${statusBadgeCls}`;
     dom.billStatusBadge.textContent = statusText;
     dom.billSubmeta.textContent = submeta;
+    const partyBtn = document.getElementById('btn-edit-party-size');
+    if (partyBtn) {
+      partyBtn.hidden = !(sel.kind === 'table' && tableObj);
+    }
 
     // Confirmed reservation check-in banner on reserved table
     const linkedRsv =
@@ -809,7 +816,7 @@
 
   async function loadPosBootstrap() {
     try {
-      const [boot, ordRes, pendingAppRes, alertRes, rsvRes, promoRes, setRes] = await Promise.all([
+      const [boot, ordRes, pendingAppRes, alertRes, rsvRes, promoRes, setRes, qrPayRes] = await Promise.all([
         HV.get('/api/bootstrap'),
         HV.get('/api/orders', { status: 'open' }),
         HV.get('/api/orders', { status: 'pending_approval' }).catch(() => ({ orders: [] })),
@@ -817,10 +824,18 @@
         HV.get('/api/reservations').catch(() => ({ reservations: [] })),
         HV.get('/api/promotions').catch(() => ({ promotions: [] })),
         HV.get('/api/settings').catch(() => null),
+        HV.get('/api/pos/qr-payments').catch(() => null),
       ]);
       if (boot.settings) Object.assign(state.settings, boot.settings);
       if (setRes && (setRes.settings || setRes.store_name || setRes.bank_account)) {
         state.storeSettings = setRes.settings || setRes;
+      }
+      const effSet = state.storeSettings || state.settings || {};
+      if (effSet.pay_at_table_tts_enabled !== undefined) {
+        state.payAtTableTtsEnabled = Number(effSet.pay_at_table_tts_enabled) !== 0;
+      }
+      if (qrPayRes) {
+        applyQrPaymentsPayload(qrPayRes);
       }
       state.tables = Array.isArray(boot.tables) ? boot.tables : [];
       state.menu = Array.isArray(boot.menu) ? boot.menu : [];
@@ -2954,6 +2969,200 @@
     }
   }
 
+  /* ---------------- Wave-7 QR Payments Verification & Party Size ---------------- */
+  const QR_SPLIT_LABELS = Object.freeze({
+    full: 'Toàn bộ',
+    equal: 'Chia đều',
+    by_item: 'Theo món',
+  });
+
+  const QR_PAY_STATUS_LABELS = Object.freeze({
+    pending_verify: 'Chờ xác nhận',
+    verified: 'Đã xác nhận',
+    rejected: 'Đã từ chối',
+  });
+
+  function applyQrPaymentsPayload(res) {
+    const list = Array.isArray(res?.items)
+      ? res.items
+      : Array.isArray(res?.payments)
+      ? res.payments
+      : [];
+    state.qrPayments = list;
+    const stats = res?.summary || res?.stats || {};
+    const pendingCnt =
+      stats.pending !== undefined
+        ? Number(stats.pending)
+        : list.filter((p) => p && p.status === 'pending_verify').length;
+    const verifiedCnt =
+      stats.verified !== undefined
+        ? Number(stats.verified)
+        : list.filter((p) => p && p.status === 'verified').length;
+    const rejectedCnt =
+      stats.rejected !== undefined
+        ? Number(stats.rejected)
+        : list.filter((p) => p && p.status === 'rejected').length;
+    state.qrPayPendingCount = pendingCnt;
+
+    const badge = document.getElementById('pos-qr-pay-badge');
+    if (badge) {
+      badge.textContent = String(pendingCnt);
+      badge.hidden = pendingCnt <= 0;
+    }
+    const kP = document.getElementById('qrpay-kpi-pending');
+    const kV = document.getElementById('qrpay-kpi-verified');
+    const kR = document.getElementById('qrpay-kpi-rejected');
+    if (kP) kP.textContent = String(pendingCnt);
+    if (kV) kV.textContent = String(verifiedCnt);
+    if (kR) kR.textContent = String(rejectedCnt);
+  }
+
+  function renderQrPaymentsTable() {
+    const wrap = document.getElementById('qrpay-list-wrap');
+    if (!wrap) return;
+    if (!state.qrPayments || state.qrPayments.length === 0) {
+      wrap.innerHTML = '<div class="hv-empty">Chưa có lệnh chuyển khoản VietQR tại bàn nào.</div>';
+      return;
+    }
+    wrap.innerHTML = `
+      <table class="hv-table">
+        <thead>
+          <tr>
+            <th>Giờ</th>
+            <th>Bàn</th>
+            <th>Loại</th>
+            <th class="is-right">Số tiền</th>
+            <th>Mã CK</th>
+            <th>Trạng thái</th>
+            <th class="is-right">Còn thiếu</th>
+            <th>Thao tác</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${state.qrPayments
+            .map((p) => {
+              const st = String(p.status || 'pending_verify');
+              const isPending = st === 'pending_verify';
+              const splitLbl = QR_SPLIT_LABELS[p.split_mode] || p.split_mode || 'Toàn bộ';
+              const rem = Number(p.remaining ?? p.order_remaining ?? 0);
+              return `
+                <tr>
+                  <td class="hv-num">${esc(HV.formatTime(p.created_at))}</td>
+                  <td><strong>Bàn ${esc(p.table_code || '—')}</strong></td>
+                  <td>${esc(splitLbl)}${p.part_label ? `<div class="hv-muted" style="font-size:0.7rem;">${esc(p.part_label)}</div>` : ''}</td>
+                  <td class="is-right"><strong>${HV.vnd(p.amount)}</strong></td>
+                  <td><code style="font-family:var(--hv-mono);font-size:0.74rem;font-weight:700;">${esc(p.transfer_ref || '—')}</code></td>
+                  <td><span class="pos-qrpay-status is-${esc(st)}">${esc(QR_PAY_STATUS_LABELS[st] || st)}</span></td>
+                  <td class="is-right hv-num">${rem > 0 ? HV.vnd(rem) : '0đ'}</td>
+                  <td>
+                    ${
+                      isPending
+                        ? `<div class="pos-hist-actions">
+                            <button type="button" class="hv-btn hv-btn-sm hv-btn-green" data-verify-qrpay="${p.id}">Xác nhận đã nhận</button>
+                            <button type="button" class="hv-btn hv-btn-sm hv-btn-danger" data-reject-qrpay="${p.id}">Từ chối</button>
+                          </div>`
+                        : `<span class="hv-muted" style="font-size:0.72rem;">${esc(p.verified_by_name || '—')}</span>`
+                    }
+                  </td>
+                </tr>
+              `;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  async function loadQrPayments() {
+    try {
+      const res = await HV.get('/api/pos/qr-payments');
+      applyQrPaymentsPayload(res);
+      renderQrPaymentsTable();
+    } catch (err) {
+      const wrap = document.getElementById('qrpay-list-wrap');
+      if (wrap) {
+        wrap.innerHTML = `<div class="hv-empty">${esc((err && err.message) || 'Không thể tải danh sách thanh toán QR')}</div>`;
+      }
+    }
+  }
+
+  async function openQrPaymentsModal() {
+    const dlg = document.getElementById('dlg-qr-payments');
+    if (!dlg) return;
+    openDialog(dlg);
+    await loadQrPayments();
+  }
+
+  async function handleQrPaymentAction(id, action) {
+    try {
+      if (action === 'verify') {
+        const res = await HV.post(`/api/pos/qr-payments/${encodeURIComponent(id)}/verify`, {});
+        HV.toast(
+          res && res.speak_text ? res.speak_text : 'Đã xác nhận thanh toán chuyển khoản QR!',
+          'success',
+          4200
+        );
+      } else {
+        await HV.post(`/api/pos/qr-payments/${encodeURIComponent(id)}/reject`, {
+          reason: 'Thu ngân chưa nhận được chuyển khoản',
+        });
+        HV.toast('Đã từ chối xác nhận chuyển khoản QR.', 'info');
+      }
+      await Promise.all([loadQrPayments(), loadPosBootstrap()]);
+    } catch (err) {
+      HV.toast((err && err.message) || 'Không thể xử lý xác nhận QR', 'error');
+    }
+  }
+
+  function openPartySizeModal() {
+    if (!state.selection || state.selection.kind !== 'table') return;
+    const code = state.selection.tableCode;
+    const tbl = state.tables.find((t) => String(t.code) === String(code));
+    const dlg = document.getElementById('dlg-party-size');
+    if (!dlg) return;
+    document.getElementById('party-size-desc').textContent = `Cập nhật số khách tối đa cho Bàn ${code} (nhóm quét QR chung).`;
+    document.getElementById('party-size-input').value = String(Number(tbl?.party_size ?? state.activeOrder?.guest_count ?? tbl?.seats ?? 4) || 4);
+    openDialog(dlg);
+  }
+
+  async function submitPartySize() {
+    if (!state.selection || state.selection.kind !== 'table') return;
+    const code = state.selection.tableCode;
+    const raw = Math.floor(Number(document.getElementById('party-size-input')?.value) || 0);
+    if (raw < 1 || raw > 30) {
+      HV.toast('Số khách phải từ 1 đến 30 người.', 'warn');
+      return;
+    }
+    const btn = document.getElementById('btn-confirm-party-size');
+    if (btn) btn.disabled = true;
+    try {
+      await HV.patch(`/api/pos/tables/${encodeURIComponent(code)}/party-size`, { party_size: raw });
+      closeDialog(document.getElementById('dlg-party-size'));
+      HV.toast(`Đã cập nhật số khách Bàn ${code}: ${raw} người`, 'success');
+      await loadPosBootstrap();
+    } catch (err) {
+      HV.toast((err && err.message) || 'Không thể cập nhật số khách', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  document.getElementById('btn-open-qr-payments')?.addEventListener('click', openQrPaymentsModal);
+  document.getElementById('btn-refresh-qr-payments')?.addEventListener('click', loadQrPayments);
+  document.getElementById('btn-edit-party-size')?.addEventListener('click', openPartySizeModal);
+  document.getElementById('btn-confirm-party-size')?.addEventListener('click', submitPartySize);
+  document.getElementById('qrpay-list-wrap')?.addEventListener('click', (e) => {
+    const vBtn = e.target.closest('[data-verify-qrpay]');
+    if (vBtn) {
+      handleQrPaymentAction(vBtn.getAttribute('data-verify-qrpay'), 'verify');
+      return;
+    }
+    const rBtn = e.target.closest('[data-reject-qrpay]');
+    if (rBtn) {
+      handleQrPaymentAction(rBtn.getAttribute('data-reject-qrpay'), 'reject');
+    }
+  });
+
   /* ---------------- WebSocket Sync (Auth-Gated) ---------------- */
   if (HV.notifications && typeof HV.notifications.mountAudioControls === 'function') {
     HV.notifications.mountAudioControls(dom.soundBtn, { sampleKind: 'payment' });
@@ -3001,6 +3210,35 @@
           } else {
             loadPosBootstrap();
           }
+        },
+        'payment:claimed'(payload) {
+          const p = (payload && payload.payment) || payload || {};
+          const msg = `Bàn ${p.table_code || '—'} báo đã chuyển khoản ${HV.vnd(p.amount || 0)}${p.transfer_ref ? ' (' + p.transfer_ref + ')' : ''}`;
+          posNotify('payment', 'Khách báo chuyển khoản QR', msg);
+          HV.toast(msg, 'warn', 5500);
+          loadQrPayments();
+        },
+        'payment:verified'(payload) {
+          const speakText = (payload && payload.speak_text) || `Bàn ${(payload && payload.table_code) || ''} đã xác nhận thanh toán QR`;
+          const useTts = state.payAtTableTtsEnabled;
+          if (HV.notifications && typeof HV.notifications.notify === 'function') {
+            HV.notifications.notify({
+              kind: 'payment',
+              title: 'Đã xác nhận chuyển khoản QR',
+              body: speakText,
+              speak: useTts,
+              speakText,
+              toast: true,
+            });
+          } else {
+            HV.playChime('payment');
+            HV.toast(speakText, 'success', 4500);
+          }
+          loadQrPayments();
+          loadPosBootstrap();
+        },
+        'group:updated'() {
+          loadPosBootstrap();
         },
         'order:created'(payload) {
           if (payload && payload.order) {
@@ -3104,6 +3342,9 @@
         'settings:updated'(payload) {
           if (payload && payload.settings) {
             Object.assign(state.settings, payload.settings);
+            if (payload.settings.pay_at_table_tts_enabled !== undefined) {
+              state.payAtTableTtsEnabled = Number(payload.settings.pay_at_table_tts_enabled) !== 0;
+            }
           }
         },
       },

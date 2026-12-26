@@ -1801,3 +1801,171 @@ dialog#dlg-admin-invoice-adjust {
   max-width: 94vw;
   overflow-x: hidden;
 }
+
+/* ==========================================================================
+   Wave-7: Feature Toggles, Kitchen Stations, Mic Guide & Thank-You Designer
+   ========================================================================== */
+.adm-toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.adm-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--hv-line);
+}
+
+.adm-toggle-row strong {
+  display: block;
+  font-size: 0.88rem;
+  color: var(--hv-ink);
+}
+
+.adm-toggle-row p {
+  margin: 2px 0 0;
+  font-size: 0.77rem;
+  color: var(--hv-muted);
+  line-height: 1.4;
+}
+
+.adm-toggle-row code {
+  background: rgba(15, 23, 42, 0.06);
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 0.74rem;
+}
+
+.adm-mic-guide {
+  background: #f0fdfa;
+  border-color: var(--hv-border-teal);
+}
+
+.adm-guide-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.79rem;
+  line-height: 1.45;
+  color: var(--hv-ink-2);
+}
+
+.adm-station-dot {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  margin-right: 6px;
+  vertical-align: middle;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+}
+
+.adm-ty-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) 310px;
+  gap: 16px;
+  align-items: start;
+}
+
+.adm-ty-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.adm-ty-templates {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.adm-ty-tpl {
+  padding: 12px;
+  border-radius: 11px;
+  border: 1px solid var(--hv-line-strong);
+  background: #f8fafc;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.adm-ty-tpl strong { font-size: 0.84rem; color: var(--hv-ink); }
+.adm-ty-tpl span { font-size: 0.73rem; color: var(--hv-muted); }
+.adm-ty-tpl.is-active {
+  background: var(--hv-primary-soft);
+  border-color: var(--hv-primary);
+  box-shadow: inset 0 0 0 1px var(--hv-primary);
+}
+
+.adm-ty-phone-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.adm-ty-phone {
+  width: 100%;
+  max-width: 300px;
+  min-height: 360px;
+  border-radius: 22px;
+  padding: 24px 18px;
+  border: 6px solid #0f172a;
+  box-shadow: var(--hv-shadow-md);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.adm-ty-phone.tpl-truyen_thong {
+  background: linear-gradient(160deg, #2b1411 0%, #4b1d17 55%, #1c0f0d 100%);
+  color: #fef3c7;
+}
+.adm-ty-phone.tpl-hien_dai {
+  background: #ffffff;
+  color: #0f172a;
+}
+.adm-ty-phone.tpl-tri_an_voucher {
+  background: linear-gradient(160deg, #0f766e 0%, #115e59 100%);
+  color: #f0fdfa;
+}
+
+.adm-ty-prev-voucher {
+  margin-top: 6px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1.5px dashed currentColor;
+  font-family: var(--hv-mono);
+  font-size: 0.92rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+dialog#dlg-adm-station {
+  width: min(460px, 94vw);
+  max-width: 94vw;
+  overflow-x: hidden;
+}
+
+@media (max-width: 960px) {
+  .adm-ty-layout { grid-template-columns: minmax(0, 1fr); }
+  .adm-ty-templates { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 600px) {
+  .adm-toggle-row { flex-direction: column; align-items: flex-start; }
+}

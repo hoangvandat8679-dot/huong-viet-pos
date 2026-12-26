@@ -32,6 +32,10 @@
     </nav>
 
     <div class="hv-topbar-end">
+      <button type="button" id="kds-voice-btn" class="hv-btn hv-btn-sm hv-btn-outline kds-voice-btn" aria-pressed="false" hidden>
+        <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+        <span>Giọng nói</span>
+      </button>
       <button type="button" id="kds-sound-btn" class="hv-btn hv-btn-sm hv-btn-outline" aria-pressed="true">
         <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
         <span>Âm báo: Bật</span>
@@ -49,7 +53,7 @@
   </header>
 
   <main class="hv-main kds-main">
-    <!-- Slim Fixed Toolbar: Stats + Controls + Pager -->
+    <!-- Slim Fixed Toolbar: Stats + Controls + Pager + Stations + Categories -->
     <section class="kds-toolbar" aria-label="Bộ lọc và chế độ hiển thị bếp">
       <div class="kds-toolbar-top">
         <div class="kds-stats" id="kds-stats">
@@ -87,12 +91,29 @@
         </div>
       </div>
 
+      <!-- Wave-7 Station Split Bar (Bếp nóng / Khu nước / Khai vị / Tráng miệng) -->
+      <div class="hv-chips kds-stations" id="kds-stations" role="group" aria-label="Chia khu vực bếp" hidden></div>
+
       <div class="hv-chips kds-cats" id="kds-cats" role="group" aria-label="Lọc theo nhóm món">
         <button type="button" class="hv-chip is-active" data-cat="Tất cả" aria-pressed="true">Tất cả</button>
         <button type="button" class="hv-chip" data-cat="Phở & Bún" aria-pressed="false">Phở &amp; Bún</button>
         <button type="button" class="hv-chip" data-cat="Cơm & Bánh" aria-pressed="false">Cơm &amp; Bánh</button>
         <button type="button" class="hv-chip" data-cat="Khai vị & Món nhậu" aria-pressed="false">Khai vị &amp; Món nhậu</button>
         <button type="button" class="hv-chip" data-cat="Đồ uống & Tráng miệng" aria-pressed="false">Đồ uống &amp; Tráng miệng</button>
+      </div>
+    </section>
+
+    <!-- Wave-7 Hands-Free Voice Bump Bar -->
+    <section id="kds-voice-bar" class="kds-voice-bar" aria-label="Trạng thái điều khiển giọng nói bếp" hidden>
+      <div class="kds-voice-main">
+        <span class="kds-voice-dot" aria-hidden="true"></span>
+        <span id="kds-voice-status" class="kds-voice-status">Sẵn sàng nghe — Nói: “Đáp đồ bàn 5 phở bò tái”</span>
+      </div>
+      <div class="kds-voice-right">
+        <input type="text" id="kds-voice-test-input" class="hv-input kds-voice-test-inp" placeholder="Thử lệnh (VD: đáp đồ bàn 5 phở bò)" autocomplete="off" aria-label="Nhập thử lệnh giọng nói">
+        <button type="button" id="kds-voice-test-btn" class="hv-btn hv-btn-sm hv-btn-primary">Gửi lệnh</button>
+        <button type="button" id="kds-voice-undo-btn" class="hv-btn hv-btn-sm hv-btn-outline" hidden>Hoàn tác (5s)</button>
+        <button type="button" id="kds-voice-close-btn" class="hv-round-btn" aria-label="Đóng thanh giọng nói">✕</button>
       </div>
     </section>
 
@@ -142,6 +163,7 @@
     </div>
   </dialog>
 
+  <script src="/shared/voice.js"></script>
   <script src="/shared/client.js"></script>
   <script src="/kitchen.js"></script>
 </body>

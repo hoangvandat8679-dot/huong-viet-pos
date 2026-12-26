@@ -1811,14 +1811,22 @@ function renderRounds() {
     const allCancelled = stage < 0;
     const stageText = allCancelled ? "Đã huỷ" : STATUS[clamp(stage, 0, 3)];
     const stageCls = allCancelled ? "st-cancel" : `st-${clamp(stage, 0, 3)}`;
+    const canEditShared = Boolean(
+      typeof groupSession !== "undefined" && groupSession?.is_member && w7Flag(publicSettings?.qr_group_session_enabled, true)
+    );
     const linesHtml = (r.items || []).map((it) => {
-      const itemLabel = ITEM_STAGE_LABEL[it.status] || it.status;
+      const itemLabel = ITEM_STAGE_LABEL[it.status] || (it.status === "pending_approval" ? "Chờ xác nhận" : it.status);
+      const editable = canEditShared && (it.status === "pending" || it.status === "pending_approval");
+      const guestTag = it.guest_label ? `<em class="ov-w7-guest-tag">${esc(it.guest_label)}</em>` : "";
+      const qtyCtrl = editable
+        ? `<span class="ov-w7-qty-btns"><button type="button" data-shared-qty-id="${esc(it.id)}" data-shared-delta="-1" aria-label="Bớt 1">−</button><button type="button" data-shared-qty-id="${esc(it.id)}" data-shared-delta="1" aria-label="Thêm 1">+</button></span>`
+        : "";
       const mods = Array.isArray(it.modifiers) && it.modifiers.length
         ? M.formatNoteWithModifiers(it.modifiers, it.custom_note)
         : (it.note && it.note !== r.round_note ? it.note : "");
       return `<li class="rc-item${it.status === "cancelled" ? " is-cancelled" : ""}">
         <div class="rc-item-row">
-          <span>${Number(it.qty)}× ${esc(it.dish_name)}</span>
+          <span>${Number(it.qty)}× ${esc(it.dish_name)}${guestTag}${qtyCtrl}</span>
           <small>${esc(itemLabel)}</small>
         </div>
         ${mods ? `<div class="rc-item-mods">↳ ${esc(mods)}</div>` : ""}
@@ -1889,6 +1897,8 @@ $("#ov-send").onclick = async () => {
       _hp: "",
     };
     if (qrTok) orderBody.qr_token = qrTok;
+    const gTok = typeof getGuestToken === "function" ? getGuestToken(table) : "";
+    if (gTok) orderBody.guest_token = gTok;
     const resp = await apiJson("/api/orders", {
       method: "POST",
       body: orderBody,
@@ -2431,6 +2441,31 @@ function connectLiveWs() {
           activeOrder = p.remainingOrder && p.remainingOrder.status === "open" ? p.remainingOrder : null;
           renderOrder();
           renderRounds();
+          if (!activeOrder && typeof onOrderPaidFully === "function") onOrderPaidFully(p.thank_you || null);
+        }
+        return;
+      }
+      if (msg.type === "settings:updated") {
+        if (p.settings && typeof applyPublicFeatureSettings === "function") applyPublicFeatureSettings(p.settings);
+        return;
+      }
+      if (msg.type === "group:updated") {
+        if (table && String(p.table_code || p.tableCode || "") === String(table)) {
+          if (p.message) toast(p.message);
+          if (typeof loadGroupSession === "function") loadGroupSession(table, { promptJoin: false });
+          if (isOrderRoute()) loadTableSession(table);
+        }
+        return;
+      }
+      if (msg.type === "payment:verified") {
+        if (table && String(p.table_code || p.tableCode || "") === String(table)) {
+          if (p.speak_text) toast(p.speak_text);
+          const rem = Number(p.remaining ?? -1);
+          if (rem === 0 || p.fully_paid) {
+            if (typeof onOrderPaidFully === "function") onOrderPaidFully(p.thank_you || null);
+          } else if (typeof loadQrBill === "function" && $("#pay-sheet")?.open) {
+            loadQrBill();
+          }
         }
       }
     };
@@ -2469,3 +2504,594 @@ async function initBackend() {
 }
 
 initBackend();
+
+
+/* ==========================================================================
+   Wave-7: Group QR Table Session, Pay-at-Table VietQR Split & Thank-You
+   ========================================================================== */
+const W7_TY_DEFAULTS = {
+  truyen_thong: {
+    title: "Cảm ơn Quý khách đã dùng bữa!",
+    message: "Hương Việt trân trọng cảm ơn sự đồng hành của Quý khách. Chúc Quý khách một buổi tối ấm áp.",
+    note: "Hẹn gặp lại Quý khách lần tới tại Hương Việt.",
+  },
+  hien_dai: {
+    title: "Thanh toán hoàn tất",
+    message: "Cảm ơn Quý khách đã lựa chọn Hương Việt. Hoá đơn đã được ghi nhận thành công.",
+    note: "Rất hân hạnh được phục vụ Quý khách.",
+  },
+  tri_an_voucher: {
+    title: "Tri ân Quý khách thân thiết!",
+    message: "Hương Việt gửi tặng Quý khách mã ưu đãi cho lần ghé thăm tiếp theo.",
+    note: "Áp dụng tại quầy hoặc gọi món trực tiếp tại bàn.",
+  },
+};
+
+let publicSettings = {
+  qr_group_session_enabled: 1,
+  qr_max_party_size: 20,
+  pay_at_table_enabled: 1,
+  pay_split_equal_enabled: 1,
+  pay_split_by_item_enabled: 1,
+  thank_you_template: "truyen_thong",
+  thank_you_title: "",
+  thank_you_message: "",
+  thank_you_note: "",
+  thank_you_voucher_code: "CAMON10",
+  thank_you_show_voucher: 1,
+};
+let groupSession = null;
+let groupSkippedForTable = new Set();
+let billData = null;
+let payMode = "full";
+let payEqualCount = 2;
+let selectedPayItemIds = new Set();
+let payPollTimer = null;
+
+function w7Flag(val, fallback = true) {
+  if (val === undefined || val === null) return fallback;
+  return val === true || val === 1 || val === "1";
+}
+
+function getGuestToken(code) {
+  if (!code) return "";
+  try { return sessionStorage.getItem(`hv_guest_tok_${code}`) || ""; } catch { return ""; }
+}
+function saveGuestToken(code, tok) {
+  if (!code || !tok) return;
+  try { sessionStorage.setItem(`hv_guest_tok_${code}`, tok); } catch {}
+}
+function clearGuestToken(code) {
+  if (!code) return;
+  try { sessionStorage.removeItem(`hv_guest_tok_${code}`); } catch {}
+}
+
+function applyPublicFeatureSettings(s = {}) {
+  publicSettings = Object.assign({}, publicSettings, s);
+  const payOn = w7Flag(publicSettings.pay_at_table_enabled, true);
+  if ($("#ov-bar-pay")) $("#ov-bar-pay").hidden = !payOn;
+  if ($("#ov-pay-qr-open")) $("#ov-pay-qr-open").hidden = !payOn;
+  const groupOn = w7Flag(publicSettings.qr_group_session_enabled, true);
+  if (!groupOn && $("#ov-group-strip")) $("#ov-group-strip").hidden = true;
+}
+
+async function loadPublicFeatureSettings() {
+  if (!isBackendMode) return;
+  try {
+    const res = await apiJson("/api/settings/public");
+    if (res && res.settings) applyPublicFeatureSettings(res.settings);
+    else if (res) applyPublicFeatureSettings(res);
+  } catch {}
+}
+
+function validatePartySize(raw) {
+  const maxAllowed = Math.min(30, Math.max(1, Number(publicSettings.qr_max_party_size) || 20));
+  const str = String(raw ?? "").trim();
+  if (!/^\d+$/.test(str)) {
+    return { ok: false, error: `Số người phải là số nguyên từ 1 đến ${maxAllowed}.` };
+  }
+  const n = Number(str);
+  if (!Number.isSafeInteger(n) || n < 1 || n > maxAllowed) {
+    return { ok: false, error: `Số người hợp lệ từ 1 đến ${maxAllowed} (không nhập 0 hoặc quá giới hạn).` };
+  }
+  return { ok: true, value: n };
+}
+
+function renderGroupStrip() {
+  const strip = $("#ov-group-strip");
+  if (!strip) return;
+  if (!w7Flag(publicSettings.qr_group_session_enabled, true) || !table || !isOrderRoute()) {
+    strip.hidden = true;
+    return;
+  }
+  const gs = groupSession;
+  if (!gs || !gs.enabled) {
+    strip.hidden = true;
+    return;
+  }
+  strip.hidden = false;
+  const joined = Number(gs.joined_count || (Array.isArray(gs.members) ? gs.members.length : 0));
+  const total = Number(gs.party_size || 0);
+  const isMember = Boolean(gs.is_member);
+  const title = $("#ov-gs-title");
+  if (title) {
+    title.textContent = gs.active && total > 0
+      ? `Nhóm bàn ${table} · ${joined}/${total} người`
+      : `Nhóm bàn ${table} · Chưa lập nhóm`;
+  }
+  const btn = $("#ov-gs-join-btn");
+  if (btn) {
+    btn.textContent = isMember ? (gs.you?.guest_name || "Đã vào") : (gs.is_full ? "Đã đủ" : "Tham gia");
+    btn.disabled = Boolean(gs.is_full && !isMember);
+  }
+  const listEl = $("#ov-gs-members");
+  if (listEl) {
+    const members = Array.isArray(gs.members) ? gs.members : [];
+    const youId = gs.you?.id;
+    listEl.innerHTML = members.length
+      ? members.map((m) => `<span class="ov-gs-chip${youId && m.id === youId ? " is-you" : ""}">${esc(m.guest_name)}${m.role === "host" ? " ★" : ""}</span>`).join("")
+      : `<span class="ov-gs-chip">Chạm “Tham gia” để ghi tên tạm khi gọi chung</span>`;
+  }
+}
+
+function openGroupJoinSheet() {
+  const dlg = $("#group-join-sheet");
+  if (!dlg || !table) return;
+  const gs = groupSession;
+  const maxAllowed = Math.min(30, Math.max(1, Number(publicSettings.qr_max_party_size) || Number(gs?.max_party_size) || 20));
+  const hasActive = Boolean(gs && gs.active && Number(gs.party_size) > 0);
+  const isFull = Boolean(gs && gs.is_full && !gs.is_member);
+
+  if ($("#gj-party-input")) {
+    $("#gj-party-input").max = String(maxAllowed);
+    if (!hasActive) $("#gj-party-input").value = String(Math.min(2, maxAllowed));
+  }
+  if ($("#gj-party-wrap")) $("#gj-party-wrap").hidden = hasActive;
+  if ($("#gj-party-err")) $("#gj-party-err").hidden = true;
+  if ($("#gj-title")) {
+    $("#gj-title").textContent = hasActive
+      ? `Đã vào ${gs.joined_count}/${gs.party_size} người`
+      : "Bàn bạn có mấy người?";
+  }
+  if ($("#gj-sub")) {
+    $("#gj-sub").textContent = hasActive
+      ? `Nhập tên của bạn để tham gia gọi món chung tại Bàn ${table}.`
+      : `Chọn số người (1–${maxAllowed}) và nhập tên tạm để cùng gọi món trên 1 giỏ bàn.`;
+  }
+  if ($("#gj-full-notice")) {
+    $("#gj-full-notice").hidden = !isFull;
+    $("#gj-full-notice").textContent = isFull
+      ? `Bàn đã đủ ${gs.joined_count}/${gs.party_size} khách — liên hệ nhân viên nếu đi thêm người.`
+      : "";
+  }
+  if ($("#gj-form-fields")) $("#gj-form-fields").hidden = isFull;
+  if ($("#gj-name-input")) $("#gj-name-input").value = gs?.you?.guest_name || "";
+  if (!dlg.open) dlg.showModal();
+}
+
+async function loadGroupSession(code, { promptJoin = false } = {}) {
+  if (!isBackendMode || !code || !w7Flag(publicSettings.qr_group_session_enabled, true)) return;
+  const qrTok = getActiveQrToken(code);
+  if (!qrTok && publicSettings.qr_security_mode !== "open_demo") return;
+  try {
+    const gTok = getGuestToken(code);
+    const qs = new URLSearchParams({ ban: String(code) });
+    if (qrTok) qs.set("t", qrTok);
+    if (gTok) qs.set("gt", gTok);
+    const res = await apiJson(`/api/qr/session?${qs.toString()}`);
+    groupSession = res;
+    if (res.settings) applyPublicFeatureSettings(res.settings);
+    renderGroupStrip();
+    if (promptJoin && isOrderRoute() && res.enabled && !res.is_member && !groupSkippedForTable.has(String(code))) {
+      openGroupJoinSheet();
+    }
+  } catch {}
+}
+
+async function submitGroupJoin() {
+  if (!table) return;
+  const gs = groupSession;
+  const hasActive = Boolean(gs && gs.active && Number(gs.party_size) > 0);
+  const name = ($("#gj-name-input")?.value || "").trim();
+  const errEl = $("#gj-party-err");
+  let partySize;
+
+  if (!hasActive) {
+    const check = validatePartySize($("#gj-party-input")?.value);
+    if (!check.ok) {
+      if (errEl) { errEl.textContent = check.error; errEl.hidden = false; }
+      toast(check.error);
+      return;
+    }
+    partySize = check.value;
+  }
+  if (errEl) errEl.hidden = true;
+  if (name.length < 1 || name.length > 32) {
+    toast("Vui lòng nhập tên tạm của bạn (1–32 ký tự)");
+    $("#gj-name-input")?.focus();
+    return;
+  }
+
+  try {
+    const body = { table_code: table, guest_name: name, _hp: "" };
+    if (!hasActive) body.party_size = partySize;
+    const qrTok = getActiveQrToken(table);
+    if (qrTok) body.qr_token = qrTok;
+    const res = await apiJson("/api/qr/session/join", { method: "POST", body });
+    if (res.guest_token) saveGuestToken(table, res.guest_token);
+    if ($("#group-join-sheet")?.open) $("#group-join-sheet").close();
+    await loadGroupSession(table, { promptJoin: false });
+    toast(`Xin chào ${name}! Bạn đã tham gia gọi món chung tại Bàn ${table}.`);
+  } catch (err) {
+    if (err.status === 409 || err.code === "PARTY_FULL") {
+      if ($("#gj-full-notice")) {
+        $("#gj-full-notice").textContent = err.message || "Bàn đã đủ số khách — liên hệ nhân viên nếu đi thêm người.";
+        $("#gj-full-notice").hidden = false;
+      }
+      if ($("#gj-form-fields")) $("#gj-form-fields").hidden = true;
+      toast(err.message || "Bàn đã đủ số người");
+    } else {
+      toast(err.message || "Không thể tham gia nhóm bàn");
+    }
+  }
+}
+
+async function ensureQrLib() {
+  if (window.HVQR && typeof window.HVQR.toSVG === "function") return window.HVQR;
+  return new Promise((resolve) => {
+    const existing = document.querySelector('script[data-hv-lazy-qr]');
+    if (existing) {
+      existing.addEventListener("load", () => resolve(window.HVQR || null), { once: true });
+      existing.addEventListener("error", () => resolve(null), { once: true });
+      return;
+    }
+    const sc = document.createElement("script");
+    sc.src = "/shared/qr.js";
+    sc.dataset.hvLazyQr = "1";
+    sc.onload = () => resolve(window.HVQR || null);
+    sc.onerror = () => resolve(null);
+    document.head.appendChild(sc);
+  });
+}
+
+function w7EmvTag(id, value) {
+  const v = String(value || "");
+  return id + String(v.length).padStart(2, "0") + v;
+}
+function w7Crc16(str) {
+  let crc = 0xffff;
+  for (let i = 0; i < str.length; i++) {
+    crc ^= str.charCodeAt(i) << 8;
+    for (let j = 0; j < 8; j++) {
+      crc = (crc & 0x8000) !== 0 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  return crc.toString(16).toUpperCase().padStart(4, "0");
+}
+function w7BuildVietQr(bin, acct, amount, ref) {
+  const b = String(bin || "970436").replace(/\D/g, "") || "970436";
+  const a = String(acct || "0123456789").trim() || "0123456789";
+  const consumer = w7EmvTag("00", b) + w7EmvTag("01", a);
+  const merchant = w7EmvTag("00", "A000000727") + w7EmvTag("01", consumer) + w7EmvTag("02", "QRIBFTTA");
+  const payload =
+    w7EmvTag("00", "01") +
+    w7EmvTag("01", "12") +
+    w7EmvTag("38", merchant) +
+    w7EmvTag("53", "704") +
+    (amount > 0 ? w7EmvTag("54", String(Math.round(amount))) : "") +
+    w7EmvTag("58", "VN") +
+    (ref ? w7EmvTag("62", w7EmvTag("08", String(ref).slice(0, 25))) : "") +
+    "6304";
+  return payload + w7Crc16(payload);
+}
+
+function computeDesiredPayAmount() {
+  const remaining = Math.max(0, Number(billData?.remaining || 0));
+  if (payMode === "full") return remaining;
+  if (payMode === "equal") {
+    const div = Math.max(2, Number(payEqualCount) || 2);
+    return Math.min(remaining, Math.ceil(remaining / div / 1000) * 1000);
+  }
+  const items = Array.isArray(billData?.order?.items) ? billData.order.items : [];
+  let sum = 0;
+  for (const it of items) {
+    if (it.status !== "cancelled" && selectedPayItemIds.has(String(it.id))) {
+      sum += Number(it.line_total ?? Number(it.unit_price) * Number(it.qty));
+    }
+  }
+  return Math.min(remaining, Math.max(0, Math.round(sum)));
+}
+
+async function renderPaySheet() {
+  const bd = billData;
+  if (!bd) return;
+  if (bd.settings) applyPublicFeatureSettings(bd.settings);
+  const s = bd.settings || publicSettings;
+  const remaining = Math.max(0, Number(bd.remaining || 0));
+  const grand = Number(bd.grand_total || 0);
+  const verified = Number(bd.verified_total || 0);
+  const pending = Number(bd.pending_total || 0);
+
+  if ($("#ps-status-strip")) {
+    $("#ps-status-strip").textContent =
+      `Tổng bàn: ${vnd(grand)} · Đã xác nhận: ${vnd(verified)}` +
+      (pending > 0 ? ` · Chờ duyệt: ${vnd(pending)}` : "") +
+      ` · Còn thiếu: ${vnd(remaining)}`;
+  }
+
+  const eqBtn = document.querySelector('[data-pay-mode="equal"]');
+  const itBtn = document.querySelector('[data-pay-mode="by_item"]');
+  if (eqBtn) eqBtn.hidden = !w7Flag(s.pay_split_equal_enabled, true);
+  if (itBtn) itBtn.hidden = !w7Flag(s.pay_split_by_item_enabled, true);
+  if ((payMode === "equal" && eqBtn?.hidden) || (payMode === "by_item" && itBtn?.hidden)) {
+    payMode = "full";
+  }
+
+  for (const b of document.querySelectorAll("[data-pay-mode]")) {
+    const on = b.dataset.payMode === payMode;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  }
+  if ($("#ps-equal-wrap")) $("#ps-equal-wrap").hidden = payMode !== "equal";
+  if ($("#ps-items-wrap")) $("#ps-items-wrap").hidden = payMode !== "by_item";
+
+  if (payMode === "by_item" && $("#ps-items-wrap")) {
+    const items = (bd.order?.items || []).filter((it) => it.status !== "cancelled");
+    $("#ps-items-wrap").innerHTML = items.length
+      ? items.map((it) => {
+          const chk = selectedPayItemIds.has(String(it.id));
+          const lt = Number(it.line_total ?? Number(it.unit_price) * Number(it.qty));
+          return `
+            <label class="ov-pay-item-row">
+              <span style="display:flex;align-items:center;gap:7px">
+                <input type="checkbox" data-pay-item-id="${esc(it.id)}" ${chk ? "checked" : ""}>
+                <span>${esc(it.dish_name)} ×${it.qty}${it.guest_label ? ` <em class="ov-w7-guest-tag">${esc(it.guest_label)}</em>` : ""}</span>
+              </span>
+              <strong>${esc(vnd(lt))}</strong>
+            </label>
+          `;
+        }).join("")
+      : `<div style="padding:8px;font-size:0.78rem;color:#cbbba2">Chưa có món nào trên hoá đơn.</div>`;
+  }
+
+  const amount = computeDesiredPayAmount();
+  const ref = `HVB${String(table || "0").replace(/[^A-Za-z0-9]/g, "")}${String(Date.now()).slice(-4)}`;
+  const bankName = s.bank_name || "VCB";
+  const bankBin = s.bank_bin || "970436";
+  const bankAcct = s.bank_account_no || s.bank_account || "0123456789";
+
+  if ($("#ps-amount")) $("#ps-amount").textContent = vnd(amount);
+  if ($("#ps-bank")) $("#ps-bank").textContent = bankName;
+  if ($("#ps-acct")) $("#ps-acct").textContent = bankAcct;
+  if ($("#ps-ref")) $("#ps-ref").textContent = ref;
+  if ($("#ps-claim-btn")) $("#ps-claim-btn").disabled = amount <= 0 || remaining <= 0;
+
+  const qrLib = await ensureQrLib();
+  const svgBox = $("#ps-qr-svg");
+  if (svgBox) {
+    if (qrLib && typeof qrLib.toSVG === "function" && amount > 0) {
+      svgBox.innerHTML = qrLib.toSVG(w7BuildVietQr(bankBin, bankAcct, amount, ref), {
+        ecc: "M", margin: 3, size: 152, dark: "#0f172a", light: "#ffffff",
+      });
+    } else {
+      svgBox.innerHTML = `<span style="color:#64748b;font-size:0.75rem">${amount > 0 ? "Không tải được mã QR" : "Đã thanh toán đủ"}</span>`;
+    }
+  }
+
+  const pendBox = $("#ps-pending-box");
+  if (pendBox) {
+    const pClaims = (bd.qr_payments || []).filter((q) => q.status === "pending_verify");
+    pendBox.hidden = pClaims.length === 0;
+    if (pClaims.length > 0) {
+      pendBox.innerHTML = `<strong>Đang chờ thu ngân xác nhận ngân hàng</strong><br>` +
+        pClaims.map((q) => `• ${esc(vnd(q.amount))} (${esc(q.transfer_ref)}) — còn thiếu ${esc(vnd(remaining))}`).join("<br>");
+    }
+  }
+}
+
+async function loadQrBill() {
+  if (!isBackendMode || !table) return;
+  const qrTok = getActiveQrToken(table);
+  if (!qrTok && publicSettings.qr_security_mode !== "open_demo") return;
+  try {
+    const qs = new URLSearchParams({ ban: String(table) });
+    const gTok = getGuestToken(table);
+    if (qrTok) qs.set("t", qrTok);
+    if (gTok) qs.set("gt", gTok);
+    const res = await apiJson(`/api/qr/bill?${qs.toString()}`);
+    billData = res;
+    if (Number(res.remaining) === 0 && Number(res.grand_total) > 0 && res.order?.status === "paid") {
+      onOrderPaidFully(res.thank_you || null);
+      return;
+    }
+    if (!selectedPayItemIds.size && res.order?.items) {
+      const myName = groupSession?.you?.guest_name || "";
+      for (const it of res.order.items) {
+        if (it.status !== "cancelled" && myName && it.guest_label === myName) {
+          selectedPayItemIds.add(String(it.id));
+        }
+      }
+    }
+    await renderPaySheet();
+  } catch (err) {
+    toast(err.message || "Không thể tải phiếu thanh toán QR");
+  }
+}
+
+async function openPaySheet() {
+  if (!table) { showPicker(); return; }
+  const qrTok = getActiveQrToken(table);
+  if (!qrTok && publicSettings.qr_security_mode !== "open_demo") {
+    toast("Vui lòng quét mã QR tại bàn để mở thanh toán VietQR.");
+    return;
+  }
+  const dlg = $("#pay-sheet");
+  if (!dlg) return;
+  if (groupSession?.party_size >= 2) payEqualCount = Math.min(20, Number(groupSession.party_size));
+  if ($("#ps-eq-input")) $("#ps-eq-input").value = String(payEqualCount);
+  if (!dlg.open) dlg.showModal();
+  await loadQrBill();
+  if (payPollTimer) clearInterval(payPollTimer);
+  payPollTimer = setInterval(() => {
+    if ($("#pay-sheet")?.open) loadQrBill();
+    else { clearInterval(payPollTimer); payPollTimer = null; }
+  }, 6000);
+}
+
+async function submitPayClaim() {
+  if (!table || !billData) return;
+  const amount = computeDesiredPayAmount();
+  if (amount <= 0) {
+    toast("Vui lòng chọn ít nhất một món hoặc số tiền hợp lệ");
+    return;
+  }
+  try {
+    const body = {
+      table_code: table,
+      split_mode: payMode,
+      amount,
+      item_ids: payMode === "by_item" ? Array.from(selectedPayItemIds) : undefined,
+      part_label: payMode === "equal" ? `1/${payEqualCount} người` : (payMode === "by_item" ? "Theo món" : "Toàn bộ"),
+      _hp: "",
+    };
+    const qrTok = getActiveQrToken(table);
+    const gTok = getGuestToken(table);
+    if (qrTok) body.qr_token = qrTok;
+    if (gTok) body.guest_token = gTok;
+    const res = await apiJson("/api/qr/pay-claim", { method: "POST", body });
+    toast(`Đã gửi báo chuyển khoản ${vnd(res.payment?.amount || amount)} — chờ thu ngân xác nhận`);
+    await loadQrBill();
+  } catch (err) {
+    toast(err.message || "Không thể gửi yêu cầu xác nhận chuyển khoản");
+  }
+}
+
+function showThankYouSheet(ty) {
+  const dlg = $("#thank-you-sheet");
+  if (!dlg) return;
+  const cfg = ty || billData?.thank_you || publicSettings || {};
+  const tpl = ["truyen_thong", "hien_dai", "tri_an_voucher"].includes(cfg.template || cfg.thank_you_template)
+    ? (cfg.template || cfg.thank_you_template)
+    : "truyen_thong";
+  const def = W7_TY_DEFAULTS[tpl] || W7_TY_DEFAULTS.truyen_thong;
+  const card = $("#ty-modal-card");
+  if (card) card.className = `ov-ty-card tpl-${tpl}`;
+  if ($("#ty-modal-title")) $("#ty-modal-title").textContent = cfg.title || cfg.thank_you_title || def.title;
+  if ($("#ty-modal-msg")) $("#ty-modal-msg").textContent = cfg.message || cfg.thank_you_message || def.message;
+  if ($("#ty-modal-note")) $("#ty-modal-note").textContent = cfg.note || cfg.thank_you_note || def.note;
+  const voucher = String(cfg.voucher_code || cfg.thank_you_voucher_code || "").trim();
+  const showV = w7Flag(cfg.show_voucher ?? cfg.thank_you_show_voucher, true) && Boolean(voucher);
+  if ($("#ty-modal-voucher")) {
+    $("#ty-modal-voucher").hidden = !showV;
+    $("#ty-modal-voucher").textContent = voucher;
+  }
+  if (!dlg.open) dlg.showModal();
+}
+
+function onOrderPaidFully(ty) {
+  if (payPollTimer) { clearInterval(payPollTimer); payPollTimer = null; }
+  if ($("#pay-sheet")?.open) $("#pay-sheet").close();
+  if (table) clearGuestToken(table);
+  groupSession = null;
+  selectedPayItemIds.clear();
+  renderGroupStrip();
+  showThankYouSheet(ty);
+}
+
+// Wire Wave-7 Storefront Event Listeners
+(function wireWave7Storefront() {
+  $("#ov-gs-join-btn")?.addEventListener("click", openGroupJoinSheet);
+  $("#gj-close")?.addEventListener("click", () => $("#group-join-sheet")?.close());
+  $("#gj-skip")?.addEventListener("click", () => {
+    if (table) groupSkippedForTable.add(String(table));
+    $("#group-join-sheet")?.close();
+  });
+  $("#gj-party-minus")?.addEventListener("click", () => {
+    const inp = $("#gj-party-input");
+    if (inp) inp.value = String(Math.max(1, Number(inp.value || 2) - 1));
+  });
+  $("#gj-party-plus")?.addEventListener("click", () => {
+    const maxAllowed = Math.min(30, Number(publicSettings.qr_max_party_size) || 20);
+    const inp = $("#gj-party-input");
+    if (inp) inp.value = String(Math.min(maxAllowed, Number(inp.value || 1) + 1));
+  });
+  $("#gj-submit")?.addEventListener("click", submitGroupJoin);
+
+  $("#ov-bar-pay")?.addEventListener("click", openPaySheet);
+  $("#ov-pay-qr-open")?.addEventListener("click", openPaySheet);
+  $("#ps-close")?.addEventListener("click", () => {
+    if (payPollTimer) { clearInterval(payPollTimer); payPollTimer = null; }
+    $("#pay-sheet")?.close();
+  });
+  $("#ps-modes")?.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pay-mode]");
+    if (!b) return;
+    payMode = b.dataset.payMode;
+    renderPaySheet();
+  });
+  $("#ps-eq-minus")?.addEventListener("click", () => {
+    payEqualCount = Math.max(2, payEqualCount - 1);
+    if ($("#ps-eq-input")) $("#ps-eq-input").value = String(payEqualCount);
+    renderPaySheet();
+  });
+  $("#ps-eq-plus")?.addEventListener("click", () => {
+    payEqualCount = Math.min(20, payEqualCount + 1);
+    if ($("#ps-eq-input")) $("#ps-eq-input").value = String(payEqualCount);
+    renderPaySheet();
+  });
+  $("#ps-eq-input")?.addEventListener("input", (e) => {
+    payEqualCount = Math.max(2, Math.min(20, Number(e.target.value) || 2));
+    renderPaySheet();
+  });
+  $("#ps-items-wrap")?.addEventListener("change", (e) => {
+    const cb = e.target.closest("[data-pay-item-id]");
+    if (!cb) return;
+    const id = cb.getAttribute("data-pay-item-id");
+    if (cb.checked) selectedPayItemIds.add(id);
+    else selectedPayItemIds.delete(id);
+    renderPaySheet();
+  });
+  $("#ps-refresh")?.addEventListener("click", loadQrBill);
+  $("#ps-claim-btn")?.addEventListener("click", submitPayClaim);
+  $("#ty-modal-close")?.addEventListener("click", () => {
+    $("#thank-you-sheet")?.close();
+    try { history.replaceState(null, "", "/"); } catch { location.hash = ""; }
+    route();
+  });
+
+  $("#ov-round-list")?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-shared-qty-id]");
+    if (!btn || !table) return;
+    const itemId = Number(btn.getAttribute("data-shared-qty-id"));
+    const delta = Number(btn.getAttribute("data-shared-delta"));
+    const gTok = getGuestToken(table);
+    const qrTok = getActiveQrToken(table);
+    if (!gTok || !Number.isFinite(itemId) || !delta) return;
+    try {
+      const res = await apiJson("/api/qr/session/update-qty", {
+        method: "POST",
+        body: { table_code: table, qr_token: qrTok || undefined, guest_token: gTok, item_id: itemId, delta },
+      });
+      if (res.order) {
+        activeOrder = res.order;
+        renderOrder();
+        renderRounds();
+      } else {
+        await loadTableSession(table);
+      }
+      if (res.message) toast(res.message);
+    } catch (err) {
+      toast(err.message || "Không thể cập nhật số lượng món chung");
+    }
+  });
+
+  // Trigger feature flags + group session prompt once /order route opens
+  loadPublicFeatureSettings();
+  const checkAndSyncGroup = () => {
+    if (isOrderRoute() && table && bootstrapDone) {
+      loadGroupSession(table, { promptJoin: true });
+    }
+  };
+  addEventListener("hashchange", () => setTimeout(checkAndSyncGroup, 350));
+  setTimeout(checkAndSyncGroup, 650);
+})();

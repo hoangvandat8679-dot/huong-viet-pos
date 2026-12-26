@@ -18,6 +18,7 @@ const xlsx = require('./src/server/xlsx');
 const security = require('./src/server/security');
 const network = require('./src/server/network');
 const drawer = require('./src/server/drawer');
+const voice = require('./src/server/voice');
 
 const DEFAULT_ROOT = __dirname;
 
@@ -97,6 +98,7 @@ const CLEAN_ASSET_ROUTES = Object.freeze({
 const SHARED_SERVER_MODULES = Object.freeze({
   '/shared/qr.js': 'src/server/qr.js',
   '/shared/modifiers.js': 'src/server/modifiers.js',
+  '/shared/voice.js': 'src/server/voice.js',
 });
 
 // Sensitive backend/internal paths inside rootDir that must NEVER be served statically
@@ -385,6 +387,7 @@ function createAppServer(options = {}) {
     security,
     drawer,
     network,
+    voice,
     getPort,
     rootDir,
   });

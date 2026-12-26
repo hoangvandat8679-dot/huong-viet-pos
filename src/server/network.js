@@ -50,6 +50,9 @@ const INTERNAL_API_PREFIXES = [
   '/api/reports',
   '/api/invoices',
   '/api/drawer',
+  '/api/stations',
+  '/api/kitchen',
+  '/api/pos',
 ];
 
 const INTERNAL_ORDER_QR_ACTION_RE = /^\/api\/orders\/[^/]+\/(?:approve-qr|reject-qr)$/i;
@@ -62,6 +65,7 @@ const PUBLIC_EXACT_ASSETS = new Set([
   '/app.js',
   '/shared/qr.js',
   '/shared/modifiers.js',
+  '/shared/voice.js',
   '/shared/ops.css',
   '/shared/client.js',
   '/favicon.ico',
@@ -82,6 +86,7 @@ const PUBLIC_POST_APIS = new Set([
   '/api/reservations',
   '/api/orders',
   '/api/alerts',
+  '/api/webhooks/vietqr',
 ]);
 
 /**
@@ -307,7 +312,7 @@ function classifyPath(pathname, method = 'GET') {
     return isRead ? 'public' : 'internal';
   }
   if (lower.startsWith('/api/qr/')) {
-    return isRead ? 'public' : 'internal';
+    return isRead || verb === 'POST' || verb === 'OPTIONS' ? 'public' : 'internal';
   }
   if (PUBLIC_TABLE_SESSION_RE.test(lower)) {
     return isRead ? 'public' : 'internal';

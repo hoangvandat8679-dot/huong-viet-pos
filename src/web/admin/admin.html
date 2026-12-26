@@ -139,6 +139,18 @@
         <button
           type="button"
           role="tab"
+          id="tab-btn-features"
+          class="admin-tab is-secondary"
+          data-tab="features"
+          aria-selected="false"
+          aria-controls="panel-features"
+        >
+          <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="5" width="22" height="14" rx="7"/><circle cx="16" cy="12" r="3"/></svg>
+          <span>Tính năng &amp; Khu bếp</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
           id="tab-btn-tables"
           class="admin-tab is-secondary"
           data-tab="tables"
@@ -1082,7 +1094,207 @@
       </section>
 
       <!-- ===================================================================
-           MODULE 8 (SECONDARY): BÀN & MÃ QR
+           MODULE 8: TÍNH NĂNG & KHU BẾP (TOGGLES, STATIONS, THANK-YOU)
+           =================================================================== -->
+      <section id="panel-features" class="adm-panel" role="tabpanel" aria-labelledby="tab-btn-features" hidden>
+        <div class="adm-section-card hv-card">
+          <div class="adm-net-head">
+            <div>
+              <span class="hv-eyebrow">CẤU HÌNH NÂNG CAO · MODULE VẬN HÀNH</span>
+              <h2 class="adm-section-title">Tính năng &amp; Khu bếp</h2>
+              <p class="adm-subtext">Bật / tắt linh hoạt các tính năng Chia màn bếp, Giọng nói rảnh tay, Nhóm gọi món QR, Thanh toán VietQR tại bàn và thiết kế Màn hình Cảm ơn sau thanh toán.</p>
+            </div>
+            <div class="adm-head-actions">
+              <button type="button" id="btn-save-features" class="hv-btn hv-btn-gold">Lưu cấu hình tính năng</button>
+            </div>
+          </div>
+
+          <div class="adm-subtabs" role="tablist" aria-label="Phân mục Tính năng & Khu bếp">
+            <button type="button" role="tab" id="subtab-feat-toggles" class="adm-subtab is-active" data-feat-subtab="toggles" aria-selected="true" aria-controls="feat-pane-toggles">Công tắc Tính năng</button>
+            <button type="button" role="tab" id="subtab-feat-stations" class="adm-subtab" data-feat-subtab="stations" aria-selected="false" aria-controls="feat-pane-stations">Khu bếp / Chia màn hình</button>
+            <button type="button" role="tab" id="subtab-feat-thankyou" class="adm-subtab" data-feat-subtab="thankyou" aria-selected="false" aria-controls="feat-pane-thankyou">Màn hình Cảm ơn</button>
+          </div>
+
+          <!-- Sub-tab 1: Feature Toggles -->
+          <div id="feat-pane-toggles" class="adm-subpane">
+            <div class="adm-toggle-list">
+              <div class="adm-toggle-row">
+                <div>
+                  <strong>Chia màn hình Bếp / Khu nước</strong>
+                  <p>Hiển thị thanh lọc khu vực trên KDS (<code>/kitchen?station=drink</code>) và giữ dải tóm tắt chéo trạng thái toàn bộ đơn.</p>
+                </div>
+                <button type="button" role="switch" id="tog-station-split" data-flag="station_split_enabled" aria-checked="true" class="adm-stock-switch">Đang bật</button>
+              </div>
+              <div class="adm-toggle-row">
+                <div>
+                  <strong>Nhận diện giọng nói cho Bếp (Voice Bump)</strong>
+                  <p>Cho phép đầu bếp nói câu lệnh rảnh tay (vd: <em>&ldquo;Đáp đồ bàn 5 phở bò tái&rdquo;</em>) để chuyển món sang Hall.</p>
+                </div>
+                <button type="button" role="switch" id="tog-kds-voice" data-flag="kds_voice_enabled" aria-checked="true" class="adm-stock-switch">Đang bật</button>
+              </div>
+              <div class="adm-toggle-row">
+                <div>
+                  <strong>Hỏi số người &amp; tên tạm khi quét QR</strong>
+                  <p>Tạo phiên nhóm gọi món chung tại bàn (<code>table_guest_sessions</code>) và tự động xoá sạch tên tạm ngay khi thanh toán.</p>
+                </div>
+                <button type="button" role="switch" id="tog-qr-group" data-flag="qr_group_session_enabled" aria-checked="true" class="adm-stock-switch">Đang bật</button>
+              </div>
+              <div class="adm-toggle-row">
+                <div>
+                  <strong>Thanh toán VietQR tại bàn</strong>
+                  <p>Cho phép khách mở phiếu hoá đơn ngay trên <code>/order</code>, quét mã VietQR động và bấm <em>&ldquo;Tôi đã chuyển khoản&rdquo;</em>.</p>
+                </div>
+                <button type="button" role="switch" id="tog-pay-table" data-flag="pay_at_table_enabled" aria-checked="true" class="adm-stock-switch">Đang bật</button>
+              </div>
+              <div class="adm-toggle-row">
+                <div>
+                  <strong>Cho phép chia đều theo đầu người</strong>
+                  <p>Khách có thể chọn chia hoá đơn đều cho 2, 3, … N người ngay trên bảng thanh toán QR.</p>
+                </div>
+                <button type="button" role="switch" id="tog-pay-equal" data-flag="pay_split_equal_enabled" aria-checked="true" class="adm-stock-switch">Đang bật</button>
+              </div>
+              <div class="adm-toggle-row">
+                <div>
+                  <strong>Cho phép chia theo món mỗi người gọi</strong>
+                  <p>Tự động tích đúng các món do bạn gọi và cho phép thêm/bớt đồng bộ với cả nhóm.</p>
+                </div>
+                <button type="button" role="switch" id="tog-pay-item" data-flag="pay_split_by_item_enabled" aria-checked="true" class="adm-stock-switch">Đang bật</button>
+              </div>
+              <div class="adm-toggle-row">
+                <div>
+                  <strong>Đọc loa thông báo chuyển khoản QR (TTS)</strong>
+                  <p>Tự động đọc rõ trên POS bằng giọng nói tiếng Việt khi thu ngân xác nhận đã nhận tiền VietQR.</p>
+                </div>
+                <button type="button" role="switch" id="tog-pay-tts" data-flag="pay_at_table_tts_enabled" aria-checked="true" class="adm-stock-switch">Đang bật</button>
+              </div>
+            </div>
+
+            <div class="adm-analytics-split adm-mt-14">
+              <div class="adm-subpanel" style="margin-bottom:0">
+                <div class="adm-subpanel-head"><h3>Thông số Giọng nói &amp; Nhóm QR</h3></div>
+                <div class="adm-form-field" style="margin-bottom:10px">
+                  <label for="feat-wake-phrases" class="hv-label">Câu mở đầu kích hoạt (cách nhau dấu phẩy)</label>
+                  <input type="text" id="feat-wake-phrases" class="hv-input" value="ra đồ,đáp đồ,lên món,xong món" placeholder="ra đồ,đáp đồ,lên món,xong món">
+                </div>
+                <div class="adm-form-row2">
+                  <div class="adm-form-field">
+                    <label for="feat-voice-conf" class="hv-label">Ngưỡng tin cậy tối thiểu (0.3–0.99)</label>
+                    <input type="number" id="feat-voice-conf" class="hv-input hv-num" min="0.3" max="0.99" step="0.05" value="0.65">
+                  </div>
+                  <div class="adm-form-field">
+                    <label for="feat-max-party" class="hv-label">Trần số khách / bàn (1–30)</label>
+                    <input type="number" id="feat-max-party" class="hv-input hv-num" min="1" max="30" value="20">
+                  </div>
+                </div>
+              </div>
+
+              <div class="adm-subpanel adm-mic-guide" style="margin-bottom:0">
+                <div class="adm-subpanel-head"><h3>Hướng dẫn thiết bị Mic &amp; Chống nhiễu bếp</h3></div>
+                <ul class="adm-guide-list">
+                  <li><strong>Mic định hướng / dẫn truyền xương</strong>: gắn tai nghe một bên (bone-conduction) hoặc mic shotgun hướng thẳng người bếp trưởng để loại tiếng máy hút mùi, chảo xào.</li>
+                  <li><strong>Bàn đạp chân USB PTT (Push-to-Talk)</strong>: giữ chân khi nói lệnh để đạt độ chính xác cao nhất, tránh tạp âm khách nói chuyện lọt vào.</li>
+                  <li><strong>Web Speech <code>vi-VN</code> vs Offline</strong>: trình duyệt Chrome/Edge hỗ trợ sẵn qua cloud Google; nếu cần hoạt động hoàn toàn offline trong mạng LAN bếp, triển khai gateway <strong>PhoWhisper + Silero VAD</strong>.</li>
+                  <li><strong>Chống đáp nhầm</strong>: hệ thống bắt buộc có câu kích hoạt (<em>&ldquo;Đáp đồ / Ra đồ&rdquo;</em>) và chặn khi 2 món có điểm khớp quá sát nhau.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 2: Kitchen Stations CRUD & Bulk Assign -->
+          <div id="feat-pane-stations" class="adm-subpane" hidden>
+            <div class="adm-subpanel-head">
+              <div>
+                <h3>Danh sách Khu bếp / Quầy chế biến</h3>
+                <span class="adm-muted-sm">Mỗi khu có link KDS riêng (vd: <code>/kitchen?station=drink</code>). Xoá khu sẽ tự động chuyển món về <em>Bếp nóng</em>.</span>
+              </div>
+              <button type="button" id="btn-add-station" class="hv-btn hv-btn-sm hv-btn-gold">+ Thêm khu bếp</button>
+            </div>
+            <div class="adm-table-wrap adm-table-compact">
+              <table class="adm-data-table" aria-label="Danh sách khu bếp">
+                <thead>
+                  <tr>
+                    <th>Mã khu</th>
+                    <th>Tên khu / Tên ngắn</th>
+                    <th class="is-num">Thứ tự</th>
+                    <th>Màn hình riêng</th>
+                    <th>Trạng thái</th>
+                    <th class="is-end">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="stations-tbody"></tbody>
+              </table>
+            </div>
+
+            <div class="adm-subpanel adm-mt-14" style="margin-bottom:0">
+              <div class="adm-subpanel-head"><h3>Gán nhanh nhóm món / danh mục sang khu bếp</h3></div>
+              <div class="adm-menu-filters" style="margin-bottom:0">
+                <select id="assign-station-cat" class="hv-select hv-input-sm adm-compact-select" aria-label="Chọn nhóm món"></select>
+                <span class="adm-muted-sm">→</span>
+                <select id="assign-station-target" class="hv-select hv-input-sm adm-compact-select" aria-label="Chọn khu bếp đích"></select>
+                <button type="button" id="btn-assign-station-cat" class="hv-btn hv-btn-sm hv-btn-gold">Gán cả nhóm</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 3: Thank-You Screen Designer -->
+          <div id="feat-pane-thankyou" class="adm-subpane" hidden>
+            <div class="adm-ty-layout">
+              <div class="adm-ty-controls">
+                <div class="adm-ty-templates" role="radiogroup" aria-label="Chọn mẫu màn hình cảm ơn">
+                  <button type="button" class="adm-ty-tpl is-active" data-ty-tpl="truyen_thong" role="radio" aria-checked="true">
+                    <strong>Truyền thống Ấm áp</strong>
+                    <span>Đèn lồng &amp; gốm sứ mộc mạc</span>
+                  </button>
+                  <button type="button" class="adm-ty-tpl" data-ty-tpl="hien_dai" role="radio" aria-checked="false">
+                    <strong>Hiện đại Tối giản</strong>
+                    <span>Sạch sẽ, tinh tế, sắc nét</span>
+                  </button>
+                  <button type="button" class="adm-ty-tpl" data-ty-tpl="tri_an_voucher" role="radio" aria-checked="false">
+                    <strong>Tri ân Khách quen</strong>
+                    <span>Lời chúc &amp; Mã ưu đãi lần sau</span>
+                  </button>
+                </div>
+
+                <div class="adm-subpanel" style="margin-bottom:0">
+                  <div class="adm-form-field" style="margin-bottom:10px">
+                    <label for="ty-title-input" class="hv-label">Tiêu đề cảm ơn (để trống dùng mặc định mẫu)</label>
+                    <input type="text" id="ty-title-input" class="hv-input" placeholder="Cảm ơn Quý khách đã dùng bữa!">
+                  </div>
+                  <div class="adm-form-field" style="margin-bottom:10px">
+                    <label for="ty-message-input" class="hv-label">Lời nhắn chính</label>
+                    <textarea id="ty-message-input" class="hv-textarea" rows="2" placeholder="Hương Việt rất hân hạnh được phục vụ Quý khách…"></textarea>
+                  </div>
+                  <div class="adm-form-field" style="margin-bottom:10px">
+                    <label for="ty-note-input" class="hv-label">Ghi chú phụ</label>
+                    <input type="text" id="ty-note-input" class="hv-input" placeholder="Hẹn gặp lại Quý khách trong dịp gần nhất!">
+                  </div>
+                  <div class="adm-form-row2">
+                    <div class="adm-form-field">
+                      <label for="ty-voucher-input" class="hv-label">Mã voucher ưu đãi lần sau</label>
+                      <input type="text" id="ty-voucher-input" class="hv-input adm-uppercase" placeholder="CAMON10">
+                    </div>
+                    <div class="adm-form-field" style="justify-content:flex-end">
+                      <button type="button" role="switch" id="tog-ty-show-voucher" data-flag="thank_you_show_voucher" aria-checked="true" class="adm-stock-switch">Hiện mã voucher</button>
+                    </div>
+                  </div>
+                  <div style="margin-top:12px;display:flex;justify-content:flex-end">
+                    <button type="button" id="btn-save-thankyou" class="hv-btn hv-btn-gold">Lưu mẫu Cảm ơn</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Live Mobile Preview -->
+              <aside class="adm-ty-phone-wrap" aria-label="Xem trước trên điện thoại khách">
+                <span class="hv-eyebrow">XEM TRƯỚC DI ĐỘNG (390px)</span>
+                <div id="ty-live-preview" class="adm-ty-phone tpl-truyen_thong"></div>
+              </aside>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           MODULE 9 (SECONDARY): BÀN & MÃ QR
            =================================================================== -->
       <section id="panel-tables" class="adm-panel" role="tabpanel" aria-labelledby="tab-btn-tables" hidden>
         <div class="adm-net-card hv-card">
@@ -2151,6 +2363,47 @@
       <div class="adm-dialog-foot">
         <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-admin-invoice-adjust">Đóng</button>
         <button type="button" id="btn-submit-adm-inv-adjust" class="hv-btn hv-btn-gold">Xác nhận điều chỉnh</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DIALOG 14: ADD / EDIT KITCHEN STATION -->
+  <dialog id="dlg-adm-station" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-station-title">
+    <form id="form-adm-station" class="adm-dialog-box" autocomplete="off">
+      <div class="adm-dialog-head">
+        <h2 id="dlg-station-title">Thêm khu bếp</h2>
+        <button type="button" class="hv-icon-btn" data-close-dialog="dlg-adm-station" aria-label="Đóng">✕</button>
+      </div>
+      <div class="adm-dialog-body">
+        <input type="hidden" id="station-edit-id" value="">
+        <div class="adm-form-row2">
+          <div class="adm-form-field">
+            <label for="station-id-input" class="hv-label">Mã khu (chữ thường, không dấu)</label>
+            <input type="text" id="station-id-input" class="hv-input" required maxlength="24" placeholder="grill">
+          </div>
+          <div class="adm-form-field">
+            <label for="station-short-input" class="hv-label">Tên ngắn (hiển thị Hall/KDS)</label>
+            <input type="text" id="station-short-input" class="hv-input" required maxlength="24" placeholder="Nướng">
+          </div>
+        </div>
+        <div class="adm-form-field">
+          <label for="station-name-input" class="hv-label">Tên đầy đủ khu bếp</label>
+          <input type="text" id="station-name-input" class="hv-input" required maxlength="60" placeholder="Khu nướng than hoa">
+        </div>
+        <div class="adm-form-row2">
+          <div class="adm-form-field">
+            <label for="station-color-input" class="hv-label">Màu nhận diện</label>
+            <input type="color" id="station-color-input" class="hv-input" value="#0f766e" style="height:40px;padding:3px">
+          </div>
+          <div class="adm-form-field">
+            <label for="station-sort-input" class="hv-label">Thứ tự sắp xếp</label>
+            <input type="number" id="station-sort-input" class="hv-input hv-num" min="0" max="99" value="10">
+          </div>
+        </div>
+      </div>
+      <div class="adm-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-adm-station">Huỷ</button>
+        <button type="button" id="btn-submit-station" class="hv-btn hv-btn-gold">Lưu khu bếp</button>
       </div>
     </form>
   </dialog>

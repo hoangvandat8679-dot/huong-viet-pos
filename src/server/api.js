@@ -5,12 +5,14 @@
    Atomic transactions · Post-commit WebSocket broadcasts · Integer-VND math
    ========================================================================== */
 
+const crypto = require('node:crypto');
 const os = require('node:os');
 const {
   getBusinessClock,
   calcOrderTotals,
   calcAttendanceMinutes,
   DEMO_STAFF_PINS,
+  inferDishStationId,
   foldVi,
   MAX_VND,
   MAX_ORDER_VND,
@@ -269,6 +271,29 @@ function formatStoreSettings(raw = {}) {
     drawer_printer_host: String(s.drawer_printer_host ?? ''),
     drawer_printer_port: Math.max(1, Math.min(65535, Math.round(Number(s.drawer_printer_port) || 9100))),
     drawer_pin: Number(s.drawer_pin) === 1 ? 1 : 0,
+    // Wave-7 feature toggles, KDS voice, group QR, pay-at-table & thank-you screen
+    station_split_enabled: s.station_split_enabled === '0' || s.station_split_enabled === 0 || s.station_split_enabled === false ? 0 : 1,
+    kds_voice_enabled: s.kds_voice_enabled === '0' || s.kds_voice_enabled === 0 || s.kds_voice_enabled === false ? 0 : 1,
+    kds_voice_wake_phrases: String(s.kds_voice_wake_phrases ?? 'ra đồ,đáp đồ,lên món,xong món,bếp xong'),
+    kds_voice_min_confidence: Number.isFinite(Number(s.kds_voice_min_confidence))
+      ? Math.max(0.1, Math.min(0.99, Number(s.kds_voice_min_confidence)))
+      : 0.65,
+    qr_group_session_enabled: s.qr_group_session_enabled === '0' || s.qr_group_session_enabled === 0 || s.qr_group_session_enabled === false ? 0 : 1,
+    qr_max_party_size: Math.max(1, Math.min(30, Math.round(Number(s.qr_max_party_size) || 20))),
+    pay_at_table_enabled: s.pay_at_table_enabled === '0' || s.pay_at_table_enabled === 0 || s.pay_at_table_enabled === false ? 0 : 1,
+    pay_split_equal_enabled: s.pay_split_equal_enabled === '0' || s.pay_split_equal_enabled === 0 || s.pay_split_equal_enabled === false ? 0 : 1,
+    pay_split_by_item_enabled: s.pay_split_by_item_enabled === '0' || s.pay_split_by_item_enabled === 0 || s.pay_split_by_item_enabled === false ? 0 : 1,
+    pay_at_table_tts_enabled: s.pay_at_table_tts_enabled === '0' || s.pay_at_table_tts_enabled === 0 || s.pay_at_table_tts_enabled === false ? 0 : 1,
+    thank_you_template: ['truyen_thong', 'hien_dai', 'tri_an_voucher'].includes(String(s.thank_you_template || ''))
+      ? String(s.thank_you_template)
+      : 'truyen_thong',
+    thank_you_title: String(s.thank_you_title ?? ''),
+    thank_you_message: String(s.thank_you_message ?? ''),
+    thank_you_note: String(s.thank_you_note ?? ''),
+    thank_you_voucher_code: String(s.thank_you_voucher_code ?? 'CAMON10'),
+    thank_you_show_voucher: s.thank_you_show_voucher === '0' || s.thank_you_show_voucher === 0 || s.thank_you_show_voucher === false ? 0 : 1,
+    bank_account_no: String(s.bank_account ?? ''),
+    bank_account_name: String(s.bank_holder ?? ''),
   };
 }
 
@@ -837,6 +862,7 @@ function createApiHandler(options = {}) {
   const sec = options.security || security;
   const drawerMod = options.drawer || (() => { try { return require('./drawer'); } catch (_) { return null; } })();
   const networkMod = options.network || (() => { try { return require('./network'); } catch (_) { return null; } })();
+  const voiceMod = options.voice || (() => { try { return require('./voice'); } catch (_) { return null; } })();
   const getPort =
     typeof options.getPort === 'function'
       ? options.getPort
@@ -1001,6 +1027,8 @@ function createApiHandler(options = {}) {
         pathname === '/api/settings' ||
         pathname === '/api/settings/public' ||
         pathname === '/api/qr' ||
+        pathname === '/api/qr/session' ||
+        pathname === '/api/qr/bill' ||
         pathname === '/api/promotions' ||
         pathname === '/api/bootstrap' ||
         pathname === '/api/auth/me' ||
@@ -1020,6 +1048,10 @@ function createApiHandler(options = {}) {
         pathname === '/api/orders' ||
         pathname === '/api/alerts' ||
         pathname === '/api/reservations' ||
+        pathname === '/api/qr/session/join' ||
+        pathname === '/api/qr/session/update-qty' ||
+        pathname === '/api/qr/pay-claim' ||
+        pathname === '/api/webhooks/vietqr' ||
         /^\/api\/orders\/[^/]+\/items$/.test(pathname)
       ) {
         return true;
@@ -1040,9 +1072,27 @@ function createApiHandler(options = {}) {
     // Require login for everything else
     requireAuth(req);
 
-    // Kitchen / Chef / Manager
+    // Kitchen stations read (all ops staff)
+    if (pathname === '/api/stations' && method === 'GET') {
+      requireRoles(req, ['kitchen', 'chef', 'hall', 'cashier', 'manager']);
+      return;
+    }
+    // Kitchen / Chef / Manager (voice-bump also allows hall)
     if (pathname === '/api/kitchen/batch') {
       requireRoles(req, ['kitchen', 'chef', 'manager']);
+      return;
+    }
+    if (pathname === '/api/kitchen/voice-bump') {
+      requireRoles(req, ['kitchen', 'chef', 'hall', 'manager']);
+      return;
+    }
+    // POS QR Payments & Party-size update
+    if (/^\/api\/pos\/tables\/[^/]+\/party-size$/.test(pathname) && method === 'PATCH') {
+      requireRoles(req, ['hall', 'cashier', 'manager']);
+      return;
+    }
+    if (pathname === '/api/pos/qr-payments' || /^\/api\/pos\/qr-payments\/[^/]+\/(verify|reject)$/.test(pathname)) {
+      requireRoles(req, ['cashier', 'manager']);
       return;
     }
     // Hall / Manager
@@ -1946,6 +1996,54 @@ function createApiHandler(options = {}) {
           const dp = Number(body.drawer_pin) === 1 ? '1' : '0';
           patch.drawer_pin = dp;
         }
+        // Wave-7 boolean toggles (stored as '1' | '0')
+        for (const bk of [
+          'station_split_enabled',
+          'kds_voice_enabled',
+          'qr_group_session_enabled',
+          'pay_at_table_enabled',
+          'pay_split_equal_enabled',
+          'pay_split_by_item_enabled',
+          'pay_at_table_tts_enabled',
+          'thank_you_show_voucher',
+        ]) {
+          if (body[bk] !== undefined) {
+            patch[bk] = body[bk] === 0 || body[bk] === '0' || body[bk] === false ? '0' : '1';
+          }
+        }
+        if (body.kds_voice_wake_phrases !== undefined) {
+          patch.kds_voice_wake_phrases = String(body.kds_voice_wake_phrases ?? '').trim().slice(0, 300);
+        }
+        if (body.kds_voice_min_confidence !== undefined) {
+          const c = toFiniteNumber(body.kds_voice_min_confidence);
+          if (!Number.isFinite(c) || c < 0.1 || c > 0.99) {
+            throw new ApiError(400, 'INVALID_CONFIDENCE', 'Độ tin cậy giọng nói phải từ 0.1 đến 0.99');
+          }
+          patch.kds_voice_min_confidence = String(Math.round(c * 100) / 100);
+        }
+        if (body.qr_max_party_size !== undefined) {
+          const mp = Math.round(toFiniteNumber(body.qr_max_party_size));
+          if (!Number.isFinite(mp) || mp < 1 || mp > 30) {
+            throw new ApiError(400, 'INVALID_PARTY_SIZE', 'Số khách tối đa mỗi bàn phải từ 1 đến 30');
+          }
+          patch.qr_max_party_size = String(mp);
+        }
+        if (body.thank_you_template !== undefined) {
+          const tmpl = String(body.thank_you_template).trim();
+          if (!['truyen_thong', 'hien_dai', 'tri_an_voucher'].includes(tmpl)) {
+            throw new ApiError(400, 'INVALID_TEMPLATE', 'Mẫu màn hình cảm ơn không hợp lệ');
+          }
+          patch.thank_you_template = tmpl;
+        }
+        for (const tk of ['thank_you_title', 'thank_you_message', 'thank_you_note', 'thank_you_voucher_code']) {
+          if (body[tk] !== undefined) patch[tk] = String(body[tk] ?? '').trim().slice(0, 300);
+        }
+        if (body.bank_account_no !== undefined && body.bank_account === undefined) {
+          patch.bank_account = String(body.bank_account_no ?? '').trim();
+        }
+        if (body.bank_account_name !== undefined && body.bank_holder === undefined) {
+          patch.bank_holder = String(body.bank_account_name ?? '').trim();
+        }
 
         for (const k of ['wifi_name', 'wifi_pass', 'receipt_footer', 'bank_bin', 'bank_name', 'bank_account', 'bank_holder', 'timezone']) {
           if (body[k] !== undefined) patch[k] = String(body[k] ?? '').trim();
@@ -2435,6 +2533,10 @@ function createApiHandler(options = {}) {
           body.image_url !== undefined ? validateMenuImageUrl(body.image_url) : null;
         const allergens =
           body.allergens !== undefined ? Modifiers.normalizeAllergens(body.allergens) : [];
+        const station_id =
+          typeof body.station_id === 'string' && body.station_id.trim()
+            ? body.station_id.trim().toLowerCase()
+            : inferDishStationId({ name, tab, cat });
         const is_cutout = body.is_cutout ? 1 : 0;
         const available = body.available === undefined ? 1 : body.available ? 1 : 0;
         const nowIso = new Date().toISOString();
@@ -2462,6 +2564,7 @@ function createApiHandler(options = {}) {
                   image_key,
                   image_url,
                   allergens,
+                  station_id,
                   is_cutout,
                   available,
                   active: 1,
@@ -2483,6 +2586,7 @@ function createApiHandler(options = {}) {
                   image_key,
                   image_url,
                   allergens,
+                  station_id,
                   is_cutout,
                   available,
                   active: 1,
@@ -2509,6 +2613,7 @@ function createApiHandler(options = {}) {
                 image_key,
                 image_url,
                 allergens,
+                station_id,
                 is_cutout,
                 available,
                 active: 1,
@@ -2617,6 +2722,9 @@ function createApiHandler(options = {}) {
             }
             if (body.allergens !== undefined) {
               patch.allergens = Modifiers.normalizeAllergens(body.allergens);
+            }
+            if (body.station_id !== undefined && String(body.station_id).trim()) {
+              patch.station_id = String(body.station_id).trim().toLowerCase();
             }
             if (body.is_cutout !== undefined) {
               patch.is_cutout = body.is_cutout ? 1 : 0;
@@ -2963,6 +3071,17 @@ function createApiHandler(options = {}) {
               estimatedSubtotal >= w6Settings.qr_approval_threshold ||
               totalPortions >= 12);
 
+          const rawGuestToken = String(body.guest_token ?? body.gt ?? '').trim();
+          const guestSess = rawGuestToken && typeof db.getGuestSessionByTokenHash === 'function'
+            ? db.getGuestSessionByTokenHash(hashToken(rawGuestToken))
+            : null;
+          const validGuestSess = guestSess && activeOrder.table_code && guestSess.table_code === activeOrder.table_code
+            ? guestSess
+            : null;
+          if (activeOrder.table_code && typeof db.linkGuestSessionsToOrder === 'function') {
+            db.linkGuestSessionsToOrder(activeOrder.table_code, activeOrder.id);
+          }
+
           const insertedItems = [];
           for (let i = 0; i < parsedItems.length; i++) {
             const p = parsedItems[i];
@@ -2992,6 +3111,8 @@ function createApiHandler(options = {}) {
               round_note: roundNote || orderNote,
               source,
               status: itemStatus,
+              guest_session_id: validGuestSess ? validGuestSess.id : null,
+              guest_label: validGuestSess ? validGuestSess.guest_name : null,
               ordered_at: clock.iso,
               cooking_at: p.instant_serve ? clock.iso : null,
               ready_at: p.instant_serve ? clock.iso : null,
@@ -4396,6 +4517,9 @@ function createApiHandler(options = {}) {
 
           let resIds = [];
           let tblSummary = null;
+          if (typeof db.purgeGroupSessionsForOrder === 'function') {
+            db.purgeGroupSessionsForOrder(order.id, order.table_code);
+          }
           if (order.table_id != null) {
             resIds = db.resolveAlertsForTable(order.table_id, clock.iso);
             db.updateTable(
@@ -4542,6 +4666,9 @@ function createApiHandler(options = {}) {
                 if (resv && resv.status === 'checked_in') {
                   finishedResv = db.updateReservation(resv.id, { status: 'completed' });
                 }
+              }
+              if (typeof db.purgeGroupSessionsForOrder === 'function') {
+                db.purgeGroupSessionsForOrder(order.id, order.table_code);
               }
               if (order.table_id != null) {
                 resIds = db.resolveAlertsForTable(order.table_id, nowIso);
@@ -7141,6 +7268,822 @@ function createApiHandler(options = {}) {
           'X-Content-Type-Options': 'nosniff',
         });
         res.end(body);
+        return true;
+      }
+
+      /* ====================================================================
+         GROUP I: WAVE-7 STATIONS, VOICE BUMP, GROUP QR & PAY-AT-TABLE VIETQR
+         ==================================================================== */
+
+      function parseStrictPartySize(raw, maxAllowed) {
+        if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return NaN;
+        const s = String(raw).trim();
+        if (!/^\d+$/.test(s)) return NaN;
+        const n = Number(s);
+        if (!Number.isSafeInteger(n) || n < 1 || n > maxAllowed) return NaN;
+        return n;
+      }
+
+      function verifyGuestQrOrThrow(tableCode, suppliedToken, w7s) {
+        const tbl = db.findTableByCode(tableCode);
+        if (!tbl) throw new ApiError(404, 'TABLE_NOT_FOUND', 'Không tìm thấy bàn');
+        if (w7s.qr_security_mode !== 'open_demo') {
+          if (!verifyQr(tbl.code, String(suppliedToken || '').trim(), tbl.qr_token_version || 1)) {
+            auditForReq(req, { action: 'qr.blocked', entity_type: 'table', entity_id: tbl.code, detail: `Từ chối truy cập QR bàn ${tbl.code}: sai mã HMAC` });
+            throw new ApiError(403, 'INVALID_QR_TOKEN', 'Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn');
+          }
+        }
+        return tbl;
+      }
+
+      function buildBillSnapshot(tableCode, order, w7s) {
+        const grandTotal = order ? Math.max(0, Math.round(Number(order.grand_total) || 0)) : 0;
+        const payments = order ? db.listQrPayments({ order_id: order.id }) : [];
+        const verifiedTotal = payments
+          .filter((p) => p.status === 'verified')
+          .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+        const pendingTotal = payments
+          .filter((p) => p.status === 'pending_verify')
+          .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+        const remaining = Math.max(0, grandTotal - verifiedTotal);
+        const guestMap = new Map();
+        if (order && Array.isArray(order.items)) {
+          for (const it of order.items) {
+            if (!it || it.status === 'cancelled') continue;
+            const gKey = it.guest_label || 'Dùng chung';
+            const entry = guestMap.get(gKey) || { guest_label: gKey, total: 0, item_count: 0, item_ids: [] };
+            entry.total += (Number(it.unit_price) || 0) * (Number(it.qty) || 0);
+            entry.item_count += Number(it.qty) || 0;
+            entry.item_ids.push(it.id);
+            guestMap.set(gKey, entry);
+          }
+        }
+        const paidItemIds = new Set();
+        for (const p of payments) {
+          if (p.status === 'verified' || p.status === 'pending_verify') {
+            try {
+              const ids = JSON.parse(p.item_ids_json || '[]');
+              for (const id of ids) paidItemIds.add(Number(id));
+            } catch (_) {}
+          }
+        }
+        const thankYou = {
+          template: w7s.thank_you_template,
+          title: w7s.thank_you_title || 'Cảm ơn quý khách!',
+          message: w7s.thank_you_message || 'Hương Việt trân trọng cảm ơn quý khách đã dùng bữa. Chúc quý khách một ngày thật vui!',
+          note: w7s.thank_you_note || 'Mọi góp ý xin chia sẻ cùng nhân viên phục vụ.',
+          voucher_code: w7s.thank_you_voucher_code || 'CAMON10',
+          show_voucher: w7s.thank_you_show_voucher === 1,
+        };
+        return {
+          grand_total: grandTotal,
+          verified_total: verifiedTotal,
+          pending_total: pendingTotal,
+          remaining,
+          paid_item_ids: Array.from(paidItemIds),
+          by_guest: Array.from(guestMap.values()),
+          qr_payments: payments,
+          thank_you: thankYou,
+        };
+      }
+
+      function formatVndSpeech(n) {
+        return Math.round(Number(n) || 0).toLocaleString('vi-VN');
+      }
+
+      function executeVerifyQrPayment(paymentId, { verifier = null, source = 'pos', nowIso = new Date().toISOString() } = {}) {
+        const w7s = formatStoreSettings(db.getSettings());
+        const result = db.tx(() => {
+          const pay = db.getQrPaymentById(paymentId);
+          if (!pay) throw new ApiError(404, 'QR_PAYMENT_NOT_FOUND', 'Không tìm thấy yêu cầu thanh toán QR');
+          if (pay.status === 'verified') {
+            const ord = db.getHydratedOrder(pay.order_id);
+            const snap = buildBillSnapshot(pay.table_code, ord, w7s);
+            return { payment: pay, order: ord, remaining: snap.remaining, settled: snap.remaining <= 0, invoice: null, alreadyVerified: true, allTables: db.getTablesWithSummary() };
+          }
+          if (pay.status === 'rejected') {
+            throw new ApiError(409, 'PAYMENT_ALREADY_REJECTED', 'Yêu cầu thanh toán này đã bị từ chối');
+          }
+          const verified = db.updateQrPayment(pay.id, {
+            status: 'verified',
+            source: source === 'webhook' ? 'webhook' : pay.source,
+            verified_at: nowIso,
+            verified_by_id: verifier ? verifier.id : null,
+            verified_by_name: verifier ? `${verifier.staff_code} · ${verifier.name}` : 'Webhook Ngân hàng',
+          });
+          const order = db.getHydratedOrder(pay.order_id);
+          const snap = buildBillSnapshot(pay.table_code, order, w7s);
+          let invoice = null;
+          let settled = false;
+          if (order && order.status === 'open' && snap.remaining <= 0) {
+            settled = true;
+            const clock = getBusinessClock(new Date(nowIso));
+            const openItems = db.listOrderItems(order.id).filter((it) => it.status !== 'cancelled');
+            for (const it of openItems) {
+              if (it.status !== 'served') {
+                db.updateOrderItem(it.id, {
+                  status: 'served',
+                  cooking_at: it.cooking_at || nowIso,
+                  ready_at: it.ready_at || nowIso,
+                  served_at: it.served_at || nowIso,
+                });
+              }
+            }
+            const totals = calcOrderTotals({
+              items: openItems,
+              discount_type: order.discount_type,
+              discount_value: order.discount_value,
+              vat_rate: order.vat_rate,
+              service_rate: order.service_rate,
+            });
+            invoice = db.insertInvoiceWithItems(
+              {
+                invoice_code: db.nextInvoiceCode(clock.compactDate),
+                order_id: order.id,
+                order_type: order.order_type,
+                is_split: 0,
+                table_code: order.table_code || pay.table_code || 'MV',
+                table_name: order.table_name || `Bàn ${pay.table_code}`,
+                zone: order.zone || 'Mang về',
+                guest_count: order.guest_count || 1,
+                item_count: totals.item_count,
+                subtotal: totals.subtotal,
+                discount_type: totals.discount_type,
+                discount_value: totals.discount_value,
+                discount_amount: totals.discount_amount,
+                vat_rate: totals.vat_rate,
+                vat_amount: totals.vat_amount,
+                service_rate: totals.service_rate,
+                service_amount: totals.service_amount,
+                grand_total: totals.grand_total,
+                payment_method: 'transfer',
+                cash_tendered: 0,
+                change_due: 0,
+                cashier_name: verifier ? verifier.name : 'VietQR Tự động',
+                note: `Thanh toán VietQR tại bàn (${pay.transfer_ref})`,
+                opened_at: order.opened_at,
+                paid_at: clock.iso,
+                business_date: clock.business_date,
+                business_month: clock.business_month,
+                business_year: clock.business_year,
+                business_hour: clock.business_hour,
+              },
+              openItems.map((it) => ({
+                item_id: it.item_id,
+                dish_name: it.dish_name,
+                portion: it.portion,
+                unit_price: it.unit_price,
+                qty: it.qty,
+                line_total: it.unit_price * it.qty,
+                note: it.note,
+              }))
+            );
+            deductBomForInvoiceItems(db, openItems, invoice.invoice_code, clock.iso);
+            db.updateOrder(order.id, { status: 'paid', closed_at: clock.iso, updated_at: clock.iso });
+            if (typeof db.purgeGroupSessionsForOrder === 'function') {
+              db.purgeGroupSessionsForOrder(order.id, order.table_code);
+            }
+            if (order.table_id != null) {
+              db.resolveAlertsForTable(order.table_id, clock.iso);
+              db.updateTable(order.table_id, { status: 'empty', guest_count: 0, active_order_id: null }, clock.iso);
+            }
+          }
+          auditForReq(req, {
+            _staff: verifier || undefined,
+            action: 'payment.qr_verified',
+            entity_type: 'qr_payment',
+            entity_id: String(verified.id),
+            detail: `Xác nhận CK ${verified.transfer_ref} bàn ${verified.table_code}: ${formatVndSpeech(verified.amount)}đ (${settled ? 'ĐÃ ĐỦ — đóng bàn' : `còn thiếu ${formatVndSpeech(snap.remaining)}đ`})`,
+          }, nowIso);
+          return {
+            payment: verified,
+            order: db.getHydratedOrder(pay.order_id),
+            remaining: snap.remaining,
+            settled,
+            invoice,
+            alreadyVerified: false,
+            allTables: db.getTablesWithSummary(),
+          };
+        });
+        const speakText = result.settled
+          ? `Bàn ${result.payment.table_code} đã thanh toán đủ ${formatVndSpeech(result.payment.amount)} đồng!`
+          : `Bàn ${result.payment.table_code} đã thanh toán ${formatVndSpeech(result.payment.amount)} đồng. Còn thiếu ${formatVndSpeech(result.remaining)} đồng!`;
+        if (!result.alreadyVerified) {
+          const evs = [
+            {
+              type: 'payment:verified',
+              payload: {
+                payment: result.payment,
+                tableCode: result.payment.table_code,
+                orderId: result.payment.order_id,
+                amount: result.payment.amount,
+                remaining: result.remaining,
+                settled: result.settled,
+                speak_text: speakText,
+                invoice: result.invoice,
+              },
+            },
+          ];
+          if (result.settled && result.invoice) {
+            evs.push(
+              { type: 'invoice:paid', payload: { invoice: result.invoice, orderId: result.payment.order_id, tableCode: result.payment.table_code } },
+              { type: 'order:updated', payload: { order: result.order } },
+              { type: 'tables:updated', payload: { tables: result.allTables } }
+            );
+          }
+          broadcastEvents(evs);
+        }
+        return { ...result, speak_text: speakText };
+      }
+
+      // --- KITCHEN STATIONS ---
+      if (pathname === '/api/stations' && method === 'GET') {
+        requireRoles(req, ['kitchen', 'chef', 'hall', 'cashier', 'manager']);
+        const items = db.listKitchenStations();
+        sendJson(res, 200, { ok: true, items, stations: items });
+        return true;
+      }
+
+      if (pathname === '/api/admin/stations' && method === 'POST') {
+        requireRoles(req, ['manager']);
+        const body = await readJsonBody(req);
+        const name = String(body.name || '').trim();
+        if (!name) throw new ApiError(400, 'INVALID_STATION_NAME', 'Tên khu bếp không được để trống');
+        const id = slugifyVi(String(body.id || name)).replace(/-/g, '_').slice(0, 24) || `st_${Date.now()}`;
+        const station = db.tx(() => {
+          if (db.getKitchenStationById(id)) {
+            throw new ApiError(409, 'DUPLICATE_STATION_ID', `Mã khu bếp "${id}" đã tồn tại`);
+          }
+          const created = db.insertKitchenStation({
+            id,
+            name,
+            short_name: String(body.short_name || name).trim(),
+            color: String(body.color || '#0284c7').trim(),
+            sort_order: Number(body.sort_order) || 10,
+            active: body.active === undefined ? 1 : body.active ? 1 : 0,
+          });
+          auditForReq(req, { action: 'station.create', entity_type: 'station', entity_id: created.id, detail: `Tạo khu bếp "${created.name}"` });
+          return created;
+        });
+        const items = db.listKitchenStations();
+        broadcastEvents([{ type: 'stations:updated', payload: { action: 'created', station, items } }]);
+        sendJson(res, 201, { ok: true, station, items });
+        return true;
+      }
+
+      if (pathname === '/api/admin/stations/assign' && method === 'POST') {
+        requireRoles(req, ['manager']);
+        const body = await readJsonBody(req);
+        const station_id = String(body.station_id || 'hot').trim();
+        if (!db.getKitchenStationById(station_id)) {
+          throw new ApiError(404, 'STATION_NOT_FOUND', `Không tìm thấy khu bếp "${station_id}"`);
+        }
+        const resAssign = db.tx(() => {
+          const r = db.assignDishesToStation({
+            item_ids: Array.isArray(body.item_ids) ? body.item_ids : [],
+            category: String(body.category || '').trim(),
+            tab: String(body.tab || '').trim(),
+            station_id,
+          });
+          auditForReq(req, { action: 'station.assign', entity_type: 'station', entity_id: station_id, detail: `Gán ${r.updatedCount} món sang khu "${station_id}"` });
+          return r;
+        });
+        const items = db.listMenuItems({ includeInactive: false });
+        broadcastEvents([
+          { type: 'stations:updated', payload: { action: 'assigned', ...resAssign } },
+          { type: 'menu:updated', payload: { action: 'updated', items } },
+        ]);
+        sendJson(res, 200, { ok: true, ...resAssign });
+        return true;
+      }
+
+      m = /^\/api\/admin\/stations\/([^/]+)$/.exec(pathname);
+      if (m && (method === 'PATCH' || method === 'DELETE')) {
+        requireRoles(req, ['manager']);
+        const stId = decodeURIComponent(m[1]).trim();
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          const station = db.tx(() => {
+            const upd = db.updateKitchenStation(stId, body);
+            if (!upd) throw new ApiError(404, 'STATION_NOT_FOUND', 'Không tìm thấy khu bếp');
+            auditForReq(req, { action: 'station.update', entity_type: 'station', entity_id: upd.id, detail: `Cập nhật khu bếp "${upd.name}"` });
+            return upd;
+          });
+          const items = db.listKitchenStations();
+          broadcastEvents([{ type: 'stations:updated', payload: { action: 'updated', station, items } }]);
+          sendJson(res, 200, { ok: true, station, items });
+          return true;
+        }
+        if (stId === 'hot') {
+          throw new ApiError(409, 'CANNOT_DELETE_DEFAULT_STATION', 'Không thể xoá khu bếp mặc định (Bếp nóng)');
+        }
+        const okDel = db.tx(() => {
+          const existing = db.getKitchenStationById(stId);
+          if (!existing) throw new ApiError(404, 'STATION_NOT_FOUND', 'Không tìm thấy khu bếp');
+          const ok = db.deleteKitchenStation(stId);
+          auditForReq(req, { action: 'station.delete', entity_type: 'station', entity_id: stId, detail: `Xoá khu bếp "${existing.name}" (chuyển món về Bếp nóng)` });
+          return ok;
+        });
+        const items = db.listKitchenStations();
+        broadcastEvents([{ type: 'stations:updated', payload: { action: 'deleted', deletedId: stId, items } }]);
+        sendJson(res, 200, { ok: okDel, deletedId: stId, items });
+        return true;
+      }
+
+      // --- KDS VOICE BUMP ---
+      if (pathname === '/api/kitchen/voice-bump' && method === 'POST') {
+        requireRoles(req, ['kitchen', 'chef', 'hall', 'manager']);
+        const w7s = formatStoreSettings(db.getSettings());
+        if (w7s.kds_voice_enabled !== 1) {
+          throw new ApiError(403, 'FEATURE_DISABLED', 'Tính năng nhận diện giọng nói KDS đang tắt trong Cài đặt');
+        }
+        if (!voiceMod || typeof voiceMod.matchVoiceCommand !== 'function') {
+          throw new ApiError(503, 'VOICE_MODULE_UNAVAILABLE', 'Module nhận diện giọng nói chưa sẵn sàng');
+        }
+        const body = await readJsonBody(req);
+        const transcript = String(body.transcript || '').trim();
+        const confidence = body.confidence !== undefined ? Number(body.confidence) : 1;
+        const stationFilter = String(body.station_id || '').trim();
+        const wakePhrases = String(w7s.kds_voice_wake_phrases || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const openOrders = db.listHydratedOrders({ status: 'open' });
+        const activeItems = [];
+        for (const ord of openOrders) {
+          for (const it of ord.items || []) {
+            if (!it || !['pending', 'cooking'].includes(it.status)) continue;
+            if (stationFilter && stationFilter !== 'all' && it.station_id !== stationFilter) continue;
+            activeItems.push({ ...it, table_code: ord.table_code, table_name: ord.table_name, order_id: ord.id });
+          }
+        }
+        const match = voiceMod.matchVoiceCommand(transcript, {
+          activeItems,
+          wakePhrases: wakePhrases.length ? wakePhrases : undefined,
+          minConfidence: w7s.kds_voice_min_confidence,
+          confidence: Number.isFinite(confidence) ? confidence : 1,
+        });
+        if (!match.matched) {
+          sendJson(res, 200, {
+            ok: true,
+            matched: false,
+            reason: match.reason,
+            tableCode: match.tableCode || null,
+            dishQuery: match.dishQuery || null,
+            candidates: match.candidates || [],
+          });
+          return true;
+        }
+        const nowIso = new Date().toISOString();
+        const { updatedItem, hydratedOrder, allTables } = db.tx(() => {
+          const target = db.getOrderItemById(match.item.id);
+          if (!target) throw new ApiError(404, 'ORDER_ITEM_NOT_FOUND', 'Không tìm thấy món cần đáp');
+          const upd = db.updateOrderItem(target.id, {
+            status: 'ready_for_hall',
+            cooking_at: target.cooking_at || nowIso,
+            ready_at: nowIso,
+          });
+          db.updateOrder(target.order_id, { updated_at: nowIso });
+          auditForReq(req, {
+            action: 'kitchen.voice_bump',
+            entity_type: 'order_item',
+            entity_id: String(target.id),
+            detail: `Đáp món bằng giọng nói "${transcript}" → Bàn ${match.tableCode} · ${target.dish_name} (score ${match.score})`,
+          }, nowIso);
+          return {
+            updatedItem: upd,
+            hydratedOrder: db.getHydratedOrder(target.order_id),
+            allTables: db.getTablesWithSummary(),
+          };
+        });
+        broadcastEvents([
+          { type: 'order:item_status', payload: { orderId: hydratedOrder.id, tableCode: hydratedOrder.table_code, toStatus: 'ready_for_hall', item: updatedItem } },
+          { type: 'item:ready', payload: { orderId: hydratedOrder.id, tableCode: hydratedOrder.table_code, item: updatedItem } },
+          { type: 'order:updated', payload: { order: hydratedOrder } },
+          { type: 'tables:updated', payload: { tables: allTables } },
+        ]);
+        sendJson(res, 200, {
+          ok: true,
+          matched: true,
+          item: updatedItem,
+          order: hydratedOrder,
+          tableCode: match.tableCode,
+          score: match.score,
+          wakePhrase: match.wakePhrase,
+        });
+        return true;
+      }
+
+      // --- GROUP QR TABLE SESSIONS (EPHEMERAL PRIVACY) ---
+      if (pathname === '/api/qr/session' && method === 'GET') {
+        const w7s = formatStoreSettings(db.getSettings());
+        const tableCode = String(url.searchParams.get('ban') || url.searchParams.get('table_code') || '').trim();
+        const qrTok = String(url.searchParams.get('t') || url.searchParams.get('qr_token') || '').trim();
+        const gt = String(url.searchParams.get('gt') || url.searchParams.get('guest_token') || '').trim();
+        const tbl = verifyGuestQrOrThrow(tableCode, qrTok, w7s);
+        const sessions = db.listGuestSessionsByTable(tbl.code);
+        const partySize = sessions.length > 0 ? Math.max(...sessions.map((s) => Number(s.party_size) || 1)) : 0;
+        const youRow = gt ? sessions.find((s) => s.guest_token_hash === hashToken(gt)) : null;
+        const openRaw = db.getOpenOrderByTableId(tbl.id);
+        const order = openRaw ? db.getHydratedOrder(openRaw.id) : null;
+        const sharedItems = order
+          ? (order.items || []).filter((it) => it && it.status !== 'cancelled').map((it) => ({
+              id: it.id,
+              item_id: it.item_id,
+              dish_name: it.dish_name,
+              qty: it.qty,
+              unit_price: it.unit_price,
+              status: it.status,
+              guest_label: it.guest_label || 'Dùng chung',
+              is_mine: Boolean(youRow && it.guest_session_id === youRow.id),
+            }))
+          : [];
+        sendJson(res, 200, {
+          ok: true,
+          enabled: w7s.qr_group_session_enabled === 1,
+          active: sessions.length > 0,
+          table_code: tbl.code,
+          table_name: tbl.name,
+          seats: tbl.seats,
+          max_party_size: w7s.qr_max_party_size,
+          party_size: partySize,
+          joined_count: sessions.length,
+          is_full: partySize > 0 && sessions.length >= partySize,
+          is_member: Boolean(youRow),
+          you: youRow ? { id: youRow.id, guest_name: youRow.guest_name, role: youRow.role } : null,
+          members: sessions.map((s) => ({ id: s.id, guest_name: s.guest_name, role: s.role })),
+          order,
+          shared_items: sharedItems,
+        });
+        return true;
+      }
+
+      if (pathname === '/api/qr/session/join' && method === 'POST') {
+        const w7s = formatStoreSettings(db.getSettings());
+        const body = await readJsonBody(req);
+        const tableCode = String(body.table_code || body.ban || '').trim();
+        checkHoneypot(body, req, tableCode);
+        const tbl = verifyGuestQrOrThrow(tableCode, body.qr_token ?? body.t, w7s);
+        const guestName = String(body.guest_name || '').trim().replace(/[<>]/g, '').slice(0, 32);
+        if (!guestName) {
+          throw new ApiError(400, 'INVALID_GUEST_NAME', 'Vui lòng nhập tên gọi ngắn của bạn (1–32 ký tự)');
+        }
+        const rawGuestToken = generateSessionToken();
+        const guestTokenHash = hashToken(rawGuestToken);
+        const nowIso = new Date().toISOString();
+        const { session, members, partySize } = db.tx(() => {
+          const existing = db.listGuestSessionsByTable(tbl.code);
+          const openOrd = db.getOpenOrderByTableId(tbl.id);
+          if (existing.length === 0) {
+            const ps = parseStrictPartySize(body.party_size, w7s.qr_max_party_size);
+            if (!Number.isFinite(ps)) {
+              throw new ApiError(400, 'INVALID_PARTY_SIZE', `Số người phải là số nguyên từ 1 đến ${w7s.qr_max_party_size}`);
+            }
+            const created = db.insertGuestSession({
+              table_code: tbl.code,
+              order_id: openOrd ? openOrd.id : null,
+              party_size: ps,
+              guest_token_hash: guestTokenHash,
+              guest_name: guestName,
+              role: 'host',
+            }, nowIso);
+            return { session: created, members: [created], partySize: ps };
+          }
+          const curPartySize = Math.max(...existing.map((s) => Number(s.party_size) || 1));
+          if (existing.length >= curPartySize) {
+            throw new ApiError(409, 'PARTY_FULL', `Bàn đã đủ ${existing.length}/${curPartySize} khách — liên hệ nhân viên nếu đi thêm người`);
+          }
+          const created = db.insertGuestSession({
+            table_code: tbl.code,
+            order_id: openOrd ? openOrd.id : existing[0].order_id,
+            party_size: curPartySize,
+            guest_token_hash: guestTokenHash,
+            guest_name: guestName,
+            role: 'member',
+          }, nowIso);
+          return { session: created, members: [...existing, created], partySize: curPartySize };
+        });
+        const msg = `${guestName} đã tham gia bàn ${tbl.code} (${members.length}/${partySize})`;
+        broadcastEvents([
+          {
+            type: 'group:updated',
+            payload: {
+              table_code: tbl.code,
+              party_size: partySize,
+              joined_count: members.length,
+              members: members.map((m) => ({ id: m.id, guest_name: m.guest_name, role: m.role })),
+              message: msg,
+            },
+          },
+        ]);
+        sendJson(res, 201, {
+          ok: true,
+          guest_token: rawGuestToken,
+          you: { id: session.id, guest_name: session.guest_name, role: session.role },
+          table_code: tbl.code,
+          party_size: partySize,
+          joined_count: members.length,
+          members: members.map((m) => ({ id: m.id, guest_name: m.guest_name, role: m.role })),
+          message: msg,
+        });
+        return true;
+      }
+
+      if (pathname === '/api/qr/session/update-qty' && method === 'POST') {
+        const w7s = formatStoreSettings(db.getSettings());
+        const body = await readJsonBody(req);
+        const tableCode = String(body.table_code || body.ban || '').trim();
+        const tbl = verifyGuestQrOrThrow(tableCode, body.qr_token ?? body.t, w7s);
+        const gt = String(body.guest_token ?? body.gt ?? '').trim();
+        const guestSess = gt ? db.getGuestSessionByTokenHash(hashToken(gt)) : null;
+        const actorName = guestSess && guestSess.table_code === tbl.code ? guestSess.guest_name : 'Thành viên bàn';
+        const orderItemId = Number(body.order_item_id ?? body.item_id);
+        const delta = body.delta !== undefined ? Math.round(toFiniteNumber(body.delta)) : NaN;
+        const targetQty = body.qty !== undefined ? Math.round(toFiniteNumber(body.qty)) : NaN;
+        if (!Number.isSafeInteger(orderItemId) || orderItemId < 1) {
+          throw new ApiError(400, 'INVALID_ORDER_ITEM', 'Mã món trong đơn không hợp lệ');
+        }
+        const nowIso = new Date().toISOString();
+        const { updatedItem, hydratedOrder, msg } = db.tx(() => {
+          const item = db.getOrderItemById(orderItemId);
+          if (!item) throw new ApiError(404, 'ORDER_ITEM_NOT_FOUND', 'Không tìm thấy món trong đơn');
+          const ord = db.getOrderRaw(item.order_id);
+          if (!ord || ord.status !== 'open' || ord.table_code !== tbl.code) {
+            throw new ApiError(409, 'ORDER_NOT_OPEN', 'Món không thuộc đơn đang mở của bàn này');
+          }
+          if (!['pending', 'pending_approval'].includes(item.status)) {
+            throw new ApiError(409, 'ITEM_LOCKED', 'Món đã vào bếp chế biến — vui lòng gọi nhân viên nếu cần đổi');
+          }
+          const nextQty = Number.isFinite(targetQty) ? targetQty : (Number.isFinite(delta) ? item.qty + delta : item.qty);
+          if (nextQty > w7s.qr_max_qty_per_line) {
+            throw new ApiError(400, 'ORDER_LIMIT_EXCEEDED', `Mỗi món tối đa ${w7s.qr_max_qty_per_line} phần`);
+          }
+          let upd;
+          let message;
+          if (nextQty <= 0) {
+            upd = db.updateOrderItem(item.id, { status: 'cancelled', cancelled_at: nowIso, cancel_reason: `${actorName} đã bỏ món` });
+            message = `${actorName} đã xoá ${item.dish_name}`;
+          } else {
+            const diff = nextQty - item.qty;
+            upd = db.updateOrderItem(item.id, { qty: nextQty });
+            message = diff >= 0
+              ? `${actorName} đã thêm ${Math.abs(diff)} ${item.dish_name}`
+              : `${actorName} đã bớt ${Math.abs(diff)} ${item.dish_name}`;
+          }
+          db.updateOrder(ord.id, { updated_at: nowIso });
+          return { updatedItem: upd, hydratedOrder: db.getHydratedOrder(ord.id), msg: message };
+        });
+        broadcastEvents([
+          { type: 'group:updated', payload: { table_code: tbl.code, order_id: hydratedOrder.id, message: msg, item: updatedItem } },
+          { type: 'order:updated', payload: { order: hydratedOrder } },
+        ]);
+        sendJson(res, 200, { ok: true, item: updatedItem, order: hydratedOrder, message: msg });
+        return true;
+      }
+
+      m = /^\/api\/pos\/tables\/([^/]+)\/party-size$/.exec(pathname);
+      if (m && method === 'PATCH') {
+        requireRoles(req, ['hall', 'cashier', 'manager']);
+        const code = decodeURIComponent(m[1]).trim();
+        const tbl = db.findTableByCode(code);
+        if (!tbl) throw new ApiError(404, 'TABLE_NOT_FOUND', 'Không tìm thấy bàn');
+        const body = await readJsonBody(req);
+        const w7s = formatStoreSettings(db.getSettings());
+        const ps = parseStrictPartySize(body.party_size, Math.max(30, w7s.qr_max_party_size));
+        if (!Number.isFinite(ps)) {
+          throw new ApiError(400, 'INVALID_PARTY_SIZE', 'Số khách không hợp lệ (1–30)');
+        }
+        const members = db.updateGroupPartySize(tbl.code, ps);
+        const openOrd = db.getOpenOrderByTableId(tbl.id);
+        if (openOrd) db.updateOrder(openOrd.id, { guest_count: ps, updated_at: new Date().toISOString() });
+        db.updateTable(tbl.id, { guest_count: ps }, new Date().toISOString());
+        broadcastEvents([
+          { type: 'group:updated', payload: { table_code: tbl.code, party_size: ps, joined_count: members.length, message: `Nhân viên đã cập nhật bàn ${tbl.code} thành ${ps} khách` } },
+          { type: 'tables:updated', payload: { tables: db.getTablesWithSummary() } },
+        ]);
+        sendJson(res, 200, { ok: true, table_code: tbl.code, party_size: ps, joined_count: members.length });
+        return true;
+      }
+
+      // --- PAY-AT-TABLE VIETQR + SPLIT CHECK + PAYMENT CLAIMS ---
+      if (pathname === '/api/qr/bill' && method === 'GET') {
+        const w7s = formatStoreSettings(db.getSettings());
+        const tableCode = String(url.searchParams.get('ban') || url.searchParams.get('table_code') || '').trim();
+        const qrTok = String(url.searchParams.get('t') || url.searchParams.get('qr_token') || '').trim();
+        const tbl = verifyGuestQrOrThrow(tableCode, qrTok, w7s);
+        const openRaw = db.getOpenOrderByTableId(tbl.id);
+        let order = openRaw ? db.getHydratedOrder(openRaw.id) : null;
+        if (!order) {
+          // Check most recently paid order for thank-you display
+          const paidOrders = db.listHydratedOrders({ status: 'paid' }).filter((o) => o.table_code === tbl.code);
+          order = paidOrders.length ? paidOrders[paidOrders.length - 1] : null;
+        }
+        const snap = buildBillSnapshot(tbl.code, order, w7s);
+        sendJson(res, 200, {
+          ok: true,
+          table_code: tbl.code,
+          table_name: tbl.name,
+          order,
+          ...snap,
+          settings: {
+            pay_at_table_enabled: w7s.pay_at_table_enabled,
+            pay_split_equal_enabled: w7s.pay_split_equal_enabled,
+            pay_split_by_item_enabled: w7s.pay_split_by_item_enabled,
+            bank_name: w7s.bank_name,
+            bank_bin: w7s.bank_bin,
+            bank_account_no: w7s.bank_account,
+            bank_account_name: w7s.bank_holder,
+          },
+        });
+        return true;
+      }
+
+      if (pathname === '/api/qr/pay-claim' && method === 'POST') {
+        const w7s = formatStoreSettings(db.getSettings());
+        if (w7s.pay_at_table_enabled !== 1) {
+          throw new ApiError(403, 'FEATURE_DISABLED', 'Thanh toán QR tại bàn đang tạm tắt — vui lòng thanh toán tại quầy');
+        }
+        const body = await readJsonBody(req);
+        const tableCode = String(body.table_code || body.ban || '').trim();
+        checkHoneypot(body, req, tableCode);
+        const tbl = verifyGuestQrOrThrow(tableCode, body.qr_token ?? body.t, w7s);
+        const openRaw = db.getOpenOrderByTableId(tbl.id);
+        if (!openRaw) throw new ApiError(404, 'NO_ACTIVE_ORDER', 'Bàn hiện không có đơn cần thanh toán');
+        const order = db.getHydratedOrder(openRaw.id);
+        const snap = buildBillSnapshot(tbl.code, order, w7s);
+        if (snap.remaining <= 0) {
+          throw new ApiError(409, 'ALREADY_PAID', 'Hoá đơn bàn này đã được thanh toán đủ');
+        }
+        const splitMode = ['full', 'equal', 'by_item'].includes(body.split_mode) ? body.split_mode : 'full';
+        let amount = 0;
+        let itemIds = [];
+        let partLabel = String(body.part_label || '').trim().slice(0, 64);
+
+        if (splitMode === 'full') {
+          amount = snap.remaining;
+          if (!partLabel) partLabel = 'Toàn bộ hoá đơn';
+        } else if (splitMode === 'by_item') {
+          if (w7s.pay_split_by_item_enabled !== 1) {
+            throw new ApiError(403, 'FEATURE_DISABLED', 'Tính năng chia theo món đang tắt');
+          }
+          const reqIds = Array.isArray(body.item_ids) ? body.item_ids.map(Number).filter(Boolean) : [];
+          if (!reqIds.length) throw new ApiError(400, 'EMPTY_ITEMS', 'Vui lòng chọn ít nhất 1 món để thanh toán');
+          const idSet = new Set(reqIds);
+          for (const it of order.items || []) {
+            if (it && it.status !== 'cancelled' && idSet.has(Number(it.id))) {
+              amount += (Number(it.unit_price) || 0) * (Number(it.qty) || 0);
+              itemIds.push(Number(it.id));
+            }
+          }
+          if (amount <= 0) throw new ApiError(400, 'INVALID_AMOUNT', 'Không tính được số tiền món đã chọn');
+          if (amount > snap.remaining) amount = snap.remaining;
+          if (!partLabel) partLabel = `Theo món (${itemIds.length} dòng)`;
+        } else {
+          // equal
+          if (w7s.pay_split_equal_enabled !== 1) {
+            throw new ApiError(403, 'FEATURE_DISABLED', 'Tính năng chia đều đang tắt');
+          }
+          const rawAmt = Math.round(toFiniteNumber(body.amount));
+          if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+            const parts = Math.max(1, Math.min(30, Math.round(toFiniteNumber(body.parts) || 2)));
+            amount = Math.min(snap.remaining, Math.ceil(snap.remaining / parts));
+          } else {
+            amount = rawAmt;
+          }
+          if (!partLabel) partLabel = 'Chia đều';
+        }
+        if (amount <= 0 || amount > snap.remaining) {
+          throw new ApiError(400, 'INVALID_AMOUNT', `Số tiền phải từ 1đ đến ${formatVndSpeech(snap.remaining)}đ`);
+        }
+        const suffix = String(crypto.randomInt(100, 999));
+        const cleanCode = tbl.code.replace(/[^A-Za-z0-9]/g, '').toUpperCase().padStart(2, '0');
+        const transferRef = `HVB${cleanCode}${suffix}`;
+        const nowIso = new Date().toISOString();
+        const payment = db.insertQrPayment({
+          order_id: order.id,
+          order_code: order.order_code,
+          table_code: tbl.code,
+          split_mode: splitMode,
+          part_label: partLabel,
+          amount,
+          transfer_ref: transferRef,
+          item_ids: itemIds,
+          status: 'pending_verify',
+          source: 'guest_claim',
+          note: String(body.note || '').trim().slice(0, 200),
+        }, nowIso);
+        broadcastEvents([
+          {
+            type: 'payment:claimed',
+            payload: {
+              payment,
+              tableCode: tbl.code,
+              orderId: order.id,
+              amount,
+              remaining: Math.max(0, snap.remaining - amount),
+              message: `Bàn ${tbl.code} báo đã chuyển khoản ${formatVndSpeech(amount)}đ (${transferRef})`,
+            },
+          },
+        ]);
+        sendJson(res, 201, {
+          ok: true,
+          payment,
+          transfer_ref: transferRef,
+          remaining_after_verify: Math.max(0, snap.remaining - amount),
+        });
+        return true;
+      }
+
+      if (pathname === '/api/pos/qr-payments' && method === 'GET') {
+        requireRoles(req, ['cashier', 'manager']);
+        const statusFilter = String(url.searchParams.get('status') || '').trim();
+        const items = db.listQrPayments({ status: statusFilter || undefined, limit: 200 });
+        const orderCache = new Map();
+        const enriched = items.map((p) => {
+          if (!orderCache.has(p.order_id)) orderCache.set(p.order_id, db.getHydratedOrder(p.order_id));
+          const ord = orderCache.get(p.order_id);
+          const snap = buildBillSnapshot(p.table_code, ord, formatStoreSettings(db.getSettings()));
+          return { ...p, remaining: snap.remaining, grand_total: snap.grand_total };
+        });
+        const all = db.listQrPayments({ limit: 500 });
+        sendJson(res, 200, {
+          ok: true,
+          items: enriched,
+          summary: {
+            pendingCount: all.filter((p) => p.status === 'pending_verify').length,
+            verifiedCount: all.filter((p) => p.status === 'verified').length,
+            rejectedCount: all.filter((p) => p.status === 'rejected').length,
+          },
+        });
+        return true;
+      }
+
+      m = /^\/api\/pos\/qr-payments\/([^/]+)\/verify$/.exec(pathname);
+      if (m && method === 'POST') {
+        const me = requireRoles(req, ['cashier', 'manager']);
+        const payId = parseEntityId(m[1], 'QR_PAYMENT_NOT_FOUND', 'Không tìm thấy yêu cầu thanh toán QR');
+        const resVerify = executeVerifyQrPayment(payId, { verifier: me, source: 'pos' });
+        sendJson(res, 200, { ok: true, ...resVerify });
+        return true;
+      }
+
+      m = /^\/api\/pos\/qr-payments\/([^/]+)\/reject$/.exec(pathname);
+      if (m && method === 'POST') {
+        const me = requireRoles(req, ['cashier', 'manager']);
+        const payId = parseEntityId(m[1], 'QR_PAYMENT_NOT_FOUND', 'Không tìm thấy yêu cầu thanh toán QR');
+        const body = await readJsonBody(req);
+        const reason = String(body.reason || 'Chưa nhận được biến động số dư').trim();
+        const nowIso = new Date().toISOString();
+        const updated = db.tx(() => {
+          const pay = db.getQrPaymentById(payId);
+          if (!pay) throw new ApiError(404, 'QR_PAYMENT_NOT_FOUND', 'Không tìm thấy yêu cầu thanh toán QR');
+          if (pay.status === 'verified') throw new ApiError(409, 'ALREADY_VERIFIED', 'Giao dịch này đã được xác nhận');
+          const upd = db.updateQrPayment(pay.id, {
+            status: 'rejected',
+            note: reason,
+            verified_at: nowIso,
+            verified_by_id: me.id,
+            verified_by_name: `${me.staff_code} · ${me.name}`,
+          });
+          auditForReq(req, {
+            action: 'payment.qr_rejected',
+            entity_type: 'qr_payment',
+            entity_id: String(upd.id),
+            detail: `Từ chối CK ${upd.transfer_ref} bàn ${upd.table_code} (${reason})`,
+          }, nowIso);
+          return upd;
+        });
+        broadcastEvents([{ type: 'payment:rejected', payload: { payment: updated, tableCode: updated.table_code } }]);
+        sendJson(res, 200, { ok: true, payment: updated });
+        return true;
+      }
+
+      // POST /api/webhooks/vietqr (secret-gated against GHSA-v828-m3pf-vq9q!)
+      if (pathname === '/api/webhooks/vietqr' && method === 'POST') {
+        const expectedSecret = String(process.env.HV_VIETQR_WEBHOOK_SECRET || '').trim();
+        if (!expectedSecret) {
+          throw new ApiError(503, 'WEBHOOK_NOT_CONFIGURED', 'VietQR webhook chưa được cấu hình HV_VIETQR_WEBHOOK_SECRET');
+        }
+        const headerSecret = String(req.headers['x-webhook-secret'] || '').trim();
+        const authHeader = String(req.headers['authorization'] || '').trim();
+        const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+        const supplied = headerSecret || bearer;
+        const a = Buffer.from(supplied, 'utf8');
+        const b = Buffer.from(expectedSecret, 'utf8');
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+          throw new ApiError(401, 'INVALID_WEBHOOK_SECRET', 'Chữ ký/secret webhook không hợp lệ');
+        }
+        const body = await readJsonBody(req);
+        const ref = String(body.transfer_ref || body.reference || body.description || '').trim().toUpperCase();
+        const paidAmt = Math.round(toFiniteNumber(body.amount));
+        if (!ref) throw new ApiError(400, 'MISSING_TRANSFER_REF', 'Thiếu mã nội dung chuyển khoản');
+        const matchPay = db.getQrPaymentByRef(ref);
+        if (!matchPay) throw new ApiError(404, 'QR_PAYMENT_NOT_FOUND', `Không tìm thấy mã CK ${ref}`);
+        if (Number.isFinite(paidAmt) && paidAmt < Number(matchPay.amount)) {
+          throw new ApiError(400, 'AMOUNT_MISMATCH', `Số tiền webhook (${paidAmt}) nhỏ hơn số tiền yêu cầu (${matchPay.amount})`);
+        }
+        const resVerify = executeVerifyQrPayment(matchPay.id, { verifier: null, source: 'webhook' });
+        sendJson(res, 200, { ok: true, ...resVerify });
         return true;
       }
 

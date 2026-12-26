@@ -295,6 +295,14 @@
               const waitSecs = HV.elapsedSeconds(waitIso);
               const slaLvl = HV.slaLevel(waitSecs, 180, 420);
 
+              const stationLabel =
+                item.station_short_name ||
+                item.station_name ||
+                ({ hot: 'Bếp nóng', drink: 'Khu nước', cold: 'Khai vị', dessert: 'Tráng miệng' }[item.station_id] || '');
+              const stationBadge = stationLabel
+                ? `<span class="hv-badge" style="background:#f1f5f9;border:1px solid #cbd5e1;color:#334155;padding:1px 6px;font-size:0.64rem;">${esc(stationLabel)}</span>`
+                : '';
+
               return `
                 <article class="hall-item" data-item-id="${item.id}">
                   <div class="hall-item-top">
@@ -310,6 +318,7 @@
                         <span>${esc(item.portion || '1 phần')}</span>
                         <span>·</span>
                         <span>Lượt ${Number(item.round_no) || 1}</span>
+                        ${stationBadge}
                       </div>
                       <div class="hall-item-times">
                         <span>Bếp ra ${esc(HV.formatTime(item.ready_at))}</span>

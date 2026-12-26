@@ -534,3 +534,314 @@
     flex: 1 1 100%;
   }
 }
+
+/* ==========================================================================
+   Wave-7 Station Split, Cross-Station Strip, Collapsed Ticket,
+   Zero-Scroll Dense View (2-col) & Voice Bump Bar
+   ========================================================================== */
+.kds-stations {
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  scrollbar-width: none;
+  padding-bottom: 1px;
+}
+
+.kds-stations::-webkit-scrollbar {
+  display: none;
+}
+
+.kds-station-chip {
+  min-height: 30px;
+  padding: 3px 11px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  gap: 6px;
+}
+
+.kds-station-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--hv-primary);
+}
+
+.kds-station-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.kds-station-chip.is-active .kds-station-count {
+  background: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
+
+/* Cross-station full-order progress strip inside every ticket */
+.kds-cross-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.kds-cross-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: var(--hv-ink-2);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.kds-cross-pill.is-done {
+  background: var(--hv-green-soft);
+  border-color: var(--hv-green-border);
+  color: var(--hv-green-text);
+}
+
+.kds-cross-pill.is-hall {
+  background: var(--hv-blue-soft);
+  border-color: var(--hv-blue-border);
+  color: var(--hv-blue-text);
+}
+
+.kds-station-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 0.64rem;
+  font-weight: 700;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  white-space: nowrap;
+}
+
+/* Zero-Scroll Dense View for large orders (>= 6 dishes) */
+.kds-ticket.is-dense .kds-items {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  align-content: start;
+}
+
+.kds-ticket.is-dense .kds-item {
+  padding: 4px 6px;
+  gap: 3px;
+}
+
+.kds-ticket.is-dense .kds-item-main {
+  gap: 6px;
+}
+
+.kds-ticket.is-dense .kds-item-main .hv-thumb {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+
+.kds-ticket.is-dense .kds-dish-name {
+  font-size: 0.78rem;
+  line-height: 1.18;
+}
+
+.kds-ticket.is-dense .kds-qty {
+  min-width: 22px;
+  padding: 0 4px;
+  font-size: 0.74rem;
+}
+
+.kds-ticket.is-dense .kds-portion,
+.kds-ticket.is-dense .hv-allergens {
+  display: none;
+}
+
+.kds-ticket.is-dense .kds-item-actions .hv-btn {
+  min-height: 24px;
+  padding: 2px 5px;
+  font-size: 0.66rem;
+}
+
+/* Collapsed Minimal Text-Only Ticket (station done, waiting on other stations / Hall) */
+.kds-collapsed-strip {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+}
+
+.kds-collapsed-head {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--hv-muted);
+}
+
+.kds-collapsed-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.kds-collapsed-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid var(--hv-line-strong);
+  font-size: 0.75rem;
+  color: var(--hv-ink-2);
+}
+
+.kds-collapsed-row strong {
+  color: var(--hv-ink);
+}
+
+.kds-collapsed-row.is-expanded {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  background: #ffffff;
+  border-color: var(--hv-primary);
+}
+
+.kds-collapsed-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kds-collapsed-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--hv-line);
+}
+
+.kds-collapsed-item-pill {
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.69rem;
+  font-weight: 600;
+  background: #f1f5f9;
+  color: var(--hv-ink-2);
+}
+
+.kds-collapsed-item-pill.is-served {
+  background: var(--hv-green-soft);
+  color: var(--hv-green-text);
+  text-decoration: line-through;
+}
+
+.kds-collapsed-item-pill.is-ready_for_hall {
+  background: var(--hv-blue-soft);
+  color: var(--hv-blue-text);
+}
+
+.kds-collapsed-item-pill.is-cooking {
+  background: var(--hv-amber-soft);
+  color: var(--hv-amber-text);
+}
+
+/* Voice Bump Bar */
+.kds-voice-btn.is-listening {
+  background: var(--hv-danger-soft);
+  border-color: var(--hv-danger);
+  color: var(--hv-danger-text);
+}
+
+.kds-voice-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: #f0fdfa;
+  border: 1px solid var(--hv-border-teal);
+  color: #115e59;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.kds-voice-bar.is-listening {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+
+.kds-voice-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.kds-voice-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--hv-primary);
+  flex: none;
+}
+
+.kds-voice-bar.is-listening .kds-voice-dot {
+  background: var(--hv-danger);
+  animation: hvPulse 1s ease-in-out infinite;
+}
+
+.kds-voice-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kds-voice-test-inp {
+  min-height: 30px;
+  width: 220px;
+  max-width: 100%;
+  padding: 4px 9px;
+  font-size: 0.78rem;
+}
+
+@media (max-width: 640px) {
+  .kds-ticket.is-dense .kds-items {
+    grid-template-columns: 1fr;
+  }
+  .kds-voice-test-inp {
+    width: 100%;
+    flex: 1 1 150px;
+  }
+}
+

@@ -1284,3 +1284,80 @@ dialog#dlg-pos-add-item {
   }
 }
 
+/* ==========================================================================
+   Wave-7 QR Payments Verification Badge, Dialog & Party Size Button
+   ========================================================================== */
+.pos-qr-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #d97706;
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.pos-qrpay-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pos-qrpay-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pos-qrpay-status.is-pending_verify {
+  background: var(--hv-amber-soft);
+  border: 1px solid var(--hv-amber-border);
+  color: var(--hv-amber-text);
+}
+
+.pos-qrpay-status.is-verified {
+  background: var(--hv-green-soft);
+  border: 1px solid var(--hv-green-border);
+  color: var(--hv-green-text);
+}
+
+.pos-qrpay-status.is-rejected {
+  background: var(--hv-danger-soft);
+  border: 1px solid var(--hv-danger-border);
+  color: var(--hv-danger-text);
+}
+
+.pos-party-btn {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 0.7rem;
+  border-radius: 999px;
+}
+
+#dlg-qr-payments {
+  width: min(960px, 96vw);
+  max-width: 96vw;
+}
+
+#qrpay-list-wrap td:nth-child(2),
+#qrpay-list-wrap td:nth-child(4),
+#qrpay-list-wrap td:nth-child(5),
+#qrpay-list-wrap td:nth-child(6),
+#qrpay-list-wrap td:nth-child(7),
+#qrpay-list-wrap td:nth-child(8) {
+  white-space: nowrap;
+}
+
+#qrpay-list-wrap td:nth-child(3) {
+  min-width: 112px;
+}
+
+
