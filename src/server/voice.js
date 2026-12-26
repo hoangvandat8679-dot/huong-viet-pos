@@ -243,8 +243,10 @@
      * Computes standard Levenshtein edit distance between two strings.
      */
     function levenshtein(a, b) {
-      const la = a.length;
-      const lb = b.length;
+      const sa = String(a || '').slice(0, 240);
+      const sb = String(b || '').slice(0, 240);
+      const la = sa.length;
+      const lb = sb.length;
       if (la === 0) return lb;
       if (lb === 0) return la;
 
@@ -254,9 +256,9 @@
 
       for (let i = 1; i <= la; i++) {
         curr[0] = i;
-        const ca = a.charCodeAt(i - 1);
+        const ca = sa.charCodeAt(i - 1);
         for (let j = 1; j <= lb; j++) {
-          const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+          const cost = ca === sb.charCodeAt(j - 1) ? 0 : 1;
           const del = prev[j] + 1;
           const ins = curr[j - 1] + 1;
           const sub = prev[j - 1] + cost;
@@ -356,7 +358,8 @@
         confidence = 1,
       } = {}
     ) {
-      const norm = normalizeVi(transcript);
+      const safeTranscript = String(transcript || '').slice(0, 240);
+      const norm = normalizeVi(safeTranscript);
       if (!norm) {
         return { matched: false, reason: 'NO_WAKE_PHRASE' };
       }

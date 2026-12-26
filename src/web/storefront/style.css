@@ -1591,3 +1591,78 @@ dialog.ov-ty-dialog {
 @media (max-width: 480px) {
   .ov-pay-qr-card { grid-template-columns: minmax(0, 1fr); justify-items: center; text-align: center; }
 }
+
+/* Red-Team Wave: Offline / Outbox & Panic Lockdown Banners */
+.ov-net-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  color: #fde68a;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.ov-net-banner[hidden] { display: none !important; }
+.ov-net-banner.is-offline {
+  background: rgba(220, 38, 38, 0.22);
+  border-color: rgba(248, 113, 113, 0.6);
+  color: #fecaca;
+}
+.ov-net-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
+}
+.ov-net-outbox {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.ov-net-retry {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid currentColor;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ov-lockdown-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin: 10px 16px 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(220, 38, 38, 0.2);
+  border: 1px solid rgba(248, 113, 113, 0.65);
+  color: #fee2e2;
+}
+.ov-lockdown-banner[hidden] { display: none !important; }
+.ov-lockdown-body { flex: 1 1 220px; min-width: 0; }
+.ov-lockdown-body strong { display: block; font-size: 0.88rem; color: #fecaca; margin-bottom: 2px; }
+.ov-lockdown-body p { margin: 0; font-size: 0.8rem; line-height: 1.45; color: #fee2e2; }
+.ov-lockdown-call {
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid #fca5a5;
+  background: #b91c1c;
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}

@@ -5,11 +5,294 @@
 (function (global) {
   'use strict';
 
-  const BACKOFF_STEPS = [500, 1000, 2000, 5000];
+  const BACKOFF_STEPS = [500, 1000, 2000, 5000, 10000, 15000];
+  const BACKOFF_MAX_MS = 15000;
   const SOUND_STORAGE_KEY = 'hv-ops-sound';
+  const OUTBOX_STORAGE_KEY = 'hv-ops-outbox';
 
   let currentTimezone = 'Asia/Ho_Chi_Minh';
   let serverOffsetMs = 0;
+  let lastNetBannerStatus = 'online';
+  let activeWsHandle = null;
+  let reAuthInFlight = false;
+  let outboxFlushing = false;
+
+  const AUTH_EXEMPT_401_RE = /^\/api\/(auth\/login|auth\/me|auth\/verify-override|auth\/logout|auth\/demo-hints|clock\/punch)(\?|$)/i;
+
+  function withJitter(ms) {
+    const base = Math.min(BACKOFF_MAX_MS, Math.max(250, Number(ms) || 500));
+    const factor = 0.7 + Math.random() * 0.6; // +/- 30%
+    return Math.min(BACKOFF_MAX_MS, Math.round(base * factor));
+  }
+
+  function newIdempotencyKey(prefix = 'hv') {
+    const safePrefix = String(prefix || 'hv').replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 16) || 'hv';
+    try {
+      if (global.crypto && typeof global.crypto.randomUUID === 'function') {
+        return `${safePrefix}-${global.crypto.randomUUID()}`;
+      }
+    } catch (_) {}
+    const rand = Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 8);
+    return `${safePrefix}-${Date.now().toString(36)}-${rand}`;
+  }
+
+  function localIsoDate(tz, dateInput) {
+    const d = dateInput ? toDate(dateInput) || new Date() : new Date(Date.now() + serverOffsetMs);
+    const zone = tz || currentTimezone || 'Asia/Ho_Chi_Minh';
+    try {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: zone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(d);
+    } catch (_) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+  }
+
+  function isValidHexColor(color, fallback = '#0f766e') {
+    const s = String(color || '').trim();
+    return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : fallback;
+  }
+
+  function emvTag(id, value) {
+    const v = String(value ?? '');
+    return id + String(v.length).padStart(2, '0') + v;
+  }
+
+  function crc16Ccitt(str) {
+    let crc = 0xffff;
+    const s = String(str ?? '');
+    for (let i = 0; i < s.length; i++) {
+      crc ^= s.charCodeAt(i) << 8;
+      for (let j = 0; j < 8; j++) {
+        crc = (crc & 0x8000) !== 0 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+      }
+    }
+    return crc.toString(16).toUpperCase().padStart(4, '0');
+  }
+
+  function buildVietQrPayload(bin, acct, amount, ref) {
+    const b = String(bin || '970436').replace(/\D/g, '') || '970436';
+    const a = String(acct || '0123456789').trim() || '0123456789';
+    const amt = Math.round(Number(amount) || 0);
+    const consumer = emvTag('00', b) + emvTag('01', a);
+    const merchant = emvTag('00', 'A000000727') + emvTag('01', consumer) + emvTag('02', 'QRIBFTTA');
+    const cleanRef = String(ref || '').replace(/[^\w\s-]/g, '').trim().slice(0, 25);
+    const payload =
+      emvTag('00', '01') +
+      emvTag('01', '12') +
+      emvTag('38', merchant) +
+      emvTag('53', '704') +
+      (amt > 0 ? emvTag('54', String(amt)) : '') +
+      emvTag('58', 'VN') +
+      (cleanRef ? emvTag('62', emvTag('08', cleanRef)) : '') +
+      '6304';
+    return payload + crc16Ccitt(payload);
+  }
+
+  function withButtonLock(btn, fn, busyText) {
+    if (typeof fn !== 'function') return Promise.resolve();
+    if (!btn) return Promise.resolve().then(fn);
+    if (btn.dataset.hvBusy === '1' || btn.disabled) return Promise.resolve();
+    btn.dataset.hvBusy = '1';
+    const prevDisabled = btn.disabled;
+    const prevText = busyText !== undefined ? btn.textContent : null;
+    btn.disabled = true;
+    if (busyText !== undefined) btn.textContent = busyText;
+    return Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        delete btn.dataset.hvBusy;
+        btn.disabled = prevDisabled;
+        if (prevText !== null) btn.textContent = prevText;
+      });
+  }
+
+  /* ---------------- Persistent Offline Outbox & Network Banner ---------------- */
+  function readOutbox() {
+    try {
+      const raw = global.localStorage && global.localStorage.getItem(OUTBOX_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function writeOutbox(items) {
+    try {
+      if (global.localStorage) {
+        if (!items.length) global.localStorage.removeItem(OUTBOX_STORAGE_KEY);
+        else global.localStorage.setItem(OUTBOX_STORAGE_KEY, JSON.stringify(items.slice(-30)));
+      }
+    } catch (_) {}
+    renderNetBanner();
+  }
+
+  function addOutboxItem(entry) {
+    if (!entry || !entry.endpoint) return null;
+    const key = entry.idempotencyKey || newIdempotencyKey('ob');
+    const items = readOutbox().filter((x) => x && x.idempotencyKey !== key);
+    const rec = {
+      idempotencyKey: key,
+      endpoint: String(entry.endpoint),
+      method: String(entry.method || 'POST').toUpperCase(),
+      body: entry.body,
+      label: String(entry.label || 'Yêu cầu chờ gửi lại'),
+      createdAt: entry.createdAt || new Date().toISOString(),
+    };
+    items.push(rec);
+    writeOutbox(items);
+    return rec;
+  }
+
+  function removeOutboxItem(idempotencyKey) {
+    writeOutbox(readOutbox().filter((x) => x && x.idempotencyKey !== idempotencyKey));
+  }
+
+  async function flushOutbox() {
+    if (outboxFlushing) return { sent: 0, remaining: readOutbox().length };
+    const queue = readOutbox();
+    if (!queue.length) return { sent: 0, remaining: 0 };
+    outboxFlushing = true;
+    renderNetBanner();
+    let sent = 0;
+    try {
+      for (const item of queue) {
+        try {
+          await api(item.endpoint, {
+            method: item.method || 'POST',
+            body: item.body,
+            headers: { 'Idempotency-Key': item.idempotencyKey },
+          });
+          removeOutboxItem(item.idempotencyKey);
+          sent++;
+        } catch (err) {
+          if (err && (err.status === 0 || err.status === 401 || err.status === 503)) break;
+          if (err && err.status >= 400 && err.status < 500) {
+            // Deterministic rejection; stop auto-retrying this item
+            removeOutboxItem(item.idempotencyKey);
+            toast(`Yêu cầu chờ gửi lại thất bại: ${err.message}`, 'error', 5000);
+          } else {
+            break;
+          }
+        }
+      }
+      if (sent > 0) {
+        toast(`Đã gửi lại thành công ${sent} yêu cầu chờ.`, 'success');
+      }
+    } finally {
+      outboxFlushing = false;
+      renderNetBanner();
+    }
+    return { sent, remaining: readOutbox().length };
+  }
+
+  const outbox = {
+    list: readOutbox,
+    count: () => readOutbox().length,
+    add: addOutboxItem,
+    remove: removeOutboxItem,
+    flush: flushOutbox,
+    clear: () => writeOutbox([]),
+  };
+
+  function ensureNetBanner() {
+    if (typeof document === 'undefined' || !document.body) return null;
+    if (document.body.getAttribute('data-hv-screen') === 'storefront') return null;
+    let el = document.getElementById('hv-net-banner');
+    if (el) return el;
+    el = document.createElement('div');
+    el.id = 'hv-net-banner';
+    el.className = 'hv-net-banner hv-no-print';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    el.hidden = true;
+    el.innerHTML = `
+      <span class="hv-net-banner-dot" aria-hidden="true"></span>
+      <span id="hv-net-banner-text" class="hv-net-banner-text">Đang kết nối lại máy chủ…</span>
+      <span id="hv-net-outbox-badge" class="hv-net-outbox-badge" hidden>0 chờ gửi lại</span>
+      <button type="button" id="hv-net-retry-btn" class="hv-btn hv-btn-xs hv-btn-outline">Thử lại ngay</button>
+    `;
+    const topbar = document.querySelector('.hv-topbar');
+    if (topbar && topbar.parentNode) {
+      topbar.parentNode.insertBefore(el, topbar.nextSibling);
+    } else {
+      document.body.insertBefore(el, document.body.firstChild);
+    }
+    el.querySelector('#hv-net-retry-btn')?.addEventListener('click', () => {
+      if (activeWsHandle && typeof activeWsHandle.reconnect === 'function') {
+        activeWsHandle.reconnect();
+      }
+      if (readOutbox().length > 0) {
+        flushOutbox();
+      } else {
+        get('/api/health').then(() => {
+          setNetworkBannerStatus('online');
+        }).catch(() => {
+          setNetworkBannerStatus('offline');
+        });
+      }
+    });
+    return el;
+  }
+
+  function renderNetBanner() {
+    if (typeof document === 'undefined' || !document.body) return;
+    const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const pendingCount = readOutbox().length;
+    const effective = isBrowserOffline ? 'offline' : lastNetBannerStatus;
+    const show = effective === 'offline' || effective === 'reconnecting' || pendingCount > 0;
+    const el = show ? ensureNetBanner() : document.getElementById('hv-net-banner');
+    if (!el) return;
+    if (!show) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    el.classList.toggle('is-offline', effective === 'offline');
+    el.classList.toggle('is-reconnecting', effective === 'reconnecting');
+    el.classList.toggle('is-outbox-only', effective === 'online' && pendingCount > 0);
+    const txt = el.querySelector('#hv-net-banner-text');
+    const badge = el.querySelector('#hv-net-outbox-badge');
+    const retryBtn = el.querySelector('#hv-net-retry-btn');
+    if (txt) {
+      if (effective === 'offline') {
+        txt.textContent = 'Mất kết nối mạng — dữ liệu có thể chưa cập nhật';
+      } else if (effective === 'reconnecting') {
+        txt.textContent = 'Đang kết nối lại máy chủ…';
+      } else {
+        txt.textContent = outboxFlushing ? 'Đang gửi lại các yêu cầu đang chờ…' : 'Đã kết nối lại — có yêu cầu chờ gửi lại';
+      }
+    }
+    if (badge) {
+      badge.hidden = pendingCount <= 0;
+      badge.textContent = `${pendingCount} chờ gửi lại`;
+    }
+    if (retryBtn) {
+      retryBtn.textContent = effective === 'online' && pendingCount > 0 ? 'Gửi lại' : 'Thử lại ngay';
+      retryBtn.disabled = outboxFlushing;
+    }
+  }
+
+  function setNetworkBannerStatus(nextStatus) {
+    lastNetBannerStatus = nextStatus || 'online';
+    renderNetBanner();
+  }
+
+  if (typeof global.addEventListener === 'function') {
+    global.addEventListener('offline', () => setNetworkBannerStatus('offline'));
+    global.addEventListener('online', () => {
+      if (lastNetBannerStatus === 'offline') setNetworkBannerStatus('reconnecting');
+      if (readOutbox().length > 0) flushOutbox();
+    });
+  }
 
   class HVApiError extends Error {
     constructor(message, { status = 0, code = 'NETWORK_ERROR', details = null, data = null } = {}) {
@@ -93,6 +376,7 @@
     } catch (netErr) {
       if (timer) clearTimeout(timer);
       const isTimeout = netErr && netErr.name === 'AbortError';
+      setNetworkBannerStatus('offline');
       throw new HVApiError(
         isTimeout
           ? 'Yêu cầu quá thời gian phản hồi, vui lòng thử lại'
@@ -101,6 +385,10 @@
       );
     } finally {
       if (timer) clearTimeout(timer);
+    }
+
+    if (lastNetBannerStatus === 'offline') {
+      setNetworkBannerStatus('online');
     }
 
     const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -128,15 +416,31 @@
     }
 
     if (!res.ok || (data && typeof data === 'object' && data.ok === false)) {
+      const errObj = data && typeof data === 'object' && data.error;
       const msg =
-        (data && typeof data === 'object' && data.error) ||
+        (errObj && typeof errObj === 'object' ? errObj.message : errObj) ||
         `Yêu cầu thất bại (HTTP ${res.status})`;
-      throw new HVApiError(msg, {
+      const errCode =
+        (errObj && typeof errObj === 'object' ? errObj.code : null) ||
+        (data && typeof data === 'object' && data.code) ||
+        `HTTP_${res.status}`;
+      const apiErr = new HVApiError(msg, {
         status: res.status,
-        code: (data && typeof data === 'object' && data.code) || `HTTP_${res.status}`,
+        code: errCode,
         details: (data && typeof data === 'object' && data.details) || null,
         data,
       });
+
+      if (
+        res.status === 401 &&
+        !AUTH_EXEMPT_401_RE.test(url) &&
+        !options.skipAuthIntercept &&
+        typeof handleAuthExpired === 'function'
+      ) {
+        handleAuthExpired(apiErr);
+      }
+
+      throw apiErr;
     }
 
     return data;
@@ -158,22 +462,39 @@
     return api(path, Object.assign({}, options, { method: 'PATCH', body }));
   }
 
-  function del(path, bodyOrOptions = {}) {
-    const isOpts =
-      bodyOrOptions &&
-      typeof bodyOrOptions === 'object' &&
-      ('params' in bodyOrOptions ||
-        'query' in bodyOrOptions ||
-        'headers' in bodyOrOptions ||
-        'body' in bodyOrOptions ||
-        'signal' in bodyOrOptions ||
-        'timeoutMs' in bodyOrOptions);
-    if (isOpts) {
-      return api(path, Object.assign({}, bodyOrOptions, { method: 'DELETE' }));
+  const API_OPT_KEYS = new Set(['params', 'query', 'headers', 'body', 'signal', 'timeoutMs', 'skipAuthIntercept']);
+  function del(path, bodyOrOptions = {}, explicitOptions) {
+    if (explicitOptions && typeof explicitOptions === 'object') {
+      return api(path, Object.assign({}, explicitOptions, { method: 'DELETE', body: bodyOrOptions }));
     }
-    const hasBody =
-      bodyOrOptions && typeof bodyOrOptions === 'object' && Object.keys(bodyOrOptions).length > 0;
-    return api(path, { method: 'DELETE', body: hasBody ? bodyOrOptions : undefined });
+    if (!bodyOrOptions || typeof bodyOrOptions !== 'object') {
+      return api(path, { method: 'DELETE' });
+    }
+    const keys = Object.keys(bodyOrOptions);
+    if (!keys.length) return api(path, { method: 'DELETE' });
+    const optsPart = {};
+    const bodyPart = {};
+    let hasOptKey = false;
+    let hasBodyKey = false;
+    for (const k of keys) {
+      if (API_OPT_KEYS.has(k)) {
+        optsPart[k] = bodyOrOptions[k];
+        hasOptKey = true;
+      } else {
+        bodyPart[k] = bodyOrOptions[k];
+        hasBodyKey = true;
+      }
+    }
+    if (hasOptKey && !hasBodyKey) {
+      return api(path, Object.assign({}, optsPart, { method: 'DELETE' }));
+    }
+    return api(
+      path,
+      Object.assign({}, optsPart, {
+        method: 'DELETE',
+        body: hasBodyKey ? bodyPart : optsPart.body,
+      })
+    );
   }
 
   /* ---------------- WebSocket Auto-Reconnecting Client ---------------- */
@@ -212,10 +533,19 @@
       if (options.autoBadge !== false) {
         updateWsDomBadge(nextStatus, options.statusSelector);
       }
+      if (nextStatus === 'online') {
+        setNetworkBannerStatus('online');
+      } else if (nextStatus === 'reconnecting') {
+        setNetworkBannerStatus('reconnecting');
+      } else if (nextStatus === 'offline' && !manuallyClosed) {
+        setNetworkBannerStatus('offline');
+      }
       if (typeof options.onStatusChange === 'function') {
         try {
           options.onStatusChange(nextStatus, { attempt, hasConnectedOnce });
-        } catch (_) {}
+        } catch (err) {
+          console.warn('[HV WS] onStatusChange error:', err);
+        }
       }
     }
 
@@ -225,7 +555,9 @@
         for (const fn of set) {
           try {
             fn(envelope.payload, envelope);
-          } catch (_) {}
+          } catch (err) {
+            console.warn('[HV WS] listener error:', type, err);
+          }
         }
       }
       const wildcard = listeners.get('*');
@@ -233,14 +565,17 @@
         for (const fn of wildcard) {
           try {
             fn(envelope);
-          } catch (_) {}
+          } catch (err) {
+            console.warn('[HV WS] wildcard listener error:', type, err);
+          }
         }
       }
     }
 
     function scheduleReconnect() {
       if (manuallyClosed || reconnectTimer) return;
-      const delay = BACKOFF_STEPS[Math.min(attempt, BACKOFF_STEPS.length - 1)];
+      const baseDelay = BACKOFF_STEPS[Math.min(attempt, BACKOFF_STEPS.length - 1)];
+      const delay = withJitter(baseDelay);
       attempt++;
       setStatus(hasConnectedOnce ? 'reconnecting' : 'connecting');
       reconnectTimer = setTimeout(() => {
@@ -273,12 +608,19 @@
         if (typeof options.onConnect === 'function') {
           try {
             options.onConnect({ isReconnect });
-          } catch (_) {}
+          } catch (err) {
+            console.warn('[HV WS] onConnect error:', err);
+          }
         }
         if (isReconnect && typeof options.onReconnect === 'function') {
           try {
             options.onReconnect();
-          } catch (_) {}
+          } catch (err) {
+            console.warn('[HV WS] onReconnect error:', err);
+          }
+        }
+        if (readOutbox().length > 0) {
+          flushOutbox();
         }
       };
 
@@ -296,24 +638,33 @@
         if (typeof cb === 'function') {
           try {
             cb(envelope);
-          } catch (_) {}
+          } catch (err) {
+            console.warn('[HV WS] onEvent error:', envelope.type, err);
+          }
         }
         if (options.handlers && typeof options.handlers === 'object') {
           const h = options.handlers[envelope.type];
           if (typeof h === 'function') {
             try {
               h(envelope.payload, envelope);
-            } catch (_) {}
+            } catch (err) {
+              console.warn('[HV WS] handler error:', envelope.type, err);
+            }
           }
           if (typeof options.handlers['*'] === 'function') {
             try {
               options.handlers['*'](envelope);
-            } catch (_) {}
+            } catch (err) {
+              console.warn('[HV WS] wildcard handler error:', envelope.type, err);
+            }
           }
         }
         emit(envelope.type, envelope);
         if (envelope.type === 'permissions:updated' && typeof handleLivePermissionsUpdated === 'function') {
           handleLivePermissionsUpdated();
+        }
+        if (envelope.type === 'session:revoked' && typeof handleSessionRevoked === 'function') {
+          handleSessionRevoked(envelope.payload || {});
         }
       };
 
@@ -414,9 +765,13 @@
         return status;
       },
     };
+    activeWsHandle = handle;
     if (typeof global.__HV_REGISTER_DISPOSE__ === 'function') {
       try {
-        global.__HV_REGISTER_DISPOSE__(() => handle.close());
+        global.__HV_REGISTER_DISPOSE__(() => {
+          if (activeWsHandle === handle) activeWsHandle = null;
+          handle.close();
+        });
       } catch (_) {}
     }
     return handle;
@@ -450,24 +805,28 @@
       .trim();
   }
 
-  function imgSrc(key) {
-    if (!key) return '/images/pho_bo.webp';
-    const s = String(key).trim();
-    if (global.IMG && global.IMG[s]) return global.IMG[s];
-    if (/^(https?:|data:|\/)/i.test(s)) return s;
-    if (s.startsWith('images/')) return '/' + s;
-    if (/\.(webp|png|jpe?g|svg|gif)$/i.test(s)) return '/images/' + s;
-    return `/images/${s}.webp`;
-  }
-
   function isSafeImageUrl(url) {
     if (!url || typeof url !== 'string') return false;
     const s = url.trim();
     if (!s) return false;
+    if (s.includes('..') || s.includes('\\')) return false;
     if (/^data:image\/(webp|png|jpeg|jpg);base64,[a-z0-9+/=\s]+$/i.test(s)) return true;
     if (/^\/images\/[^\s<>"']+$/i.test(s)) return true;
     if (/^https?:\/\/[^\s<>"']+$/i.test(s)) return true;
     return false;
+  }
+
+  function imgSrc(key) {
+    if (!key) return '/images/pho_bo.webp';
+    const s = String(key).trim();
+    if (global.IMG && global.IMG[s]) return global.IMG[s];
+    if (/^(https?:|data:|\/)/i.test(s)) {
+      return isSafeImageUrl(s) ? s : '/images/pho_bo.webp';
+    }
+    if (s.includes('..') || s.includes('\\')) return '/images/pho_bo.webp';
+    if (s.startsWith('images/')) return '/' + s;
+    if (/\.(webp|png|jpe?g|gif)$/i.test(s)) return '/images/' + s;
+    return `/images/${s.replace(/[^A-Za-z0-9_/-]/g, '') || 'pho_bo'}.webp`;
   }
 
   function dishImageSrc(dish) {
@@ -1587,12 +1946,68 @@
       if (typeof global.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
         global.dispatchEvent(new CustomEvent('hv:permissions-updated', { detail: updated }));
       }
+      if (!updated && prevStaff && lastRequiredRoles && !isAuthModalOpen()) {
+        showLoginGate(lastRequiredRoles, lastRequiredOpts || {});
+        return;
+      }
       if (updated && prevStaff && lastRequiredOpts && lastRequiredOpts.permission && !can(lastRequiredOpts.permission, updated)) {
         showRoleDeniedGate(updated, lastRequiredRoles || [], lastRequiredOpts);
       }
     } finally {
       permRefreshInFlight = false;
     }
+  }
+
+  async function handleSessionRevoked(payload = {}) {
+    if (reAuthInFlight) return;
+    const targetStaffId = payload && payload.staff_id;
+    if (payload.scope === 'single' && targetStaffId && currentStaff && String(currentStaff.id) !== String(targetStaffId)) {
+      // Wait and verify anyway only if same staff; otherwise ignore
+      return;
+    }
+    reAuthInFlight = true;
+    try {
+      const updated = await me(true);
+      if (!updated) {
+        toast('Phiên đăng nhập của bạn đã bị thu hồi hoặc hết hạn.', 'warn', 5000);
+        if (typeof global.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          global.dispatchEvent(new CustomEvent('hv:session-revoked', { detail: payload }));
+        }
+        if (lastRequiredRoles && !isAuthModalOpen()) {
+          showLoginGate(lastRequiredRoles, lastRequiredOpts || {});
+        }
+      }
+    } finally {
+      reAuthInFlight = false;
+    }
+  }
+
+  function handleAuthExpired(err) {
+    if (reAuthInFlight) return;
+    if (typeof document === 'undefined' || !document.body) return;
+    const screen = document.body.getAttribute('data-hv-screen') || '';
+    if (screen === 'storefront' || screen === 'clock') return;
+    if (isAuthModalOpen()) return;
+    reAuthInFlight = true;
+    try {
+      const hadStaff = Boolean(currentStaff);
+      currentStaff = null;
+      staffPillMenuOpen = false;
+      emitAuthChange();
+      if (hadStaff) {
+        toast((err && err.message) || 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.', 'warn', 5000);
+      }
+      if (typeof global.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        global.dispatchEvent(new CustomEvent('hv:auth-expired', { detail: { error: err } }));
+      }
+      if (lastRequiredRoles) {
+        Promise.resolve(requireRole(lastRequiredRoles, lastRequiredOpts || {})).finally(() => {
+          reAuthInFlight = false;
+        });
+        return;
+      }
+    } catch (_) {}
+    reAuthInFlight = false;
   }
 
   function emitAuthChange() {
@@ -1627,15 +2042,18 @@
   async function me(force = false) {
     if (!force && currentStaff) return currentStaff;
     try {
-      const res = await get('/api/auth/me');
+      const res = await get('/api/auth/me', undefined, { skipAuthIntercept: true });
       if (res && res.serverTime) syncServerTime(res.serverTime);
       if (res && res.authenticated && res.staff) {
         currentStaff = res.staff;
       } else {
         currentStaff = null;
       }
-    } catch (_) {
-      currentStaff = null;
+    } catch (err) {
+      // Do NOT clear currentStaff on transient network errors (status === 0)
+      if (!err || err.status === 401 || err.status === 403) {
+        currentStaff = null;
+      }
     }
     emitAuthChange();
     return currentStaff;
@@ -1662,7 +2080,7 @@
     staffPillMenuOpen = false;
     emitAuthChange();
     if (opts.reprompt !== false && lastRequiredRoles) {
-      await requireRole(lastRequiredRoles);
+      await requireRole(lastRequiredRoles, lastRequiredOpts || {});
     } else if (opts.reload) {
       try { global.location.reload(); } catch (_) {}
     }
@@ -2508,6 +2926,15 @@
     isSafeImageUrl,
     dishImageSrc,
     escapeHtml,
+    isValidHexColor,
+    newIdempotencyKey,
+    localIsoDate,
+    emvTag,
+    crc16Ccitt,
+    buildVietQrPayload,
+    withButtonLock,
+    outbox,
+    setNetworkBannerStatus,
     extractModifiers,
     renderItemCustomizationHtml,
     renderAllergenBadgesHtml,

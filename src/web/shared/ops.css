@@ -241,14 +241,16 @@ a {
   z-index: 40;
   flex: none;
   min-height: var(--hv-topbar-h);
-  padding: 6px 16px;
+  padding: 6px 14px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: nowrap;
+  gap: 6px 10px;
+  flex-wrap: wrap;
   background: #ffffff;
   border-bottom: 1px solid var(--hv-line);
   box-shadow: var(--hv-shadow-xs);
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .hv-topbar-brand {
@@ -310,6 +312,7 @@ a {
   border: 1px solid #e2e8f0;
   overflow-x: auto;
   scrollbar-width: none;
+  flex: 0 0 auto;
   min-width: 0;
   max-width: 100%;
 }
@@ -319,13 +322,13 @@ a {
 }
 
 .hv-screen-nav a {
-  padding: 5px 10px;
+  padding: 5px 9px;
   min-height: 30px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   border-radius: 7px;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 500;
   color: var(--hv-muted);
   white-space: nowrap;
@@ -349,15 +352,18 @@ a {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-  flex: none;
+  justify-content: flex-end;
+  gap: 5px;
+  flex-wrap: wrap;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .hv-topbar-end .hv-btn-sm {
-  padding: 5px 10px;
-  font-size: 0.76rem;
-  min-height: 32px;
+  padding: 5px 9px;
+  font-size: 0.74rem;
+  min-height: 30px;
 }
 
 /* Live WebSocket Connection Indicator */
@@ -2316,6 +2322,84 @@ dialog.hv-auth-dialog {
   border-color: #b45309;
   background: #fde68a;
   color: #78350f;
+}
+
+/* ==========================================================================
+   Red-Team Wave: Persistent Offline / Reconnecting Banner & Outbox Strip
+   ========================================================================== */
+.hv-btn-xs {
+  padding: 3px 9px;
+  min-height: 26px;
+  font-size: 0.72rem;
+  border-radius: 6px;
+}
+
+.hv-net-banner {
+  position: sticky;
+  top: var(--hv-topbar-h);
+  z-index: 39;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 7px 14px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border-bottom: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.hv-net-banner[hidden] {
+  display: none !important;
+}
+
+.hv-net-banner.is-offline {
+  background: #fef2f2;
+  border-bottom-color: #dc2626;
+  color: #991b1b;
+}
+
+.hv-net-banner.is-reconnecting {
+  background: #fffbeb;
+  border-bottom-color: #d97706;
+  color: #92400e;
+}
+
+.hv-net-banner.is-outbox-only {
+  background: #f0fdfa;
+  border-bottom-color: #0f766e;
+  color: #115e59;
+}
+
+.hv-net-banner-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
+}
+
+.hv-net-outbox-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+@media (max-width: 1480px) {
+  .hv-role-tag {
+    display: none;
+  }
+}
+
+@media print {
+  #hv-net-banner,
+  .hv-net-banner {
+    display: none !important;
+  }
 }
 
 

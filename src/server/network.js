@@ -75,6 +75,7 @@ const PUBLIC_EXACT_ASSETS = new Set([
 
 const PUBLIC_READ_APIS = new Set([
   '/api/health',
+  '/api/ready',
   '/api/bootstrap',
   '/api/menu',
   '/api/tables/public',

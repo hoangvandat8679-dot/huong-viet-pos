@@ -53,7 +53,21 @@
     qrPayPendingCount: 0,
     payAtTableTtsEnabled: true,
     busy: false,
+    busyKeys: new Set(),
+    idemKeys: new Map(),
   };
+
+  function getPosIdemKey(bucket, sig) {
+    const prev = state.idemKeys.get(bucket);
+    if (prev && prev.sig === sig && prev.key) return prev.key;
+    const key = HV.newIdempotencyKey ? HV.newIdempotencyKey(`pos-${bucket}`) : `pos-${bucket}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
+    state.idemKeys.set(bucket, { sig, key });
+    return key;
+  }
+
+  function clearPosIdemKey(bucket) {
+    state.idemKeys.delete(bucket);
+  }
 
   const dom = {
     alertsStrip: document.getElementById('pos-alerts-strip'),
@@ -1022,25 +1036,31 @@
     }));
 
     state.busy = true;
+    if (dom.btnConfirmStaged) dom.btnConfirmStaged.disabled = true;
+    let endpoint = '/api/orders';
+    let payload;
+    if (state.activeOrder && state.activeOrder.status === 'open') {
+      endpoint = `/api/orders/${state.activeOrder.id}/items`;
+      payload = { items: itemsPayload };
+    } else if (state.selection.kind === 'table') {
+      payload = {
+        table_code: state.selection.tableCode,
+        source: 'pos',
+        items: itemsPayload,
+      };
+    } else {
+      payload = {
+        order_type: 'takeaway',
+        source: 'pos',
+        items: itemsPayload,
+      };
+    }
+    const idemKey = getPosIdemKey('stage', JSON.stringify({ endpoint, payload }));
     try {
-      let res;
-      if (state.activeOrder && state.activeOrder.status === 'open') {
-        res = await HV.post(`/api/orders/${state.activeOrder.id}/items`, { items: itemsPayload });
-      } else if (state.selection.kind === 'table') {
-        res = await HV.post('/api/orders', {
-          table_code: state.selection.tableCode,
-          source: 'pos',
-          items: itemsPayload,
-        });
-      } else {
-        res = await HV.post('/api/orders', {
-          order_type: 'takeaway',
-          source: 'pos',
-          items: itemsPayload,
-        });
-        if (res && res.order) {
-          state.selection = { kind: 'takeaway', orderId: res.order.id };
-        }
+      const res = await HV.post(endpoint, payload, { headers: { 'Idempotency-Key': idemKey } });
+      clearPosIdemKey('stage');
+      if (state.selection.kind !== 'table' && !(state.activeOrder && state.activeOrder.status === 'open') && res && res.order) {
+        state.selection = { kind: 'takeaway', orderId: res.order.id };
       }
       if (res && res.order) upsertOpenOrder(res.order);
       const countAdded = state.stagedItems.reduce((a, s) => a + s.qty, 0);
@@ -1051,9 +1071,22 @@
       closeDialog(dom.dlgAddItem);
       HV.toast(`Đã thêm ${countAdded} món vào ${targetLabel}`, 'success');
     } catch (err) {
-      HV.toast(err.message || 'Không thể thêm món vào đơn', 'error');
+      if (err && err.status === 0 && HV.outbox) {
+        HV.outbox.add({
+          idempotencyKey: idemKey,
+          endpoint,
+          method: 'POST',
+          body: payload,
+          label: `Thêm ${state.stagedItems.length} món`,
+        });
+        HV.toast('Mất mạng — đơn thêm món đã lưu chờ gửi lại (chống trùng).', 'warn', 5000);
+      } else {
+        clearPosIdemKey('stage');
+        HV.toast(err.message || 'Không thể thêm món vào đơn', 'error');
+      }
     } finally {
       state.busy = false;
+      if (dom.btnConfirmStaged) dom.btnConfirmStaged.disabled = state.stagedItems.length === 0;
     }
   }
 
@@ -1267,8 +1300,11 @@
     const label = (document.getElementById('shopen-label')?.value || '').trim() || 'Ca thu ngân';
     const note = (document.getElementById('shopen-note')?.value || '').trim();
     const { counts, total } = readDenomCounts('shopen-denom-grid');
-    const manualVal = Math.max(0, Math.round(Number(document.getElementById('shopen-cash')?.value) || 0));
-    const opening_cash = manualVal > 0 ? manualVal : total;
+    const rawManual = String(document.getElementById('shopen-cash')?.value ?? '').trim();
+    const opening_cash =
+      rawManual !== '' && Number.isFinite(Number(rawManual))
+        ? Math.max(0, Math.round(Number(rawManual)))
+        : total;
     const btn = document.getElementById('btn-confirm-shift-open');
     if (btn) btn.disabled = true;
     try {
@@ -1526,30 +1562,44 @@
     if (!state.selection) {
       state.selection = { kind: 'takeaway_draft' };
     }
+    const lockKey = `add:${dishId}:${state.activeOrder ? state.activeOrder.id : state.selection.kind}`;
+    if (state.busyKeys.has(lockKey)) return;
+    state.busyKeys.add(lockKey);
     const instant = Boolean(dom.instantServe && dom.instantServe.checked);
+    const idemKey = HV.newIdempotencyKey ? HV.newIdempotencyKey('pos-add') : `pos-add-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
     try {
       if (state.activeOrder && state.activeOrder.status === 'open') {
-        const res = await HV.post(`/api/orders/${state.activeOrder.id}/items`, {
-          items: [{ item_id: dishId, qty: 1, instant_serve: instant }],
-        });
+        const res = await HV.post(
+          `/api/orders/${state.activeOrder.id}/items`,
+          { items: [{ item_id: dishId, qty: 1, instant_serve: instant }] },
+          { headers: { 'Idempotency-Key': idemKey } }
+        );
         if (res && res.order) upsertOpenOrder(res.order);
       } else if (state.selection.kind === 'table') {
-        const res = await HV.post('/api/orders', {
-          table_code: state.selection.tableCode,
-          source: 'pos',
-          items: [{ item_id: dishId, qty: 1, instant_serve: instant }],
-        });
+        const res = await HV.post(
+          '/api/orders',
+          {
+            table_code: state.selection.tableCode,
+            source: 'pos',
+            items: [{ item_id: dishId, qty: 1, instant_serve: instant }],
+          },
+          { headers: { 'Idempotency-Key': idemKey } }
+        );
         if (res && res.order) {
           upsertOpenOrder(res.order);
           const t = state.tables.find((x) => String(x.code) === String(state.selection.tableCode));
           if (t && t.status === 'empty') t.status = 'occupied';
         }
       } else {
-        const res = await HV.post('/api/orders', {
-          order_type: 'takeaway',
-          source: 'pos',
-          items: [{ item_id: dishId, qty: 1, instant_serve: instant }],
-        });
+        const res = await HV.post(
+          '/api/orders',
+          {
+            order_type: 'takeaway',
+            source: 'pos',
+            items: [{ item_id: dishId, qty: 1, instant_serve: instant }],
+          },
+          { headers: { 'Idempotency-Key': idemKey } }
+        );
         if (res && res.order) {
           state.selection = { kind: 'takeaway', orderId: res.order.id };
           upsertOpenOrder(res.order);
@@ -1558,11 +1608,15 @@
       renderAll();
     } catch (err) {
       HV.toast(err.message || 'Không thể thêm món vào đơn', 'error');
+    } finally {
+      state.busyKeys.delete(lockKey);
     }
   }
 
   async function handleLineDelta(itemId, delta) {
     if (!state.activeOrder) return;
+    const lockKey = `delta:${itemId}`;
+    if (state.busyKeys.has(lockKey)) return;
     const line = (state.activeOrder.items || []).find((i) => Number(i.id) === Number(itemId));
     if (!line) return;
     const nextQty = Number(line.qty || 1) + delta;
@@ -1570,6 +1624,7 @@
       openVoidModal(itemId);
       return;
     }
+    state.busyKeys.add(lockKey);
     try {
       const res = await HV.patch(`/api/order-items/${encodeURIComponent(itemId)}`, {
         qty: nextQty,
@@ -1578,6 +1633,8 @@
       renderAll();
     } catch (err) {
       HV.toast(err.message || 'Không thể cập nhật số lượng món', 'error');
+    } finally {
+      state.busyKeys.delete(lockKey);
     }
   }
 
@@ -1649,9 +1706,16 @@
     if (!state.activeOrder) return;
     const discount_type = dom.discountType.value === 'percent' ? 'percent' : 'amount';
     const rawVal = Number(dom.discountValue.value);
-    const discount_value = Number.isFinite(rawVal) && rawVal >= 0 ? rawVal : 0;
-    const service_rate = Number(dom.serviceRate.value) || 0;
-    const vat_rate = Number(dom.vatRate.value) || 0;
+    const discount_value =
+      Number.isFinite(rawVal) && rawVal >= 0
+        ? discount_type === 'percent'
+          ? Math.min(100, rawVal)
+          : Math.round(rawVal)
+        : 0;
+    const rawSvc = Number(dom.serviceRate.value);
+    const service_rate = Number.isFinite(rawSvc) ? Math.min(100, Math.max(0, rawSvc)) : 0;
+    const rawVat = Number(dom.vatRate.value);
+    const vat_rate = Number.isFinite(rawVat) ? Math.min(100, Math.max(0, rawVat)) : 0;
 
     const curTot = getTotals(state.activeOrder);
     const effPct =
@@ -1735,9 +1799,12 @@
 
   async function submitMoveTable(e) {
     e.preventDefault();
-    if (!state.activeOrder) return;
+    if (!state.activeOrder || state.busyKeys.has('move')) return;
     const target = dom.moveSelect.value;
     if (!target) return;
+    state.busyKeys.add('move');
+    const submitBtn = e.submitter || dom.dlgMove?.querySelector('button[type="button"].hv-btn-primary');
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const res = await HV.post(`/api/orders/${state.activeOrder.id}/move-table`, {
         target_table_code: target,
@@ -1750,6 +1817,9 @@
       HV.toast(`Đã chuyển đơn sang Bàn ${target}`, 'success');
     } catch (err) {
       HV.toast(err.message || 'Không thể chuyển bàn', 'error');
+    } finally {
+      state.busyKeys.delete('move');
+      if (submitBtn) submitBtn.disabled = false;
     }
   }
 
@@ -1778,9 +1848,12 @@
 
   async function submitMergeTable(e) {
     e.preventDefault();
-    if (!state.activeOrder) return;
+    if (!state.activeOrder || state.busyKeys.has('merge')) return;
     const target = dom.mergeSelect.value;
     if (!target) return;
+    state.busyKeys.add('merge');
+    const submitBtn = e.submitter || dom.dlgMerge?.querySelector('button[type="button"].hv-btn-primary');
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const res = await HV.post(`/api/orders/${state.activeOrder.id}/merge-table`, {
         target_table_code: target,
@@ -1793,12 +1866,15 @@
       HV.toast(`Đã gộp đơn vào Bàn ${target}`, 'success');
     } catch (err) {
       HV.toast(err.message || 'Không thể gộp bàn', 'error');
+    } finally {
+      state.busyKeys.delete('merge');
+      if (submitBtn) submitBtn.disabled = false;
     }
   }
 
   async function submitCancelOrder(e) {
     e.preventDefault();
-    if (!state.activeOrder) return;
+    if (!state.activeOrder || state.busyKeys.has('cancel-order')) return;
     const reason = dom.cancelOrderReason.value.trim() || 'Thu ngân huỷ đơn';
     const overrideReason = `Huỷ toàn bộ đơn ${state.activeOrder.order_code || ''} — ${reason}`;
 
@@ -1811,6 +1887,9 @@
       return HV.post(`/api/orders/${state.activeOrder.id}/cancel`, payload);
     };
 
+    state.busyKeys.add('cancel-order');
+    const submitBtn = e.submitter || dom.dlgCancelOrder?.querySelector('.hv-btn-danger');
+    if (submitBtn) submitBtn.disabled = true;
     try {
       try {
         await sendCancel(overridePin);
@@ -1828,6 +1907,9 @@
       HV.toast('Đã huỷ đơn hàng và giải phóng bàn', 'info');
     } catch (err) {
       HV.toast(err.message || 'Không thể huỷ đơn', 'error');
+    } finally {
+      state.busyKeys.delete('cancel-order');
+      if (submitBtn) submitBtn.disabled = false;
     }
   }
 
@@ -1883,14 +1965,18 @@
       sub += price * q;
     }
     const tot = getTotals(state.activeOrder);
-    const svc = Math.round(sub * (tot.service_rate / 100));
-    const vat = Math.round((sub + svc) * (tot.vat_rate / 100));
-    dom.splitPreviewTotal.textContent = HV.vnd(sub + svc + vat);
+    const fullSub = Math.max(0, Number(tot.subtotal) || 0);
+    const fullDisc = Math.max(0, Number(tot.discount_amount) || 0);
+    const discShare = fullSub > 0 && fullDisc > 0 ? Math.min(sub, Math.round((fullDisc * sub) / fullSub)) : 0;
+    const afterDisc = Math.max(0, sub - discShare);
+    const svc = Math.round(afterDisc * (tot.service_rate / 100));
+    const vat = Math.round((afterDisc + svc) * (tot.vat_rate / 100));
+    dom.splitPreviewTotal.textContent = HV.vnd(afterDisc + svc + vat);
   }
 
   async function submitSplitBill(e) {
     e.preventDefault();
-    if (!state.activeOrder) return;
+    if (!state.activeOrder || state.busyKeys.has('split')) return;
     const picked = [];
     for (const row of dom.splitTbody.querySelectorAll('tr[data-item-id]')) {
       const cb = row.querySelector('.split-cb');
@@ -1906,13 +1992,21 @@
       return;
     }
     const tot = getTotals(state.activeOrder);
+    const splitPayload = {
+      items: picked,
+      vat_rate: tot.vat_rate,
+      service_rate: tot.service_rate,
+      payment_method: state.splitMethod,
+    };
+    const idemKey = getPosIdemKey('split', JSON.stringify({ id: state.activeOrder.id, splitPayload }));
+    state.busyKeys.add('split');
+    const submitBtn = e.submitter || dom.dlgSplit?.querySelector('.hv-btn-primary');
+    if (submitBtn) submitBtn.disabled = true;
     try {
-      const res = await HV.post(`/api/orders/${state.activeOrder.id}/split-checkout`, {
-        items: picked,
-        vat_rate: tot.vat_rate,
-        service_rate: tot.service_rate,
-        payment_method: state.splitMethod,
+      const res = await HV.post(`/api/orders/${state.activeOrder.id}/split-checkout`, splitPayload, {
+        headers: { 'Idempotency-Key': idemKey },
       });
+      clearPosIdemKey('split');
       closeDialog(dom.dlgSplit);
       await loadPosBootstrap();
       if (res && res.invoice) {
@@ -1920,7 +2014,11 @@
       }
       HV.toast('Đã thanh toán phần tách hoá đơn', 'success');
     } catch (err) {
+      if (!err || err.status !== 0) clearPosIdemKey('split');
       HV.toast(err.message || 'Không thể tách hoá đơn', 'error');
+    } finally {
+      state.busyKeys.delete('split');
+      if (submitBtn) submitBtn.disabled = false;
     }
   }
 
@@ -1932,6 +2030,7 @@
 
   function openCheckoutModal() {
     if (!state.activeOrder) return;
+    clearPosIdemKey('checkout');
     const tot = getTotals(state.activeOrder);
     const hasUnserved = orderHasUnservedItems(state.activeOrder);
     state.payMethod = 'cash';
@@ -1942,13 +2041,14 @@
     syncCheckoutMethodUi();
     updateCashChangePreview();
 
-    if (window.HVQR) {
+    if (window.HVQR && typeof window.HVQR.toSVG === 'function') {
       const bank = state.storeSettings || state.settings || {};
       const bankName = bank.bank_name || '';
-      const bankAcc = bank.bank_account || '';
+      const bankAcc = bank.bank_account_no || bank.bank_account || '';
+      const bankBin = bank.bank_bin || '970436';
       const bankHolder = bank.bank_holder || '';
       const qrText = bankAcc
-        ? `VIETQR|${bank.bank_bin || bankName}|${bankAcc}|${tot.grand_total}|${state.activeOrder.order_code}`
+        ? HV.buildVietQrPayload(bankBin, bankAcc, tot.grand_total, state.activeOrder.order_code)
         : `HUONGVIET|ORDER:${state.activeOrder.order_code}|VND:${tot.grand_total}`;
       dom.checkoutQrSvg.innerHTML = window.HVQR.toSVG(qrText, { ecc: 'M', margin: 4, size: 176 });
       if (dom.checkoutBankInfo) {
@@ -1965,6 +2065,8 @@
           dom.checkoutBankInfo.innerHTML = '';
         }
       }
+    } else if (dom.checkoutQrSvg) {
+      dom.checkoutQrSvg.innerHTML = '<span class="hv-muted" style="font-size:0.78rem;">Không tải được bộ tạo mã QR</span>';
     }
     openDialog(dom.dlgCheckout);
   }
@@ -1986,7 +2088,7 @@
     dom.checkoutChangeDue.textContent = diff >= 0 ? HV.vnd(diff) : `Thiếu ${HV.vnd(Math.abs(diff))}`;
   }
 
-  async function executeCheckout(unservedAction = null) {
+  async function executeCheckout(unservedAction = null, reconcileQrPayments = false) {
     if (!state.activeOrder || state.busy) return;
     const orderToPay = state.activeOrder;
     const tot = getTotals(orderToPay);
@@ -2004,11 +2106,21 @@
       service_rate: tot.service_rate,
       vat_rate: tot.vat_rate,
     };
+    if (reconcileQrPayments === true) {
+      body.reconcile_qr_payments = true;
+    }
     if (state.payMethod === 'cash') {
-      const rawCash = Number(dom.cashTendered.value);
-      body.cash_tendered = Number.isFinite(rawCash) && rawCash > 0 ? Math.round(rawCash) : tot.grand_total;
-      if (body.cash_tendered < tot.grand_total && !unservedAction) {
+      const rawStr = String(dom.cashTendered.value ?? '').trim();
+      const rawCash = rawStr === '' ? NaN : Number(rawStr);
+      if (!Number.isFinite(rawCash) || rawCash < 0) {
+        HV.toast('Vui lòng nhập số tiền khách đưa hợp lệ', 'error');
+        dom.cashTendered.focus();
+        return;
+      }
+      body.cash_tendered = Math.round(rawCash);
+      if (body.cash_tendered < tot.grand_total && unservedAction !== 'cancel_unserved') {
         HV.toast('Số tiền khách đưa nhỏ hơn tổng cần thanh toán', 'error');
+        dom.cashTendered.focus();
         return;
       }
     }
@@ -2016,9 +2128,20 @@
       body.unserved_action = unservedAction;
     }
 
+    const idemKey = getPosIdemKey('checkout', JSON.stringify({ id: orderToPay.id, body }));
+    const btnConfirm = document.getElementById('btn-confirm-checkout');
+    const btnServeAll = document.getElementById('btn-unserved-serve-all');
+    const btnCancelUn = document.getElementById('btn-unserved-cancel');
+    let retryReconcile = false;
     state.busy = true;
+    if (btnConfirm) btnConfirm.disabled = true;
+    if (btnServeAll) btnServeAll.disabled = true;
+    if (btnCancelUn) btnCancelUn.disabled = true;
     try {
-      const res = await HV.post(`/api/orders/${orderToPay.id}/checkout`, body);
+      const res = await HV.post(`/api/orders/${orderToPay.id}/checkout`, body, {
+        headers: { 'Idempotency-Key': idemKey },
+      });
+      clearPosIdemKey('checkout');
       closeDialog(dom.dlgCheckout);
       const inv = (res && res.invoice) || res;
       if (state.selection && state.selection.kind === 'takeaway') {
@@ -2039,12 +2162,43 @@
     } catch (err) {
       if (err && err.code === 'UNSERVED_ITEMS') {
         dom.checkoutUnservedBox.hidden = false;
-        document.getElementById('btn-confirm-checkout').hidden = true;
+        if (btnConfirm) btnConfirm.hidden = true;
+      } else if (err && err.code === 'QR_PAYMENT_EXISTS' && !reconcileQrPayments) {
+        clearPosIdemKey('checkout');
+        const details =
+          (err.details && typeof err.details === 'object' ? err.details : null) ||
+          (err.data && err.data.details && typeof err.data.details === 'object' ? err.data.details : null) ||
+          (err.data && err.data.error && err.data.error.details && typeof err.data.error.details === 'object'
+            ? err.data.error.details
+            : null);
+        const verifiedTotal = Number(details && details.verifiedTotal);
+        const verifiedCount = Number(details && details.verifiedCount);
+        const summaryLine =
+          Number.isFinite(verifiedTotal) && verifiedTotal > 0
+            ? `Đơn hàng này đã có ${verifiedCount > 0 ? `${verifiedCount} giao dịch ` : ''}VietQR đã xác nhận với tổng ${HV.vnd(verifiedTotal)}.`
+            : (err.message || 'Đơn hàng này đã có thanh toán VietQR đã xác nhận tại bàn.');
+        const confirmed = window.confirm(
+          `${summaryLine}\n\n` +
+          `Để tránh thu trùng tiền của khách, vui lòng kiểm tra lại các khoản VietQR đã nhận trước khi chốt hoá đơn.\n\n` +
+          `Bạn đã đối soát và muốn tiếp tục xác nhận thanh toán đơn này?`
+        );
+        if (confirmed) {
+          retryReconcile = true;
+        } else {
+          HV.toast('Đã giữ lại đơn hàng để bạn đối soát thanh toán VietQR.', 'info');
+        }
       } else {
+        if (!err || err.status !== 0) clearPosIdemKey('checkout');
         HV.toast(err.message || 'Không thể hoàn tất thanh toán', 'error');
       }
     } finally {
       state.busy = false;
+      if (btnConfirm) btnConfirm.disabled = false;
+      if (btnServeAll) btnServeAll.disabled = false;
+      if (btnCancelUn) btnCancelUn.disabled = false;
+    }
+    if (retryReconcile) {
+      return executeCheckout(unservedAction, true);
     }
   }
 
@@ -2460,6 +2614,9 @@
       HV.toast('Tài khoản của bạn chưa được cấp quyền duyệt/từ chối đơn QR.', 'warn');
       return;
     }
+    const lockKey = `qrappr:${orderId}`;
+    if (state.busyKeys.has(lockKey)) return;
+    state.busyKeys.add(lockKey);
     try {
       const endpoint = action === 'approve'
         ? `/api/orders/${encodeURIComponent(orderId)}/approve-qr`
@@ -2477,6 +2634,8 @@
     } catch (err) {
       HV.toast(err.message || 'Không thể xử lý duyệt đơn QR', 'error');
       await loadPosBootstrap();
+    } finally {
+      state.busyKeys.delete(lockKey);
     }
   }
 
@@ -3115,6 +3274,9 @@
       HV.toast('Tài khoản của bạn chưa được cấp quyền xác nhận chuyển khoản QR.', 'warn');
       return;
     }
+    const lockKey = `qrpay:${id}`;
+    if (state.busyKeys.has(lockKey)) return;
+    state.busyKeys.add(lockKey);
     try {
       if (action === 'verify') {
         const res = await HV.post(`/api/pos/qr-payments/${encodeURIComponent(id)}/verify`, {});
@@ -3132,6 +3294,8 @@
       await Promise.all([loadQrPayments(), loadPosBootstrap()]);
     } catch (err) {
       HV.toast((err && err.message) || 'Không thể xử lý xác nhận QR', 'error');
+    } finally {
+      state.busyKeys.delete(lockKey);
     }
   }
 
@@ -3333,7 +3497,9 @@
         'reservation:created'(payload) {
           const r = (payload && payload.reservation) || payload;
           if (r && r.id) {
-            state.reservations.push(r);
+            const idx = state.reservations.findIndex((x) => Number(x.id) === Number(r.id));
+            if (idx >= 0) state.reservations[idx] = r;
+            else state.reservations.push(r);
             renderAll();
           }
         },

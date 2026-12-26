@@ -24,10 +24,13 @@ services:
       INTERNAL_PORT: "8081"
       INTERNAL_ALLOWED_CIDRS: "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7"
       TRUST_PROXY: "1"
+      TRUSTED_PROXY_HOPS: "1"
       HV_DEMO_HINTS: "0"
       HV_DB_PATH: "/app/data/huong-viet.db"
       # Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
       HV_QR_SECRET: "${HV_QR_SECRET:?Set HV_QR_SECRET in .env before starting}"
+      # Optional VietQR/SePay bank webhook secret (empty keeps webhook disabled with HTTP 503)
+      HV_VIETQR_WEBHOOK_SECRET: "${HV_VIETQR_WEBHOOK_SECRET:-}"
     ports:
       # Bind strictly to loopback — reverse proxy / tunnel handles ingress
       - "127.0.0.1:8080:8080"

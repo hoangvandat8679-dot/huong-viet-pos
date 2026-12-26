@@ -7,7 +7,7 @@
    ========================================================================== */
 
 const crypto = require('node:crypto');
-const { isSafeSameOrigin } = require('./security');
+const { isSafeSameOrigin, getClientIp } = require('./security');
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const OPCODE_CONT = 0x0;
@@ -19,6 +19,8 @@ const OPCODE_PONG = 0xa;
 
 const MAX_FRAME_BYTES = 1 * 1024 * 1024;   // 1 MiB inbound single-frame limit
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024; // 2 MiB inbound fragmented-message limit
+const DEFAULT_MAX_CLIENTS = 500;
+const DEFAULT_MAX_CLIENTS_PER_IP = 50;
 
 const STAFF_ONLY_PREFIXES = [
   'audit:',
@@ -35,8 +37,16 @@ const STAFF_ONLY_PREFIXES = [
   'shift:',
   'shifts:',
   'invoice:',
+  'invoices:',
   'reservation:',
   'reservations:',
+  'payment:',
+  'group:',
+  'permissions:',
+  'item:',
+  'settings:',
+  'tables:',
+  'session:',
 ];
 
 function isStaffOnlyEvent(type) {
@@ -95,7 +105,15 @@ function isValidEchoCloseCode(code) {
  * @param {(client: object, msg: any) => void} [options.onMessage]
  * @param {(req: import('node:http').IncomingMessage) => object|null} [options.verifyUpgrade]
  */
-function createWsHub({ server, path: wsPath = '/ws', heartbeatMs = 25000, onMessage, verifyUpgrade } = {}) {
+function createWsHub({
+  server,
+  path: wsPath = '/ws',
+  heartbeatMs = 25000,
+  maxClients = Math.max(10, Number(process.env.WS_MAX_CLIENTS) || DEFAULT_MAX_CLIENTS),
+  maxPerIp = Math.max(5, Number(process.env.WS_MAX_CLIENTS_PER_IP) || DEFAULT_MAX_CLIENTS_PER_IP),
+  onMessage,
+  verifyUpgrade,
+} = {}) {
   const clients = new Set();
   let nextClientId = 1;
   let attachedServer = null;
@@ -350,6 +368,22 @@ function createWsHub({ server, path: wsPath = '/ws', heartbeatMs = 25000, onMess
       return;
     }
 
+    const clientIp = getClientIp(req);
+    if (clients.size >= maxClients) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    let ipCount = 0;
+    for (const c of clients) {
+      if (!c.closed && c.ip === clientIp) ipCount++;
+    }
+    if (ipCount >= maxPerIp) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
     let auth = null;
     if (typeof verifyUpgrade === 'function') {
       try {
@@ -378,6 +412,7 @@ function createWsHub({ server, path: wsPath = '/ws', heartbeatMs = 25000, onMess
     const client = {
       id: nextClientId++,
       socket,
+      ip: clientIp,
       rx: Buffer.alloc(0),
       fragments: [],
       fragmentBytes: 0,
@@ -451,6 +486,49 @@ function createWsHub({ server, path: wsPath = '/ws', heartbeatMs = 25000, onMess
     return delivered;
   }
 
+  function disconnectByTokenHash(tokenHash, payload = null) {
+    if (!tokenHash) return 0;
+    const targetHash = String(tokenHash);
+    let kicked = 0;
+    for (const client of [...clients]) {
+      if (client.tokenHash && client.tokenHash === targetHash) {
+        if (payload) send(client, 'session:revoked', payload);
+        closeClient(client, 4401, 'Session revoked');
+        kicked++;
+      }
+    }
+    return kicked;
+  }
+
+  function disconnectByStaffId(staffId, { keepTokenHash = '', payload = null } = {}) {
+    if (staffId === null || staffId === undefined) return 0;
+    const targetId = String(staffId);
+    const keep = keepTokenHash ? String(keepTokenHash) : '';
+    let kicked = 0;
+    for (const client of [...clients]) {
+      if (client.staffId !== null && String(client.staffId) === targetId) {
+        if (keep && client.tokenHash === keep) continue;
+        if (payload) send(client, 'session:revoked', payload);
+        closeClient(client, 4401, 'Session revoked');
+        kicked++;
+      }
+    }
+    return kicked;
+  }
+
+  function disconnectAllStaff({ keepTokenHash = '', payload = null } = {}) {
+    const keep = keepTokenHash ? String(keepTokenHash) : '';
+    let kicked = 0;
+    for (const client of [...clients]) {
+      if (!client.isStaff) continue;
+      if (keep && client.tokenHash === keep) continue;
+      if (payload) send(client, 'session:revoked', payload);
+      closeClient(client, 4401, 'Session revoked');
+      kicked++;
+    }
+    return kicked;
+  }
+
   function close() {
     clearInterval(heartbeatInterval);
     if (attachedServer) {
@@ -470,6 +548,9 @@ function createWsHub({ server, path: wsPath = '/ws', heartbeatMs = 25000, onMess
     handleUpgrade,
     broadcast,
     send,
+    disconnectByTokenHash,
+    disconnectByStaffId,
+    disconnectAllStaff,
     clients,
     getClientCount: () => clients.size,
     close,

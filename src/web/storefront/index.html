@@ -453,7 +453,20 @@
         <em class="ov-qbadge" id="ov-cart-badge">0</em>
       </button>
     </div>
+    <div id="ov-net-banner" class="ov-net-banner" role="status" aria-live="polite" hidden>
+      <span class="ov-net-dot" aria-hidden="true"></span>
+      <span id="ov-net-text">Đang kết nối lại máy chủ…</span>
+      <span id="ov-net-outbox" class="ov-net-outbox" hidden>0 chờ gửi lại</span>
+      <button type="button" id="ov-net-retry" class="ov-net-retry">Thử lại</button>
+    </div>
   </header>
+  <div id="ov-lockdown-banner" class="ov-lockdown-banner" role="alert" hidden>
+    <div class="ov-lockdown-body">
+      <strong>Tạm ngưng nhận đơn QR trực tuyến</strong>
+      <p id="ov-lockdown-msg">Nhà hàng tạm ngưng nhận đơn QR trực tuyến. Quý khách vui lòng gọi nhân viên tại bàn để được hỗ trợ ngay.</p>
+    </div>
+    <button type="button" class="ov-lockdown-call" id="ov-lockdown-call">Gọi phục vụ</button>
+  </div>
   <div class="ov-body">
     <div class="ov-main">
       <div class="ov-tools">

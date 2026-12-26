@@ -18,8 +18,8 @@ order.huongviet.example {
 	@blocked_internal {
 		path_regexp ^/(kitchen|bep|hall|pos|thanh-toan|admin|quan-tri|clock|cham-cong)(/|$)
 		path_regexp ^/(kitchen|hall|pos|admin|clock)\.(html|css|js)$
-		path_regexp ^/api/(auth|admin|staff|shifts|reports|invoices|drawer)(/|$)
-		path_regexp ^/api/orders/[^/]+/(approve-qr|reject-qr)$
+		path_regexp ^/api/(auth|admin|staff|shifts|reports|invoices|drawer|stations|kitchen|pos)(/|$)
+		path_regexp ^/api/orders/[^/]+/(approve-qr|reject-qr|items)$
 	}
 	respond @blocked_internal "Not Found" 404
 

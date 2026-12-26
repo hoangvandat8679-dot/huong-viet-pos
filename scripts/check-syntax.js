@@ -53,13 +53,13 @@ if (!fs.existsSync(storefrontHtmlPath)) {
   }
 }
 
-// 3. Verify 0 <button type="submit"> across all HTML files in src/web/
+// 3. Verify 0 <button type="submit"> / <input type="submit"> across all HTML files in src/web/
 const htmlFiles = walk(path.join(ROOT, 'src', 'web'), ['.html']);
 for (const file of htmlFiles) {
   const html = fs.readFileSync(file, 'utf8');
-  const submits = html.match(/<button\b[^>]*\btype=["']submit["']/gi) || [];
+  const submits = html.match(/<(?:button|input)\b[^>]*\btype=["']submit["']/gi) || [];
   if (submits.length > 0) {
-    errors.push(`Found ${submits.length} <button type="submit"> in ${path.relative(ROOT, file)}`);
+    errors.push(`Found ${submits.length} submit control(s) (<button|input type="submit">) in ${path.relative(ROOT, file)}`);
   }
 }
 

@@ -6,6 +6,7 @@
    Fallback: Atomic pure-JS relational JSON store (${dbPath}.json)
    ========================================================================== */
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { normalizeAllergens } = require('./modifiers');
@@ -52,6 +53,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   thank_you_note: '',
   thank_you_voucher_code: 'CAMON10',
   thank_you_show_voucher: '1',
+  // Emergency panic lockdown (Contract #5)
+  panic_lockdown_enabled: '0',
+  panic_lockdown_message: 'Nhà hàng tạm ngưng nhận đơn QR trực tuyến. Quý khách vui lòng gọi nhân viên tại bàn để được hỗ trợ ngay.',
 });
 
 const SEED_KITCHEN_STATIONS = Object.freeze([
@@ -1013,6 +1017,7 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
+PRAGMA journal_size_limit = 67108864;
 
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -1498,10 +1503,22 @@ CREATE TABLE IF NOT EXISTS qr_payments (
   verified_by_name TEXT DEFAULT NULL
 );
 
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  key TEXT PRIMARY KEY,
+  method TEXT NOT NULL,
+  path TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  response_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  expires_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_guest_sess_table ON table_guest_sessions(table_code, id ASC);
 CREATE INDEX IF NOT EXISTS idx_guest_sess_order ON table_guest_sessions(order_id);
 CREATE INDEX IF NOT EXISTS idx_qr_pay_order ON qr_payments(order_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_qr_pay_status ON qr_payments(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_idempotency_expires ON idempotency_keys(expires_at);
 `;
 
 function sqlVal(v) {
@@ -1762,57 +1779,78 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     if (!shCols2.includes('opening_denominations_json')) rawDb.exec("ALTER TABLE shifts ADD COLUMN opening_denominations_json TEXT NOT NULL DEFAULT '{}'");
     if (!shCols2.includes('closing_denominations_json')) rawDb.exec("ALTER TABLE shifts ADD COLUMN closing_denominations_json TEXT NOT NULL DEFAULT '{}'");
   } catch (_) {}
-  try {
-    const oiSqlRow = rawDb.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'order_items'").get();
-    if (oiSqlRow && typeof oiSqlRow.sql === 'string' && !oiSqlRow.sql.includes('pending_approval')) {
-      rawDb.exec('PRAGMA foreign_keys = OFF;');
-      rawDb.exec('BEGIN;');
-      try {
-        rawDb.exec(`
-          CREATE TABLE order_items_new (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-            round_no INTEGER NOT NULL DEFAULT 1 CHECK (round_no >= 1),
-            item_id TEXT DEFAULT NULL REFERENCES menu_items(id) ON DELETE SET NULL,
-            dish_name TEXT NOT NULL,
-            portion TEXT NOT NULL DEFAULT '1 phần',
-            image_key TEXT NOT NULL DEFAULT 'pho_bo',
-            image_url TEXT DEFAULT NULL,
-            allergens TEXT NOT NULL DEFAULT '[]',
-            is_cutout INTEGER NOT NULL DEFAULT 0 CHECK (is_cutout IN (0, 1)),
-            tab TEXT NOT NULL DEFAULT '',
-            cat TEXT NOT NULL DEFAULT '',
-            unit_price INTEGER NOT NULL CHECK (unit_price >= 0),
-            qty INTEGER NOT NULL CHECK (qty >= 1),
-            note TEXT NOT NULL DEFAULT '',
-            custom_note TEXT NOT NULL DEFAULT '',
-            modifiers_json TEXT NOT NULL DEFAULT '[]',
-            round_note TEXT NOT NULL DEFAULT '',
-            source TEXT NOT NULL DEFAULT 'qr' CHECK (source IN ('qr', 'pos', 'reservation')),
-            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending_approval', 'pending', 'cooking', 'ready_for_hall', 'served', 'cancelled')),
-            cancel_reason TEXT NOT NULL DEFAULT '',
-            ordered_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-            cooking_at TEXT DEFAULT NULL,
-            ready_at TEXT DEFAULT NULL,
-            served_at TEXT DEFAULT NULL,
-            cancelled_at TEXT DEFAULT NULL
-          );
-          INSERT INTO order_items_new (id, order_id, round_no, item_id, dish_name, portion, image_key, image_url, allergens, is_cutout, tab, cat, unit_price, qty, note, custom_note, modifiers_json, round_note, source, status, cancel_reason, ordered_at, cooking_at, ready_at, served_at, cancelled_at)
-            SELECT id, order_id, round_no, item_id, dish_name, portion, image_key, image_url, allergens, is_cutout, tab, cat, unit_price, qty, note, custom_note, modifiers_json, round_note, source, status, cancel_reason, ordered_at, cooking_at, ready_at, served_at, cancelled_at FROM order_items;
-          DROP TABLE order_items;
-          ALTER TABLE order_items_new RENAME TO order_items;
-          CREATE INDEX IF NOT EXISTS idx_order_items_order_round ON order_items(order_id, round_no);
-          CREATE INDEX IF NOT EXISTS idx_order_items_status ON order_items(status);
-        `);
-        rawDb.exec('COMMIT;');
-      } catch (migErr) {
-        try { rawDb.exec('ROLLBACK;'); } catch (_) {}
-        throw migErr;
-      } finally {
-        rawDb.exec('PRAGMA foreign_keys = ON;');
-      }
+  const oiSqlRow = rawDb.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'order_items'").get();
+  if (oiSqlRow && typeof oiSqlRow.sql === 'string' && !oiSqlRow.sql.includes('pending_approval')) {
+    const existingCols = rawDb.prepare("PRAGMA table_info('order_items')").all().map((c) => c.name);
+    const targetCols = [
+      'id', 'order_id', 'round_no', 'item_id', 'dish_name', 'portion', 'image_key',
+      'image_url', 'allergens', 'is_cutout', 'tab', 'cat', 'unit_price', 'qty',
+      'note', 'custom_note', 'modifiers_json', 'round_note', 'source', 'status',
+      'cancel_reason', 'guest_session_id', 'guest_label',
+      'ordered_at', 'cooking_at', 'ready_at', 'served_at', 'cancelled_at',
+    ];
+    const copyCols = targetCols.filter((c) => existingCols.includes(c));
+    const colList = copyCols.join(', ');
+    rawDb.exec('PRAGMA foreign_keys = OFF;');
+    rawDb.exec('BEGIN;');
+    try {
+      rawDb.exec(`
+        CREATE TABLE order_items_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+          round_no INTEGER NOT NULL DEFAULT 1 CHECK (round_no >= 1),
+          item_id TEXT DEFAULT NULL REFERENCES menu_items(id) ON DELETE SET NULL,
+          dish_name TEXT NOT NULL,
+          portion TEXT NOT NULL DEFAULT '1 phần',
+          image_key TEXT NOT NULL DEFAULT 'pho_bo',
+          image_url TEXT DEFAULT NULL,
+          allergens TEXT NOT NULL DEFAULT '[]',
+          is_cutout INTEGER NOT NULL DEFAULT 0 CHECK (is_cutout IN (0, 1)),
+          tab TEXT NOT NULL DEFAULT '',
+          cat TEXT NOT NULL DEFAULT '',
+          unit_price INTEGER NOT NULL CHECK (unit_price >= 0),
+          qty INTEGER NOT NULL CHECK (qty >= 1),
+          note TEXT NOT NULL DEFAULT '',
+          custom_note TEXT NOT NULL DEFAULT '',
+          modifiers_json TEXT NOT NULL DEFAULT '[]',
+          round_note TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'qr' CHECK (source IN ('qr', 'pos', 'reservation')),
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending_approval', 'pending', 'cooking', 'ready_for_hall', 'served', 'cancelled')),
+          cancel_reason TEXT NOT NULL DEFAULT '',
+          guest_session_id INTEGER DEFAULT NULL,
+          guest_label TEXT DEFAULT NULL,
+          ordered_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          cooking_at TEXT DEFAULT NULL,
+          ready_at TEXT DEFAULT NULL,
+          served_at TEXT DEFAULT NULL,
+          cancelled_at TEXT DEFAULT NULL
+        );
+        INSERT INTO order_items_new (${colList})
+          SELECT ${colList} FROM order_items;
+        DROP TABLE order_items;
+        ALTER TABLE order_items_new RENAME TO order_items;
+        CREATE INDEX IF NOT EXISTS idx_order_items_order_round ON order_items(order_id, round_no);
+        CREATE INDEX IF NOT EXISTS idx_order_items_status ON order_items(status);
+      `);
+      rawDb.exec('COMMIT;');
+    } catch (migErr) {
+      try { rawDb.exec('ROLLBACK;'); } catch (_) {}
+      console.error('[Hương Việt][DB] Lỗi migration order_items:', migErr && migErr.message ? migErr.message : migErr);
+      throw migErr;
+    } finally {
+      rawDb.exec('PRAGMA foreign_keys = ON;');
     }
-  } catch (_) {}
+  }
+  // Defensive post-migration ensure for DBs previously damaged by older order_items_new rebuild
+  {
+    const finalOiCols = rawDb.prepare("PRAGMA table_info('order_items')").all().map((c) => c.name);
+    if (!finalOiCols.includes('guest_session_id')) {
+      rawDb.exec('ALTER TABLE order_items ADD COLUMN guest_session_id INTEGER DEFAULT NULL');
+    }
+    if (!finalOiCols.includes('guest_label')) {
+      rawDb.exec('ALTER TABLE order_items ADD COLUMN guest_label TEXT DEFAULT NULL');
+    }
+  }
 
   let txDepth = 0;
 
@@ -3031,10 +3069,20 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
 
   function insertStaff(data, nowIso = new Date().toISOString()) {
     const staff_code = String(data.staff_code || nextStaffCode()).trim().toUpperCase();
-    const rawPin = data.pin || data.demo_pin || DEMO_STAFF_PINS[staff_code] || '123456';
-    const hashed = data.pin_hash && data.pin_salt
-      ? { hash: data.pin_hash, salt: data.pin_salt }
-      : hashPin(rawPin);
+    let hashed;
+    let generated_pin = null;
+    if (data.pin_hash && data.pin_salt) {
+      hashed = { hash: data.pin_hash, salt: data.pin_salt };
+    } else if (data.pin !== undefined && data.pin !== null && String(data.pin).trim() !== '') {
+      hashed = hashPin(String(data.pin).trim());
+    } else if (data.demo_pin) {
+      hashed = hashPin(String(data.demo_pin).trim());
+    } else if (data.auto_pin) {
+      generated_pin = String(crypto.randomInt(100000, 1000000));
+      hashed = hashPin(generated_pin);
+    } else {
+      throw new Error('Staff PIN is required (provide pin or set auto_pin: true)');
+    }
     const customJson = typeof data.custom_permissions_json === 'string'
       ? data.custom_permissions_json
       : JSON.stringify(parseCustomPermissionsJson(data.custom_permissions));
@@ -3180,6 +3228,70 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       nowIso,
       Number(staffId)
     );
+    return Number(info.changes);
+  }
+
+  function listActiveSessions(callerTokenHash = '') {
+    const nowIso = new Date().toISOString();
+    const rows = allStmt(
+      `SELECT ss.token_hash, ss.staff_id, ss.staff_code, ss.role, ss.ip_address, ss.user_agent, ss.created_at, ss.expires_at,
+              s.name AS staff_name, s.active AS staff_active
+         FROM staff_sessions ss
+         LEFT JOIN staff s ON s.id = ss.staff_id
+        WHERE ss.revoked_at IS NULL AND ss.expires_at > ?
+        ORDER BY ss.created_at DESC`,
+      nowIso
+    );
+    return rows.map((r) => {
+      const ref = String(r.token_hash || '').slice(0, 12);
+      return {
+        id: ref,
+        session_ref: ref,
+        staff_id: r.staff_id,
+        staff_code: r.staff_code || '',
+        staff_name: r.staff_name || r.staff_code || '',
+        role: r.role || 'hall',
+        ip_address: r.ip_address || '',
+        user_agent: r.user_agent || '',
+        created_at: r.created_at,
+        last_seen_at: r.created_at,
+        expires_at: r.expires_at,
+        is_current: Boolean(callerTokenHash && r.token_hash === callerTokenHash),
+        _token_hash: r.token_hash,
+      };
+    });
+  }
+
+  function getSessionByRef(sessionRef) {
+    const ref = String(sessionRef || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{8,64}$/.test(ref)) return null;
+    const row = getStmt(
+      'SELECT * FROM staff_sessions WHERE substr(token_hash, 1, ?) = ? AND revoked_at IS NULL LIMIT 1',
+      ref.length,
+      ref
+    );
+    return normRow(row);
+  }
+
+  function revokeSessionByRef(sessionRef, nowIso = new Date().toISOString()) {
+    const sess = getSessionByRef(sessionRef);
+    if (!sess) return null;
+    const ok = revokeSession(sess.token_hash, nowIso);
+    return ok ? sess : null;
+  }
+
+  function revokeAllSessions({ keepTokenHash = '', nowIso = new Date().toISOString() } = {}) {
+    const keep = String(keepTokenHash || '');
+    const info = keep
+      ? runStmt(
+          'UPDATE staff_sessions SET revoked_at = ? WHERE token_hash != ? AND revoked_at IS NULL',
+          nowIso,
+          keep
+        )
+      : runStmt(
+          'UPDATE staff_sessions SET revoked_at = ? WHERE revoked_at IS NULL',
+          nowIso
+        );
     return Number(info.changes);
   }
 
@@ -3563,27 +3675,40 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     }
     const endBound = shift.closed_at || null;
     const rows = endBound
-      ? allStmt('SELECT payment_method, grand_total FROM invoices WHERE paid_at >= ? AND paid_at <= ?', shift.opened_at, endBound)
-      : allStmt('SELECT payment_method, grand_total FROM invoices WHERE paid_at >= ?', shift.opened_at);
+      ? allStmt('SELECT payment_method, grand_total, status, adjusted_total, refunded_total FROM invoices WHERE paid_at >= ? AND paid_at <= ?', shift.opened_at, endBound)
+      : allStmt('SELECT payment_method, grand_total, status, adjusted_total, refunded_total FROM invoices WHERE paid_at >= ?', shift.opened_at);
     let total_cash = 0;
+    let gross_cash = 0;
     let total_transfer = 0;
     let total_card = 0;
+    let invoice_count = 0;
     for (const r of rows) {
-      const amt = Number(r.grand_total) || 0;
-      if (r.payment_method === 'cash') total_cash += amt;
-      else if (r.payment_method === 'transfer') total_transfer += amt;
-      else if (r.payment_method === 'card') total_card += amt;
+      const orig = Number(r.grand_total) || 0;
+      if (r.payment_method === 'cash') gross_cash += orig;
+      if (r.status === 'voided') continue;
+      const net =
+        r.adjusted_total !== null && r.adjusted_total !== undefined
+          ? Math.max(0, Number(r.adjusted_total) || 0)
+          : Math.max(0, orig - (Number(r.refunded_total) || 0));
+      invoice_count++;
+      if (r.payment_method === 'cash') total_cash += net;
+      else if (r.payment_method === 'transfer') total_transfer += net;
+      else if (r.payment_method === 'card') total_card += net;
     }
-    const movements = listCashMovements({ shift_id: shift.id, limit: 100 });
+    const mvSums = allStmt(
+      'SELECT kind, COALESCE(SUM(amount), 0) AS total FROM cash_movements WHERE shift_id = ? GROUP BY kind',
+      Number(shift.id)
+    );
     let cash_in = 0;
     let cash_out = 0;
     let safe_drop = 0;
-    for (const mv of movements) {
-      const amt = Number(mv.amount) || 0;
-      if (mv.kind === 'cash_in') cash_in += amt;
-      else if (mv.kind === 'cash_out') cash_out += amt;
-      else if (mv.kind === 'safe_drop') safe_drop += amt;
+    for (const s of mvSums) {
+      const amt = Number(s.total) || 0;
+      if (s.kind === 'cash_in') cash_in += amt;
+      else if (s.kind === 'cash_out') cash_out += amt;
+      else if (s.kind === 'safe_drop') safe_drop += amt;
     }
+    const movements = listCashMovements({ shift_id: shift.id, limit: 100 });
     const adjRows = allStmt(
       "SELECT refund_amount, refund_method FROM invoice_adjustments WHERE shift_id = ? AND refund_method = 'cash'",
       Number(shift.id)
@@ -3593,7 +3718,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       cash_refunds += Number(a.refund_amount) || 0;
     }
     const opening_cash = Number(shift.opening_cash) || 0;
-    const expected_cash = opening_cash + total_cash + cash_in - cash_out - safe_drop - cash_refunds;
+    const expected_cash = opening_cash + gross_cash + cash_in - cash_out - safe_drop - cash_refunds;
     const drawer_events = listDrawerEvents({ shift_id: shift.id, limit: 50 });
     return {
       opening_cash,
@@ -3605,7 +3730,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       safe_drop,
       cash_refunds,
       grand_total: total_cash + total_transfer + total_card,
-      invoice_count: rows.length,
+      invoice_count,
       expected_cash,
       movements,
       drawer_events,
@@ -4131,7 +4256,280 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     }
   });
 
+  function ping() {
+    const r = getStmt('SELECT 1 AS ok');
+    return Boolean(r && Number(r.ok) === 1);
+  }
+
+  function runIntegrityCheck() {
+    const checked_at = new Date().toISOString();
+    const verRow = getStmt('SELECT sqlite_version() AS v');
+    const sqlite_version = verRow ? String(verRow.v) : 'unknown';
+    const icRows = allStmt('PRAGMA integrity_check');
+    const integrity_messages = icRows.map((r) => String(r.integrity_check ?? Object.values(r)[0] ?? ''));
+    const integrity = integrity_messages.length === 1 && integrity_messages[0].toLowerCase() === 'ok'
+      ? 'ok'
+      : integrity_messages[0] || 'error';
+    const fkRows = allStmt('PRAGMA foreign_key_check');
+    const foreign_key_issues = fkRows.map((r) => ({
+      table: r.table,
+      rowid: r.rowid,
+      parent: r.parent,
+      fkid: r.fkid,
+    }));
+    let db_size_bytes = 0;
+    let wal_size_bytes = 0;
+    if (dbPath && dbPath !== ':memory:') {
+      try {
+        if (fs.existsSync(dbPath)) db_size_bytes = fs.statSync(dbPath).size;
+      } catch (_) {}
+      try {
+        const walPath = `${dbPath}-wal`;
+        if (fs.existsSync(walPath)) wal_size_bytes = fs.statSync(walPath).size;
+      } catch (_) {}
+    }
+    return {
+      ok: integrity === 'ok' && foreign_key_issues.length === 0,
+      storage: 'sqlite',
+      sqlite_version,
+      integrity,
+      integrity_messages,
+      foreign_key_issues,
+      db_size_bytes,
+      wal_size_bytes,
+      checked_at,
+    };
+  }
+
+  function pruneExpiredIdempotencyKeys(nowIso = new Date().toISOString()) {
+    try {
+      const info = runStmt('DELETE FROM idempotency_keys WHERE expires_at <= ?', String(nowIso));
+      return Number(info.changes) || 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function getIdempotencyKey(key) {
+    if (!key) return null;
+    const nowIso = new Date().toISOString();
+    const row = getStmt(
+      'SELECT * FROM idempotency_keys WHERE key = ? AND expires_at > ?',
+      String(key),
+      nowIso
+    );
+    return normRow(row);
+  }
+
+  function saveIdempotencyKey({ key, method, path: reqPath, request_hash, status_code, response_json, created_at, expires_at }) {
+    const nowIso = created_at || new Date().toISOString();
+    const expIso = expires_at || new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+    runStmt(
+      'INSERT OR REPLACE INTO idempotency_keys (key, method, path, request_hash, status_code, response_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      String(key),
+      String(method).toUpperCase(),
+      String(reqPath),
+      String(request_hash),
+      Math.round(Number(status_code) || 200),
+      typeof response_json === 'string' ? response_json : JSON.stringify(response_json),
+      nowIso,
+      expIso
+    );
+  }
+
+  const BACKUP_TABLE_MAP = [
+    ['tables', 'tables'],
+    ['kitchen_stations', 'kitchen_stations'],
+    ['menu_items', 'menu_items'],
+    ['ingredients', 'ingredients'],
+    ['dish_recipes', 'dish_recipes'],
+    ['inventory_logs', 'inventory_logs'],
+    ['staff', 'staff'],
+    ['role_permissions', 'role_permissions'],
+    ['attendance_logs', 'attendance_logs'],
+    ['customers', 'customers'],
+    ['promotions', 'promotions'],
+    ['shifts', 'shifts'],
+    ['cash_movements', 'cash_movements'],
+    ['drawer_events', 'drawer_events'],
+    ['reservations', 'reservations'],
+    ['orders', 'orders'],
+    ['order_items', 'order_items'],
+    ['invoices', 'invoices'],
+    ['invoice_items', 'invoice_items'],
+    ['invoice_adjustments', 'invoice_adjustments'],
+    ['qr_payments', 'qr_payments'],
+    ['alerts', 'service_alerts'],
+    ['modifier_overrides', 'modifier_overrides'],
+    ['table_guest_sessions', 'table_guest_sessions'],
+    ['audit_logs', 'audit_logs'],
+  ];
+
+  function exportFullBackup({ includeAuth = false } = {}) {
+    const data = {
+      settings: getSettings(),
+    };
+    for (const [exportKey, sqlTable] of BACKUP_TABLE_MAP) {
+      const rows = allStmt(`SELECT * FROM ${sqlTable}`);
+      if (exportKey === 'staff' && !includeAuth) {
+        data[exportKey] = rows.map(({ pin_hash: _ph, pin_salt: _ps, ...rest }) => rest);
+      } else {
+        data[exportKey] = rows;
+      }
+    }
+    return data;
+  }
+
+  function createSqliteSnapshot(destPath) {
+    const safeDest = String(destPath || '').trim();
+    if (!safeDest) throw new Error('Snapshot destination path is required');
+    fs.mkdirSync(path.dirname(safeDest), { recursive: true });
+    if (fs.existsSync(safeDest)) fs.unlinkSync(safeDest);
+    const escaped = safeDest.replace(/'/g, "''");
+    rawDb.exec(`VACUUM INTO '${escaped}';`);
+    return safeDest;
+  }
+
+  function restoreFullBackup(data, { nowIso = new Date().toISOString() } = {}) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      const err = new Error('Dữ liệu khôi phục (data) phải là một object hợp lệ');
+      err.code = 'INVALID_BACKUP_DATA';
+      err.status = 400;
+      throw err;
+    }
+    if (data.settings !== undefined && (!data.settings || typeof data.settings !== 'object' || Array.isArray(data.settings))) {
+      const err = new Error('Trường settings trong bản sao lưu phải là một object hợp lệ');
+      err.code = 'INVALID_BACKUP_DATA';
+      err.status = 400;
+      throw err;
+    }
+    for (const [exportKey] of BACKUP_TABLE_MAP) {
+      if (data[exportKey] === undefined) continue;
+      if (!Array.isArray(data[exportKey])) {
+        const err = new Error(`Bảng "${exportKey}" trong bản sao lưu phải là một mảng hợp lệ`);
+        err.code = 'INVALID_BACKUP_DATA';
+        err.status = 400;
+        throw err;
+      }
+      for (let i = 0; i < data[exportKey].length; i++) {
+        const rawRow = data[exportKey][i];
+        if (!rawRow || typeof rawRow !== 'object' || Array.isArray(rawRow)) {
+          const err = new Error(`Dòng ${i} của bảng "${exportKey}" không phải là object hợp lệ`);
+          err.code = 'INVALID_BACKUP_DATA';
+          err.status = 400;
+          throw err;
+        }
+      }
+    }
+    if (Array.isArray(data.staff)) {
+      const hasActiveOwner = data.staff.some(
+        (s) => s && String(s.role || '').toLowerCase() === 'owner' && Number(s.active ?? 1) !== 0
+      );
+      if (!hasActiveOwner) {
+        const err = new Error('Bản sao lưu phải có ít nhất 1 tài khoản Chủ quán (owner) đang hoạt động');
+        err.code = 'INVALID_BACKUP_DATA';
+        err.status = 400;
+        throw err;
+      }
+    }
+    const counts = {};
+    // Preserve existing staff auth hashes/salts when backup omits them
+    const existingStaffRows = allStmt('SELECT id, staff_code, pin_hash, pin_salt FROM staff');
+    const authById = new Map();
+    const authByCode = new Map();
+    for (const r of existingStaffRows) {
+      authById.set(Number(r.id), r);
+      if (r.staff_code) authByCode.set(String(r.staff_code).toUpperCase(), r);
+    }
+
+    rawDb.exec('PRAGMA foreign_keys = OFF;');
+    rawDb.exec('BEGIN IMMEDIATE;');
+    try {
+      // Allow restoring audit_logs inside this owner-authorized restore transaction only
+      rawDb.exec('DROP TRIGGER IF EXISTS trg_audit_no_update;');
+      rawDb.exec('DROP TRIGGER IF EXISTS trg_audit_no_delete;');
+
+      if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
+        runStmt('DELETE FROM settings');
+        const mergedSettings = Object.assign({}, DEFAULT_SETTINGS, data.settings);
+        const insSet = rawDb.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)');
+        let sCount = 0;
+        for (const [k, v] of Object.entries(mergedSettings)) {
+          if (v === undefined) continue;
+          insSet.run(String(k), String(v ?? ''), nowIso);
+          sCount++;
+        }
+        counts.settings = sCount;
+      }
+
+      for (const [exportKey, sqlTable] of BACKUP_TABLE_MAP) {
+        if (!Array.isArray(data[exportKey])) continue;
+        const tblCols = rawDb.prepare(`PRAGMA table_info('${sqlTable}')`).all().map((c) => c.name);
+        if (tblCols.length === 0) continue;
+        runStmt(`DELETE FROM ${sqlTable}`);
+        const rows = data[exportKey];
+        let inserted = 0;
+        if (rows.length > 0) {
+          const placeholders = tblCols.map(() => '?').join(', ');
+          const ins = rawDb.prepare(
+            `INSERT INTO ${sqlTable} (${tblCols.join(', ')}) VALUES (${placeholders})`
+          );
+          for (let i = 0; i < rows.length; i++) {
+            const rawRow = rows[i];
+            const row = Object.assign({}, rawRow);
+            if (exportKey === 'staff' && (!row.pin_hash || !row.pin_salt)) {
+              const prev =
+                (row.id !== undefined && authById.get(Number(row.id))) ||
+                (row.staff_code && authByCode.get(String(row.staff_code).toUpperCase())) ||
+                null;
+              if (prev && prev.pin_hash && prev.pin_salt) {
+                row.pin_hash = prev.pin_hash;
+                row.pin_salt = prev.pin_salt;
+              } else {
+                const { hash, salt } = hashPin(String(crypto.randomInt(100000, 1000000)));
+                row.pin_hash = hash;
+                row.pin_salt = salt;
+                row.must_change_pin = 1;
+              }
+            }
+            const vals = tblCols.map((col) => {
+              const v = row[col];
+              if (v === undefined) return null;
+              if (typeof v === 'boolean') return v ? 1 : 0;
+              if (v !== null && typeof v === 'object') return JSON.stringify(v);
+              return v;
+            });
+            ins.run(...vals);
+            inserted++;
+          }
+        }
+        counts[exportKey] = inserted;
+      }
+
+      rawDb.exec(`
+        CREATE TRIGGER IF NOT EXISTS trg_audit_no_update BEFORE UPDATE ON audit_logs BEGIN SELECT RAISE(ABORT, 'audit_logs is append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS trg_audit_no_delete BEFORE DELETE ON audit_logs BEGIN SELECT RAISE(ABORT, 'audit_logs is append-only'); END;
+      `);
+      rawDb.exec('COMMIT;');
+    } catch (err) {
+      try { rawDb.exec('ROLLBACK;'); } catch (_) {}
+      try {
+        rawDb.exec(`
+          CREATE TRIGGER IF NOT EXISTS trg_audit_no_update BEFORE UPDATE ON audit_logs BEGIN SELECT RAISE(ABORT, 'audit_logs is append-only'); END;
+          CREATE TRIGGER IF NOT EXISTS trg_audit_no_delete BEFORE DELETE ON audit_logs BEGIN SELECT RAISE(ABORT, 'audit_logs is append-only'); END;
+        `);
+      } catch (_) {}
+      throw err;
+    } finally {
+      rawDb.exec('PRAGMA foreign_keys = ON;');
+    }
+    return counts;
+  }
+
   function close() {
+    try {
+      rawDb.exec('PRAGMA wal_checkpoint(PASSIVE);');
+    } catch (_) {}
     try {
       rawDb.close();
     } catch (_) {}
@@ -4215,6 +4613,18 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     revokeSession,
     revokeOtherSessionsForStaff,
     revokeAllSessionsForStaff,
+    listActiveSessions,
+    getSessionByRef,
+    revokeSessionByRef,
+    revokeAllSessions,
+    ping,
+    runIntegrityCheck,
+    getIdempotencyKey,
+    saveIdempotencyKey,
+    pruneExpiredIdempotencyKeys,
+    exportFullBackup,
+    createSqliteSnapshot,
+    restoreFullBackup,
     listLiveAttendance,
     getOpenAttendanceForStaff,
     getAttendanceById,
@@ -4331,91 +4741,103 @@ function createJsonFallbackStore(dbPath, seedNow) {
       modifier_overrides: [],
       dish_recipes: [],
       audit_logs: [],
+      idempotency_keys: [],
     };
   }
 
   let state = emptyState();
   if (jsonPath && fs.existsSync(jsonPath)) {
+    let parsed;
     try {
-      const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-      if (parsed && typeof parsed === 'object') {
-        const base = emptyState();
-        state = Object.assign(base, parsed);
-        state.seq = Object.assign(emptyState().seq, parsed.seq || {});
-        if (Array.isArray(state.tables)) {
-          state.tables = state.tables.map((t) =>
-            t ? Object.assign({}, t, { qr_token_version: t.qr_token_version || 1 }) : t
-          );
-        }
-        if (Array.isArray(state.invoices)) {
-          state.invoices = state.invoices.map((inv) =>
-            inv
-              ? Object.assign({}, inv, {
-                  status: inv.status || 'paid',
-                  adjusted_total: inv.adjusted_total ?? null,
-                  refunded_total: inv.refunded_total ?? 0,
-                })
-              : inv
-          );
-        }
-        if (Array.isArray(state.shifts)) {
-          state.shifts = state.shifts.map((sh) =>
-            sh
-              ? Object.assign({}, sh, {
-                  opening_denominations_json: sh.opening_denominations_json || '{}',
-                  closing_denominations_json: sh.closing_denominations_json || '{}',
-                })
-              : sh
-          );
-        }
-        if (Array.isArray(state.menu_items)) {
-          state.menu_items = state.menu_items.map((m) =>
-            m
-              ? Object.assign({}, m, {
-                  image_url: m.image_url ?? null,
-                  allergens: normalizeAllergens(
-                    m.allergens !== undefined ? m.allergens : SEED_DISH_ALLERGENS[m.id] || []
-                  ),
-                  station_id: m.station_id || inferDishStationId(m),
-                  cost_price:
-                    m.cost_price !== undefined
-                      ? m.cost_price
-                      : defaultDishCostPrice(m.price),
-                })
-              : m
-          );
-        }
-        if (Array.isArray(state.order_items)) {
-          state.order_items = state.order_items.map((it) =>
-            it
-              ? Object.assign({}, it, {
-                  image_url: it.image_url ?? null,
-                  allergens: normalizeAllergens(it.allergens),
-                })
-              : it
-          );
-        }
-        for (const key of ['ingredients', 'inventory_logs', 'staff', 'staff_sessions', 'attendance_logs', 'customers', 'promotions', 'shifts', 'cash_movements', 'drawer_events', 'invoice_adjustments', 'kitchen_stations', 'table_guest_sessions', 'qr_payments', 'role_permissions', 'modifier_overrides', 'dish_recipes', 'audit_logs']) {
-          if (!Array.isArray(state[key])) state[key] = [];
-        }
-        const usedCodes = new Set(state.staff.map((s) => String(s?.staff_code || '').toUpperCase()).filter(Boolean));
-        state.staff = state.staff.map((s, idx) => {
-          if (!s) return s;
-          let code = s.staff_code ? String(s.staff_code).toUpperCase() : '';
-          if (!code) {
-            let seq = idx + 1;
-            while (usedCodes.has(`NV${String(seq).padStart(2, '0')}`)) seq++;
-            code = `NV${String(seq).padStart(2, '0')}`;
-            usedCodes.add(code);
-          }
-          if (!s.pin_hash || !s.pin_salt) {
-            const { hash, salt } = hashPin(DEMO_STAFF_PINS[code] || String(100000 + ((Number(s.id || idx + 1) * 7919) % 899999)));
-            return Object.assign({}, s, { staff_code: code, pin_hash: hash, pin_salt: salt, must_change_pin: 1, failed_attempts: 0, locked_until: null });
-          }
-          return Object.assign({}, s, { staff_code: code, must_change_pin: s.must_change_pin ?? 0, failed_attempts: s.failed_attempts ?? 0, locked_until: s.locked_until ?? null });
-        });
+      const rawText = fs.readFileSync(jsonPath, 'utf8');
+      parsed = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('JSON database root must be an object');
       }
-    } catch (_) {}
+    } catch (parseErr) {
+      const backupPath = `${jsonPath}.corrupt-${Date.now()}`;
+      try {
+        fs.copyFileSync(jsonPath, backupPath);
+      } catch (_) {}
+      const msg = `[Hương Việt][DB] File JSON DB bị hỏng (${jsonPath}), đã sao lưu tới ${backupPath} và từ chối ghi đè tự động: ${parseErr && parseErr.message ? parseErr.message : parseErr}`;
+      console.error(msg);
+      throw new Error(msg);
+    }
+    const base = emptyState();
+    state = Object.assign(base, parsed);
+    state.seq = Object.assign(emptyState().seq, parsed.seq || {});
+    if (Array.isArray(state.tables)) {
+      state.tables = state.tables.map((t) =>
+        t ? Object.assign({}, t, { qr_token_version: t.qr_token_version || 1 }) : t
+      );
+    }
+    if (Array.isArray(state.invoices)) {
+      state.invoices = state.invoices.map((inv) =>
+        inv
+          ? Object.assign({}, inv, {
+              status: inv.status || 'paid',
+              adjusted_total: inv.adjusted_total ?? null,
+              refunded_total: inv.refunded_total ?? 0,
+            })
+          : inv
+      );
+    }
+    if (Array.isArray(state.shifts)) {
+      state.shifts = state.shifts.map((sh) =>
+        sh
+          ? Object.assign({}, sh, {
+              opening_denominations_json: sh.opening_denominations_json || '{}',
+              closing_denominations_json: sh.closing_denominations_json || '{}',
+            })
+          : sh
+      );
+    }
+    if (Array.isArray(state.menu_items)) {
+      state.menu_items = state.menu_items.map((m) =>
+        m
+          ? Object.assign({}, m, {
+              image_url: m.image_url ?? null,
+              allergens: normalizeAllergens(
+                m.allergens !== undefined ? m.allergens : SEED_DISH_ALLERGENS[m.id] || []
+              ),
+              station_id: m.station_id || inferDishStationId(m),
+              cost_price:
+                m.cost_price !== undefined
+                  ? m.cost_price
+                  : defaultDishCostPrice(m.price),
+            })
+          : m
+      );
+    }
+    if (Array.isArray(state.order_items)) {
+      state.order_items = state.order_items.map((it) =>
+        it
+          ? Object.assign({}, it, {
+              image_url: it.image_url ?? null,
+              allergens: normalizeAllergens(it.allergens),
+            })
+          : it
+      );
+    }
+    for (const key of ['ingredients', 'inventory_logs', 'staff', 'staff_sessions', 'attendance_logs', 'customers', 'promotions', 'shifts', 'cash_movements', 'drawer_events', 'invoice_adjustments', 'kitchen_stations', 'table_guest_sessions', 'qr_payments', 'role_permissions', 'modifier_overrides', 'dish_recipes', 'audit_logs', 'idempotency_keys']) {
+      if (!Array.isArray(state[key])) state[key] = [];
+    }
+    const usedCodes = new Set(state.staff.map((s) => String(s?.staff_code || '').toUpperCase()).filter(Boolean));
+    state.staff = state.staff.map((s, idx) => {
+      if (!s) return s;
+      let code = s.staff_code ? String(s.staff_code).toUpperCase() : '';
+      if (!code) {
+        let seq = idx + 1;
+        while (usedCodes.has(`NV${String(seq).padStart(2, '0')}`)) seq++;
+        code = `NV${String(seq).padStart(2, '0')}`;
+        usedCodes.add(code);
+      }
+      if (!s.pin_hash || !s.pin_salt) {
+        const { hash, salt } = hashPin(DEMO_STAFF_PINS[code] || String(100000 + ((Number(s.id || idx + 1) * 7919) % 899999)));
+        return Object.assign({}, s, { staff_code: code, pin_hash: hash, pin_salt: salt, must_change_pin: 1, failed_attempts: 0, locked_until: null });
+      }
+      return Object.assign({}, s, { staff_code: code, must_change_pin: s.must_change_pin ?? 0, failed_attempts: s.failed_attempts ?? 0, locked_until: s.locked_until ?? null });
+    });
   }
 
   let txDepth = 0;
@@ -4423,9 +4845,24 @@ function createJsonFallbackStore(dbPath, seedNow) {
   function persistNow() {
     if (!jsonPath) return;
     fs.mkdirSync(path.dirname(jsonPath), { recursive: true });
-    const tmp = `${jsonPath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
-    fs.renameSync(tmp, jsonPath);
+    const tmp = `${jsonPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    let fd = null;
+    try {
+      fd = fs.openSync(tmp, 'w', 0o600);
+      fs.writeFileSync(fd, JSON.stringify(state, null, 2), 'utf8');
+      try { fs.fsyncSync(fd); } catch (_) {}
+      fs.closeSync(fd);
+      fd = null;
+      fs.renameSync(tmp, jsonPath);
+    } catch (err) {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch (_) {}
+      }
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch (_) {}
+      throw err;
+    }
   }
 
   function tx(fn) {
@@ -5555,10 +5992,18 @@ function createJsonFallbackStore(dbPath, seedNow) {
       if (state.staff.some((s) => String(s.staff_code || '').toUpperCase() === staff_code)) {
         throw new Error('UNIQUE constraint failed: staff.staff_code');
       }
-      const rawPin = data.pin || data.demo_pin || DEMO_STAFF_PINS[staff_code] || '123456';
-      const hashed = data.pin_hash && data.pin_salt
-        ? { hash: data.pin_hash, salt: data.pin_salt }
-        : hashPin(rawPin);
+      let hashed;
+      if (data.pin_hash && data.pin_salt) {
+        hashed = { hash: data.pin_hash, salt: data.pin_salt };
+      } else if (data.pin !== undefined && data.pin !== null && String(data.pin).trim() !== '') {
+        hashed = hashPin(String(data.pin).trim());
+      } else if (data.demo_pin) {
+        hashed = hashPin(String(data.demo_pin).trim());
+      } else if (data.auto_pin) {
+        hashed = hashPin(String(crypto.randomInt(100000, 1000000)));
+      } else {
+        throw new Error('Staff PIN is required (provide pin or set auto_pin: true)');
+      }
       const customJson = typeof data.custom_permissions_json === 'string'
         ? data.custom_permissions_json
         : JSON.stringify(parseCustomPermissionsJson(data.custom_permissions));
@@ -5713,6 +6158,63 @@ function createJsonFallbackStore(dbPath, seedNow) {
           se.revoked_at = nowIso;
           count++;
         }
+      }
+      return count;
+    });
+  }
+
+  function listActiveSessions(callerTokenHash = '') {
+    const nowMs = Date.now();
+    const staffById = new Map(state.staff.map((s) => [Number(s.id), s]));
+    return state.staff_sessions
+      .filter((ss) => !ss.revoked_at && Date.parse(ss.expires_at) > nowMs)
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+      .map((ss) => {
+        const ref = String(ss.token_hash || '').slice(0, 12);
+        const st = staffById.get(Number(ss.staff_id));
+        return {
+          id: ref,
+          session_ref: ref,
+          staff_id: ss.staff_id,
+          staff_code: ss.staff_code || (st ? st.staff_code : ''),
+          staff_name: (st && st.name) || ss.staff_code || '',
+          role: ss.role || (st ? st.role : 'hall'),
+          ip_address: ss.ip_address || '',
+          user_agent: ss.user_agent || '',
+          created_at: ss.created_at,
+          last_seen_at: ss.created_at,
+          expires_at: ss.expires_at,
+          is_current: Boolean(callerTokenHash && ss.token_hash === callerTokenHash),
+          _token_hash: ss.token_hash,
+        };
+      });
+  }
+
+  function getSessionByRef(sessionRef) {
+    const ref = String(sessionRef || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{8,64}$/.test(ref)) return null;
+    const hit = state.staff_sessions.find(
+      (ss) => !ss.revoked_at && String(ss.token_hash || '').toLowerCase().startsWith(ref)
+    );
+    return hit ? structuredClone(hit) : null;
+  }
+
+  function revokeSessionByRef(sessionRef, nowIso = new Date().toISOString()) {
+    const sess = getSessionByRef(sessionRef);
+    if (!sess) return null;
+    const ok = revokeSession(sess.token_hash, nowIso);
+    return ok ? sess : null;
+  }
+
+  function revokeAllSessions({ keepTokenHash = '', nowIso = new Date().toISOString() } = {}) {
+    return autoPersist(() => {
+      const keep = String(keepTokenHash || '');
+      let count = 0;
+      for (const se of state.staff_sessions) {
+        if (se.revoked_at) continue;
+        if (keep && se.token_hash === keep) continue;
+        se.revoked_at = nowIso;
+        count++;
       }
       return count;
     });
@@ -6143,24 +6645,34 @@ function createJsonFallbackStore(dbPath, seedNow) {
       return true;
     });
     let total_cash = 0;
+    let gross_cash = 0;
     let total_transfer = 0;
     let total_card = 0;
+    let invoice_count = 0;
     for (const r of rows) {
-      const amt = Number(r.grand_total) || 0;
-      if (r.payment_method === 'cash') total_cash += amt;
-      else if (r.payment_method === 'transfer') total_transfer += amt;
-      else if (r.payment_method === 'card') total_card += amt;
+      const orig = Number(r.grand_total) || 0;
+      if (r.payment_method === 'cash') gross_cash += orig;
+      if (r.status === 'voided') continue;
+      invoice_count++;
+      const net =
+        r.adjusted_total !== null && r.adjusted_total !== undefined
+          ? Math.max(0, Number(r.adjusted_total) || 0)
+          : Math.max(0, orig - (Number(r.refunded_total) || 0));
+      if (r.payment_method === 'cash') total_cash += net;
+      else if (r.payment_method === 'transfer') total_transfer += net;
+      else if (r.payment_method === 'card') total_card += net;
     }
-    const movements = listCashMovements({ shift_id: shift.id, limit: 100 });
+    const allShiftMovements = state.cash_movements.filter((mv) => Number(mv.shift_id) === Number(shift.id));
     let cash_in = 0;
     let cash_out = 0;
     let safe_drop = 0;
-    for (const mv of movements) {
+    for (const mv of allShiftMovements) {
       const amt = Number(mv.amount) || 0;
       if (mv.kind === 'cash_in') cash_in += amt;
       else if (mv.kind === 'cash_out') cash_out += amt;
       else if (mv.kind === 'safe_drop') safe_drop += amt;
     }
+    const movements = listCashMovements({ shift_id: shift.id, limit: 100 });
     let cash_refunds = 0;
     for (const a of state.invoice_adjustments) {
       if (Number(a.shift_id) === Number(shift.id) && a.refund_method === 'cash') {
@@ -6168,7 +6680,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
       }
     }
     const opening_cash = Number(shift.opening_cash) || 0;
-    const expected_cash = opening_cash + total_cash + cash_in - cash_out - safe_drop - cash_refunds;
+    const expected_cash = opening_cash + gross_cash + cash_in - cash_out - safe_drop - cash_refunds;
     const drawer_events = listDrawerEvents({ shift_id: shift.id, limit: 50 });
     return {
       opening_cash,
@@ -6180,7 +6692,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
       safe_drop,
       cash_refunds,
       grand_total: total_cash + total_transfer + total_card,
-      invoice_count: rows.length,
+      invoice_count,
       expected_cash,
       movements,
       drawer_events,
@@ -6695,6 +7207,199 @@ function createJsonFallbackStore(dbPath, seedNow) {
     }
   });
 
+  function ping() {
+    return Boolean(state && typeof state === 'object');
+  }
+
+  function runIntegrityCheck() {
+    const checked_at = new Date().toISOString();
+    const issues = [];
+    const expectedArrays = [
+      'tables', 'kitchen_stations', 'menu_items', 'ingredients', 'dish_recipes',
+      'inventory_logs', 'staff', 'role_permissions', 'attendance_logs', 'customers',
+      'promotions', 'shifts', 'cash_movements', 'drawer_events', 'reservations',
+      'orders', 'order_items', 'invoices', 'invoice_items', 'invoice_adjustments',
+      'qr_payments', 'alerts', 'modifier_overrides', 'table_guest_sessions', 'audit_logs',
+    ];
+    for (const key of expectedArrays) {
+      if (!Array.isArray(state[key])) {
+        issues.push(`Collection "${key}" is missing or not an array`);
+      }
+    }
+    let db_size_bytes = 0;
+    if (jsonPath) {
+      try {
+        if (fs.existsSync(jsonPath)) db_size_bytes = fs.statSync(jsonPath).size;
+      } catch (_) {}
+    }
+    return {
+      ok: issues.length === 0,
+      storage: 'json',
+      sqlite_version: null,
+      integrity: issues.length === 0 ? 'ok' : 'error',
+      integrity_messages: issues.length === 0 ? ['ok'] : issues,
+      foreign_key_issues: [],
+      db_size_bytes,
+      wal_size_bytes: 0,
+      checked_at,
+    };
+  }
+
+  function pruneExpiredIdempotencyKeys(nowIso = new Date().toISOString()) {
+    if (!Array.isArray(state.idempotency_keys)) return 0;
+    const before = state.idempotency_keys.length;
+    state.idempotency_keys = state.idempotency_keys.filter((r) => r && String(r.expires_at) > String(nowIso));
+    const removed = before - state.idempotency_keys.length;
+    if (removed > 0 && txDepth === 0) persistNow();
+    return removed;
+  }
+
+  function getIdempotencyKey(key) {
+    if (!key || !Array.isArray(state.idempotency_keys)) return null;
+    const nowIso = new Date().toISOString();
+    const hit = state.idempotency_keys.find((r) => r && r.key === String(key) && String(r.expires_at) > nowIso);
+    return hit ? structuredClone(hit) : null;
+  }
+
+  function saveIdempotencyKey({ key, method, path: reqPath, request_hash, status_code, response_json, created_at, expires_at }) {
+    return autoPersist(() => {
+      if (!Array.isArray(state.idempotency_keys)) state.idempotency_keys = [];
+      const nowIso = created_at || new Date().toISOString();
+      const expIso = expires_at || new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+      const idx = state.idempotency_keys.findIndex((r) => r && r.key === String(key));
+      const rec = {
+        key: String(key),
+        method: String(method).toUpperCase(),
+        path: String(reqPath),
+        request_hash: String(request_hash),
+        status_code: Math.round(Number(status_code) || 200),
+        response_json: typeof response_json === 'string' ? response_json : JSON.stringify(response_json),
+        created_at: nowIso,
+        expires_at: expIso,
+      };
+      if (idx >= 0) state.idempotency_keys[idx] = rec;
+      else state.idempotency_keys.push(rec);
+    });
+  }
+
+  const JSON_BACKUP_KEYS = [
+    'tables', 'kitchen_stations', 'menu_items', 'ingredients', 'dish_recipes',
+    'inventory_logs', 'staff', 'role_permissions', 'attendance_logs', 'customers',
+    'promotions', 'shifts', 'cash_movements', 'drawer_events', 'reservations',
+    'orders', 'order_items', 'invoices', 'invoice_items', 'invoice_adjustments',
+    'qr_payments', 'alerts', 'modifier_overrides', 'table_guest_sessions', 'audit_logs',
+  ];
+
+  function exportFullBackup({ includeAuth = false } = {}) {
+    const data = {
+      settings: getSettings(),
+    };
+    for (const key of JSON_BACKUP_KEYS) {
+      const rows = Array.isArray(state[key]) ? state[key] : [];
+      if (key === 'staff' && !includeAuth) {
+        data[key] = rows.map(({ pin_hash: _ph, pin_salt: _ps, ...rest }) => structuredClone(rest));
+      } else {
+        data[key] = structuredClone(rows);
+      }
+    }
+    return data;
+  }
+
+  function createSqliteSnapshot() {
+    const err = new Error('SQLite binary snapshot is unavailable in JSON fallback mode');
+    err.code = 'JSON_FALLBACK_UNSUPPORTED';
+    throw err;
+  }
+
+  function restoreFullBackup(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      const err = new Error('Dữ liệu khôi phục (data) phải là một object hợp lệ');
+      err.code = 'INVALID_BACKUP_DATA';
+      err.status = 400;
+      throw err;
+    }
+    if (data.settings !== undefined && (!data.settings || typeof data.settings !== 'object' || Array.isArray(data.settings))) {
+      const err = new Error('Trường settings trong bản sao lưu phải là một object hợp lệ');
+      err.code = 'INVALID_BACKUP_DATA';
+      err.status = 400;
+      throw err;
+    }
+    for (const key of JSON_BACKUP_KEYS) {
+      if (data[key] === undefined) continue;
+      if (!Array.isArray(data[key])) {
+        const err = new Error(`Bảng "${key}" trong bản sao lưu phải là một mảng hợp lệ`);
+        err.code = 'INVALID_BACKUP_DATA';
+        err.status = 400;
+        throw err;
+      }
+      for (let i = 0; i < data[key].length; i++) {
+        const rawRow = data[key][i];
+        if (!rawRow || typeof rawRow !== 'object' || Array.isArray(rawRow)) {
+          const err = new Error(`Dòng ${i} của bảng "${key}" không phải là object hợp lệ`);
+          err.code = 'INVALID_BACKUP_DATA';
+          err.status = 400;
+          throw err;
+        }
+      }
+    }
+    if (Array.isArray(data.staff)) {
+      const hasActiveOwner = data.staff.some(
+        (s) => s && String(s.role || '').toLowerCase() === 'owner' && Number(s.active ?? 1) !== 0
+      );
+      if (!hasActiveOwner) {
+        const err = new Error('Bản sao lưu phải có ít nhất 1 tài khoản Chủ quán (owner) đang hoạt động');
+        err.code = 'INVALID_BACKUP_DATA';
+        err.status = 400;
+        throw err;
+      }
+    }
+    return tx(() => {
+      const counts = {};
+      const authById = new Map();
+      const authByCode = new Map();
+      for (const s of state.staff || []) {
+        if (!s) continue;
+        authById.set(Number(s.id), s);
+        if (s.staff_code) authByCode.set(String(s.staff_code).toUpperCase(), s);
+      }
+      if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
+        state.settings = Object.assign({}, DEFAULT_SETTINGS, data.settings);
+        counts.settings = Object.keys(data.settings).length;
+      }
+      for (const key of JSON_BACKUP_KEYS) {
+        if (!Array.isArray(data[key])) continue;
+        let rows = structuredClone(data[key]);
+        if (key === 'staff') {
+          rows = rows.map((row) => {
+            if (row && (!row.pin_hash || !row.pin_salt)) {
+              const prev =
+                (row.id !== undefined && authById.get(Number(row.id))) ||
+                (row.staff_code && authByCode.get(String(row.staff_code).toUpperCase())) ||
+                null;
+              if (prev && prev.pin_hash && prev.pin_salt) {
+                return Object.assign({}, row, { pin_hash: prev.pin_hash, pin_salt: prev.pin_salt });
+              }
+              const { hash, salt } = hashPin(String(crypto.randomInt(100000, 1000000)));
+              return Object.assign({}, row, { pin_hash: hash, pin_salt: salt, must_change_pin: 1 });
+            }
+            return row;
+          });
+        }
+        state[key] = rows;
+        counts[key] = rows.length;
+        if (key !== 'menu_items' && key !== 'kitchen_stations' && key !== 'role_permissions' && key !== 'modifier_overrides') {
+          let maxId = 0;
+          for (const r of rows) {
+            const nid = Number(r && r.id);
+            if (Number.isFinite(nid) && nid > maxId) maxId = nid;
+          }
+          if (maxId > 0) state.seq[key] = Math.max(Number(state.seq[key]) || 0, maxId);
+        }
+      }
+      return counts;
+    });
+  }
+
   function close() {}
 
   return {
@@ -6776,6 +7481,18 @@ function createJsonFallbackStore(dbPath, seedNow) {
     revokeSession,
     revokeOtherSessionsForStaff,
     revokeAllSessionsForStaff,
+    listActiveSessions,
+    getSessionByRef,
+    revokeSessionByRef,
+    revokeAllSessions,
+    ping,
+    runIntegrityCheck,
+    getIdempotencyKey,
+    saveIdempotencyKey,
+    pruneExpiredIdempotencyKeys,
+    exportFullBackup,
+    createSqliteSnapshot,
+    restoreFullBackup,
     listLiveAttendance,
     getOpenAttendanceForStaff,
     getAttendanceById,
@@ -6837,15 +7554,25 @@ function createJsonFallbackStore(dbPath, seedNow) {
 function createDatabase(options = {}) {
   const dbPath = resolveDbPath(options.dbPath);
   if (!options.forceJsonFallback) {
+    let DatabaseSync;
     try {
-      const { DatabaseSync } = require('node:sqlite');
-      return createSqliteStore(DatabaseSync, dbPath, options.seedNow);
+      ({ DatabaseSync } = require('node:sqlite'));
     } catch (err) {
+      const isMissingSqlite =
+        err &&
+        (err.code === 'MODULE_NOT_FOUND' || err.code === 'ERR_UNKNOWN_BUILTIN_MODULE') &&
+        /node:sqlite/i.test(String(err.message || ''));
+      if (!isMissingSqlite) {
+        throw err;
+      }
       console.warn(
         '[Hương Việt] node:sqlite không khả dụng trên phiên bản Node này — chuyển sang chế độ lưu trữ JSON nguyên tử:',
-        err && err.message ? err.message : err
+        err.message
       );
+      return createJsonFallbackStore(dbPath, options.seedNow);
     }
+    // Never silently fall back to an empty JSON DB on SQLite corruption/lock/migration errors!
+    return createSqliteStore(DatabaseSync, dbPath, options.seedNow);
   }
   return createJsonFallbackStore(dbPath, options.seedNow);
 }

@@ -122,21 +122,30 @@ const DESC = {
 
 // the five signature dishes have cut-out plates; every other item has its own photo
 const CUTOUT = { "pho-bo": "pho_bo", "bun-cha": "bun_cha", "banh-mi": "banh_mi", "goi-cuon": "goi_cuon", "com-tam": "com_tam" };
+const SAFE_IMG_URL_RE = /^(?:data:image\/(?:webp|png|jpeg|jpg);base64,[a-z0-9+/=\s]+|https?:\/\/[^\s<>"']+|\/images\/[^\s<>"']+)$/i;
+const isSafeImgUrl = (url) => {
+  if (!url || typeof url !== "string") return false;
+  const s = url.trim();
+  if (!s || s.includes("..") || s.includes("\\")) return false;
+  return SAFE_IMG_URL_RE.test(s);
+};
 const imgSrc = (key) => {
   if (!key) return (window.IMG && window.IMG.pho_bo) || "images/pho_bo.webp";
   const s = String(key).trim();
   if (window.IMG && window.IMG[s]) return window.IMG[s];
-  if (/^(https?:|data:|\/)/i.test(s)) return s;
+  if (/^(https?:|data:|\/)/i.test(s)) {
+    return isSafeImgUrl(s) ? s : ((window.IMG && window.IMG.pho_bo) || "images/pho_bo.webp");
+  }
+  if (s.includes("..") || s.includes("\\")) return (window.IMG && window.IMG.pho_bo) || "images/pho_bo.webp";
   if (s.startsWith("images/")) return s;
-  if (/\.(webp|png|jpe?g|svg|gif)$/i.test(s)) return `images/${s}`;
-  return `images/${s}.webp`;
+  if (/\.(webp|png|jpe?g|gif)$/i.test(s)) return `images/${s}`;
+  return `images/${s.replace(/[^A-Za-z0-9_/-]/g, "") || "pho_bo"}.webp`;
 };
 
-const SAFE_IMG_URL_RE = /^(?:data:image\/(?:webp|png|jpeg|jpg);base64,[a-z0-9+/=\s]+|https?:\/\/\S+|\/images\/\S+)$/i;
 const dishImgSrc = (it) => {
   if (!it) return imgSrc("");
   const custom = typeof it.image_url === "string" ? it.image_url.trim() : "";
-  if (custom && SAFE_IMG_URL_RE.test(custom)) return custom;
+  if (custom && isSafeImgUrl(custom)) return custom;
   return imgSrc(it.key || it.image_key);
 };
 
@@ -667,6 +676,169 @@ $$("#occasion-chips .chip").forEach((c) => (c.onclick = () => {
   if (!was) c.classList.add("on");
 }));
 
+/* Resilience helpers: Idempotency-Key, Offline Outbox, Net Banner */
+const SF_OUTBOX_KEY = "hv-qr-outbox";
+let sfNetStatus = "online";
+let sfOutboxBusy = false;
+let sfActiveOrderIdem = { sig: "", key: "" };
+let sfPayClaimIdem = { sig: "", key: "" };
+let sfWsRetryFn = null;
+
+/* Wave-7 config & state (declared up front to prevent TDZ before initBackend/route) */
+const W7_TY_DEFAULTS = {
+  truyen_thong: {
+    title: "Cảm ơn Quý khách đã dùng bữa!",
+    message: "Hương Việt trân trọng cảm ơn sự đồng hành của Quý khách. Chúc Quý khách một buổi tối ấm áp.",
+    note: "Hẹn gặp lại Quý khách lần tới tại Hương Việt.",
+  },
+  hien_dai: {
+    title: "Thanh toán hoàn tất",
+    message: "Cảm ơn Quý khách đã lựa chọn Hương Việt. Hoá đơn đã được ghi nhận thành công.",
+    note: "Rất hân hạnh được phục vụ Quý khách.",
+  },
+  tri_an_voucher: {
+    title: "Tri ân Quý khách thân thiết!",
+    message: "Hương Việt gửi tặng Quý khách mã ưu đãi cho lần ghé thăm tiếp theo.",
+    note: "Áp dụng tại quầy hoặc gọi món trực tiếp tại bàn.",
+  },
+};
+
+let publicSettings = {
+  qr_group_session_enabled: 1,
+  qr_max_party_size: 20,
+  pay_at_table_enabled: 1,
+  pay_split_equal_enabled: 1,
+  pay_split_by_item_enabled: 1,
+  thank_you_template: "truyen_thong",
+  thank_you_title: "",
+  thank_you_message: "",
+  thank_you_note: "",
+  thank_you_voucher_code: "CAMON10",
+  thank_you_show_voucher: 1,
+};
+let groupSession = null;
+let groupSkippedForTable = new Set();
+let billData = null;
+let payMode = "full";
+let payEqualCount = 2;
+let selectedPayItemIds = new Set();
+let payPollTimer = null;
+let groupJoinBusy = false;
+let sfStablePayRef = "";
+let sfStablePayRefTable = "";
+let payClaimBusy = false;
+const sharedQtyLocks = new Set();
+
+function sfNewIdemKey(prefix = "qr") {
+  try {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return `${prefix}-${window.crypto.randomUUID()}`;
+    }
+  } catch {}
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function sfReadOutbox() {
+  try {
+    const raw = localStorage.getItem(SF_OUTBOX_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function sfWriteOutbox(items) {
+  try {
+    if (!items.length) localStorage.removeItem(SF_OUTBOX_KEY);
+    else localStorage.setItem(SF_OUTBOX_KEY, JSON.stringify(items.slice(-20)));
+  } catch {}
+  sfRenderNetBanner();
+}
+
+function sfAddOutbox(entry) {
+  const items = sfReadOutbox().filter((x) => x && x.idempotencyKey !== entry.idempotencyKey);
+  items.push(Object.assign({ createdAt: new Date().toISOString() }, entry));
+  sfWriteOutbox(items);
+}
+
+function sfRenderNetBanner() {
+  const el = $("#ov-net-banner");
+  if (!el) return;
+  const isBrowserOff = typeof navigator !== "undefined" && navigator.onLine === false;
+  const eff = isBrowserOff ? "offline" : sfNetStatus;
+  const cnt = sfReadOutbox().length;
+  const show = eff === "offline" || eff === "reconnecting" || cnt > 0;
+  el.hidden = !show;
+  if (!show) return;
+  el.classList.toggle("is-offline", eff === "offline");
+  const txt = $("#ov-net-text");
+  const badge = $("#ov-net-outbox");
+  const btn = $("#ov-net-retry");
+  if (txt) {
+    if (eff === "offline") txt.textContent = "Mất kết nối mạng — đơn gửi lỗi sẽ được lưu để gửi lại";
+    else if (eff === "reconnecting") txt.textContent = "Đang kết nối lại máy chủ…";
+    else txt.textContent = sfOutboxBusy ? "Đang gửi lại đơn chờ…" : "Đã kết nối lại — có đơn đang chờ gửi";
+  }
+  if (badge) {
+    badge.hidden = cnt <= 0;
+    badge.textContent = `${cnt} chờ gửi lại`;
+  }
+  if (btn) {
+    btn.textContent = eff === "online" && cnt > 0 ? "Gửi lại" : "Thử lại";
+    btn.disabled = sfOutboxBusy;
+  }
+}
+
+function sfSetNetStatus(next) {
+  sfNetStatus = next || "online";
+  sfRenderNetBanner();
+}
+
+async function sfFlushOutbox() {
+  if (sfOutboxBusy) return;
+  const queue = sfReadOutbox();
+  if (!queue.length) return;
+  sfOutboxBusy = true;
+  sfRenderNetBanner();
+  let sent = 0;
+  try {
+    for (const item of queue) {
+      try {
+        const res = await apiJson(item.endpoint, {
+          method: item.method || "POST",
+          body: item.body,
+          headers: { "Idempotency-Key": item.idempotencyKey },
+        });
+        sfWriteOutbox(sfReadOutbox().filter((x) => x && x.idempotencyKey !== item.idempotencyKey));
+        if (item.endpoint === "/api/orders" && res && res.order) {
+          activeOrder = res.order;
+          renderOrder();
+          renderRounds();
+        }
+        sent++;
+      } catch (err) {
+        if (err && err.status === 0) break;
+        if (err && err.status === 503 && err.code === "SERVICE_LOCKDOWN") {
+          toast(err.message || "Nhà hàng tạm ngưng nhận đơn QR trực tuyến.");
+          break;
+        }
+        if (err && err.status >= 400 && err.status < 500) {
+          sfWriteOutbox(sfReadOutbox().filter((x) => x && x.idempotencyKey !== item.idempotencyKey));
+          toast(`Đơn chờ gửi lại bị từ chối: ${err.message}`);
+        } else {
+          break;
+        }
+      }
+    }
+    if (sent > 0) toast(`Đã gửi lại thành công ${sent} yêu cầu chờ!`);
+  } finally {
+    sfOutboxBusy = false;
+    sfRenderNetBanner();
+  }
+}
+
 /* API helper */
 async function apiJson(url, opts = {}) {
   const headers = Object.assign({ Accept: "application/json" }, opts.headers || {});
@@ -675,13 +847,38 @@ async function apiJson(url, opts = {}) {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(body);
   }
-  const res = await fetch(url, { method: opts.method || "GET", headers, body, cache: "no-store" });
+  const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 15000;
+  const controller = !opts.signal && typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let res;
+  try {
+    res = await fetch(url, {
+      method: opts.method || "GET",
+      headers,
+      body,
+      cache: "no-store",
+      signal: opts.signal || (controller ? controller.signal : undefined),
+    });
+  } catch (netErr) {
+    if (timer) clearTimeout(timer);
+    sfSetNetStatus("offline");
+    const isTimeout = netErr && netErr.name === "AbortError";
+    const err = new Error(isTimeout ? "Kết nối quá chậm (hết thời gian chờ) — vui lòng thử lại." : "Mất kết nối tới máy chủ nhà hàng.");
+    err.status = 0;
+    err.code = isTimeout ? "TIMEOUT" : "NETWORK_ERROR";
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  if (sfNetStatus === "offline") sfSetNetStatus("online");
   let data = null;
   try { data = await res.json(); } catch {}
   if (!res.ok || (data && data.ok === false)) {
-    const err = new Error((data && data.error) || `Yêu cầu thất bại (${res.status})`);
+    const errObj = data && typeof data.error === "object" ? data.error : null;
+    const msg = (errObj && errObj.message) || (typeof data?.error === "string" ? data.error : "") || `Yêu cầu thất bại (${res.status})`;
+    const err = new Error(msg);
     err.status = res.status;
-    err.code = data && data.code;
+    err.code = (errObj && errObj.code) || (data && data.code);
     err.details = data && data.details;
     throw err;
   }
@@ -1751,8 +1948,9 @@ function renderOrder() {
 
   $("#ov-empty").hidden = n > 0;
   $("#ov-total").textContent = vnd(total);
-  $("#ov-send").disabled = n === 0 || sendingOrder;
-  $("#ov-send").textContent = sendingOrder ? "Đang gửi bếp…" : n ? `Gửi bếp · ${n} món` : "Gửi bếp";
+  const lockedDown = typeof isPanicLockdownActive === "function" && isPanicLockdownActive();
+  $("#ov-send").disabled = n === 0 || sendingOrder || lockedDown;
+  $("#ov-send").textContent = lockedDown ? "Tạm ngưng nhận đơn QR" : sendingOrder ? "Đang gửi bếp…" : n ? `Gửi bếp · ${n} món` : "Gửi bếp";
 
   // Update top quick-action badges & drawer tab counters
   if ($("#ov-cart-badge")) $("#ov-cart-badge").textContent = String(n);
@@ -1848,6 +2046,10 @@ let sendingOrder = false;
 $("#ov-send").onclick = async () => {
   if (!table) { showPicker(); return; }
   if (!orderCart.size || sendingOrder) return;
+  if (typeof isPanicLockdownActive === "function" && isPanicLockdownActive()) {
+    toast(publicSettings.panic_lockdown_message || "Nhà hàng tạm ngưng nhận đơn QR trực tuyến.");
+    return;
+  }
 
   const noteVal = $("#ov-note").value.trim();
   const M = getModsApi();
@@ -1875,34 +2077,45 @@ $("#ov-send").onclick = async () => {
   }
 
   sendingOrder = true;
+  const sendBtn = $("#ov-send");
+  if (sendBtn) sendBtn.disabled = true;
   renderOrder();
-  try {
-    const payloadItems = [...orderCart.values()].map((entry) => {
-      const modIds = (entry.modifiers || []).map((m) => m.id);
-      const itemNote = M.formatNoteWithModifiers(entry.modifiers, entry.customNote);
-      return {
-        item_id: entry.itemId,
-        qty: entry.qty,
-        modifiers: modIds,
-        custom_note: entry.customNote || "",
-        note: itemNote || noteVal,
-      };
-    });
-    const qrTok = getActiveQrToken(table);
-    const orderBody = {
-      table_code: table,
-      source: "qr",
-      round_note: noteVal,
-      items: payloadItems,
-      _hp: "",
+  const payloadItems = [...orderCart.values()].map((entry) => {
+    const modIds = (entry.modifiers || []).map((m) => m.id);
+    const itemNote = M.formatNoteWithModifiers(entry.modifiers, entry.customNote);
+    return {
+      item_id: entry.itemId,
+      qty: entry.qty,
+      modifiers: modIds,
+      custom_note: entry.customNote || "",
+      note: itemNote || noteVal,
     };
-    if (qrTok) orderBody.qr_token = qrTok;
-    const gTok = typeof getGuestToken === "function" ? getGuestToken(table) : "";
-    if (gTok) orderBody.guest_token = gTok;
+  });
+  const qrTok = getActiveQrToken(table);
+  const orderBody = {
+    table_code: table,
+    source: "qr",
+    round_note: noteVal,
+    items: payloadItems,
+    _hp: "",
+  };
+  if (qrTok) orderBody.qr_token = qrTok;
+  const gTok = typeof getGuestToken === "function" ? getGuestToken(table) : "";
+  if (gTok) orderBody.guest_token = gTok;
+
+  const cartSig = JSON.stringify({ table, noteVal, items: payloadItems });
+  if (sfActiveOrderIdem.sig !== cartSig || !sfActiveOrderIdem.key) {
+    sfActiveOrderIdem = { sig: cartSig, key: sfNewIdemKey("ord") };
+  }
+  const idemKey = sfActiveOrderIdem.key;
+
+  try {
     const resp = await apiJson("/api/orders", {
       method: "POST",
       body: orderBody,
+      headers: { "Idempotency-Key": idemKey },
     });
+    sfActiveOrderIdem = { sig: "", key: "" };
     activeOrder = resp.order || activeOrder;
     const roundNo = resp.roundNo || resp.round_no || activeOrder?.current_round || 1;
     const isPendingApproval =
@@ -1923,15 +2136,32 @@ $("#ov-send").onclick = async () => {
     );
   } catch (err) {
     sendingOrder = false;
-    if (err.status === 409 || err.code === "SOLD_OUT") {
+    if (err.status === 0) {
+      sfAddOutbox({
+        idempotencyKey: idemKey,
+        endpoint: "/api/orders",
+        method: "POST",
+        body: orderBody,
+      });
+    } else if (err.status === 503 && err.code === "SERVICE_LOCKDOWN") {
+      if (typeof applyPublicFeatureSettings === "function") {
+        applyPublicFeatureSettings({ panic_lockdown_enabled: 1, panic_lockdown_message: err.message });
+      }
+    } else if (err.status === 409 || err.code === "SOLD_OUT") {
+      sfActiveOrderIdem = { sig: "", key: "" };
       await refreshMenuFromServer();
     } else if (err.status === 404 && err.code === "TABLE_NOT_FOUND") {
+      sfActiveOrderIdem = { sig: "", key: "" };
       clearBoundTable();
       showPicker();
     }
     renderOrder();
     let msg = err.message || "Không thể gửi đơn tới bếp";
-    if (err.code === "INVALID_QR_TOKEN") {
+    if (err.status === 0) {
+      msg = "Mất mạng — đơn đã được lưu chờ gửi lại (giữ nguyên mã chống trùng).";
+    } else if (err.code === "SERVICE_LOCKDOWN") {
+      msg = err.message || "Nhà hàng tạm ngưng nhận đơn QR trực tuyến — quý khách vui lòng gọi nhân viên.";
+    } else if (err.code === "INVALID_QR_TOKEN") {
       msg = "Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn.";
     } else if (err.status === 429) {
       msg = "Bạn thao tác quá nhanh — vui lòng đợi ít giây rồi thử lại.";
@@ -2088,7 +2318,9 @@ async function loadTableSession(code) {
   if (!isBackendMode || !code) return;
   const seq = ++sessionReqSeq;
   try {
-    const sess = await apiJson(`/api/tables/${encodeURIComponent(code)}/session`);
+    const qrTok = typeof getActiveQrToken === "function" ? getActiveQrToken(code) : "";
+    const qs = qrTok ? `?t=${encodeURIComponent(qrTok)}` : "";
+    const sess = await apiJson(`/api/tables/${encodeURIComponent(code)}/session${qs}`);
     if (seq !== sessionReqSeq) return;
     table = sess.table.code;
     store.set("hv-table", table);
@@ -2122,6 +2354,9 @@ async function selectTable(code, { announce = false } = {}) {
   if (announce) toast(`Bàn ${resolved} — chúc bạn ngon miệng!`);
   if (isBackendMode) {
     await loadTableSession(resolved);
+    if (bootstrapDone && typeof loadGroupSession === "function") {
+      loadGroupSession(resolved, { promptJoin: true });
+    }
   }
 }
 
@@ -2158,6 +2393,39 @@ function readUrlQrToken() {
     if (st && st.trim()) return st.trim();
   }
   return "";
+}
+
+function stripUrlQrToken() {
+  try {
+    let changed = false;
+    let newSearch = location.search;
+    if (location.search) {
+      const sp = new URLSearchParams(location.search);
+      if (sp.has("t") || sp.has("token")) {
+        sp.delete("t");
+        sp.delete("token");
+        const qs = sp.toString();
+        newSearch = qs ? `?${qs}` : "";
+        changed = true;
+      }
+    }
+    let newHash = location.hash;
+    if (location.hash && location.hash.includes("?")) {
+      const qIdx = location.hash.indexOf("?");
+      const base = location.hash.slice(0, qIdx);
+      const hp = new URLSearchParams(location.hash.slice(qIdx));
+      if (hp.has("t") || hp.has("token")) {
+        hp.delete("t");
+        hp.delete("token");
+        const hqs = hp.toString();
+        newHash = hqs ? `${base}?${hqs}` : base;
+        changed = true;
+      }
+    }
+    if (changed && typeof history !== "undefined" && typeof history.replaceState === "function") {
+      history.replaceState(null, "", `${location.pathname}${newSearch}${newHash}`);
+    }
+  } catch {}
 }
 
 function saveQrToken(code, tok) {
@@ -2206,7 +2474,10 @@ async function route() {
     if (urlBan !== null) {
       const resolved = resolveTableCode(urlBan);
       if (resolved) {
-        if (urlTok) saveQrToken(resolved, urlTok);
+        if (urlTok) {
+          saveQrToken(resolved, urlTok);
+          stripUrlQrToken();
+        }
         await selectTable(resolved, { announce: !wasOn });
       } else {
         // Explicit invalid/deleted ?ban= in QR URL -> try backend once (surfaces 404 cleanly) or open picker
@@ -2370,26 +2641,43 @@ function connectLiveWs() {
   let ws = null;
   let attempt = 0;
   let everConnected = false;
+  let retryTimer = null;
+
+  const schedule = () => {
+    if (retryTimer) return;
+    const delays = [500, 1000, 2000, 5000, 10000, 15000];
+    const base = delays[Math.min(attempt++, delays.length - 1)];
+    const jittered = Math.min(15000, Math.round(base * (0.7 + Math.random() * 0.6)));
+    sfSetNetStatus(everConnected ? "reconnecting" : "connecting");
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      open();
+    }, jittered);
+  };
 
   const open = () => {
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     try {
       ws = new WebSocket(wsUrl);
     } catch {
-      setTimeout(open, 2000);
+      schedule();
       return;
     }
     ws.onopen = async () => {
       const isReconnect = everConnected;
       everConnected = true;
       attempt = 0;
+      sfSetNetStatus("online");
       if (isReconnect) {
         try {
           const boot = await apiJson("/api/bootstrap");
           if (boot.menu) applyServerCatalog(boot.menu);
           if (boot.tables) applyServerTables(boot.tables);
+          if (boot.settings && typeof applyPublicFeatureSettings === "function") applyPublicFeatureSettings(boot.settings);
           if (table && isOrderRoute()) await loadTableSession(table);
         } catch {}
       }
+      if (sfReadOutbox().length > 0) sfFlushOutbox();
     };
     ws.onmessage = (ev) => {
       if (!ev || typeof ev.data !== "string") return;
@@ -2445,6 +2733,18 @@ function connectLiveWs() {
         }
         return;
       }
+      if (msg.type === "security:lockdown") {
+        if (typeof applyPublicFeatureSettings === "function") {
+          applyPublicFeatureSettings({
+            panic_lockdown_enabled: p.enabled ? 1 : 0,
+            panic_lockdown_message: p.message || publicSettings.panic_lockdown_message,
+          });
+        }
+        if (p.enabled) {
+          toast(p.message || "Nhà hàng tạm ngưng nhận đơn QR trực tuyến.");
+        }
+        return;
+      }
       if (msg.type === "settings:updated") {
         if (p.settings && typeof applyPublicFeatureSettings === "function") applyPublicFeatureSettings(p.settings);
         return;
@@ -2471,11 +2771,30 @@ function connectLiveWs() {
     };
     ws.onerror = () => {};
     ws.onclose = () => {
-      const delays = [500, 1000, 2000, 5000];
-      const d = delays[Math.min(attempt++, delays.length - 1)];
-      setTimeout(open, d);
+      ws = null;
+      schedule();
     };
   };
+
+  const wake = () => {
+    if (!ws || ws.readyState === WebSocket.CLOSED) {
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      attempt = 0;
+      open();
+    }
+  };
+  sfWsRetryFn = () => {
+    if (ws) { try { ws.close(); } catch {} ws = null; }
+    wake();
+  };
+  addEventListener("online", () => {
+    wake();
+    if (sfReadOutbox().length > 0) sfFlushOutbox();
+  });
+  addEventListener("offline", () => sfSetNetStatus("offline"));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") wake();
+  });
   open();
 }
 
@@ -2497,9 +2816,15 @@ async function initBackend() {
     }
     if (Array.isArray(boot.menu)) applyServerCatalog(boot.menu);
     if (Array.isArray(boot.tables)) applyServerTables(boot.tables);
-  } catch {}
+    if (boot.settings && typeof applyPublicFeatureSettings === "function") {
+      applyPublicFeatureSettings(boot.settings);
+    }
+  } catch (err) {
+    if (err && err.status === 0) sfSetNetStatus("offline");
+  }
   bootstrapDone = true;
   await route();
+  sfRenderNetBanner();
   connectLiveWs();
 }
 
@@ -2509,44 +2834,7 @@ initBackend();
 /* ==========================================================================
    Wave-7: Group QR Table Session, Pay-at-Table VietQR Split & Thank-You
    ========================================================================== */
-const W7_TY_DEFAULTS = {
-  truyen_thong: {
-    title: "Cảm ơn Quý khách đã dùng bữa!",
-    message: "Hương Việt trân trọng cảm ơn sự đồng hành của Quý khách. Chúc Quý khách một buổi tối ấm áp.",
-    note: "Hẹn gặp lại Quý khách lần tới tại Hương Việt.",
-  },
-  hien_dai: {
-    title: "Thanh toán hoàn tất",
-    message: "Cảm ơn Quý khách đã lựa chọn Hương Việt. Hoá đơn đã được ghi nhận thành công.",
-    note: "Rất hân hạnh được phục vụ Quý khách.",
-  },
-  tri_an_voucher: {
-    title: "Tri ân Quý khách thân thiết!",
-    message: "Hương Việt gửi tặng Quý khách mã ưu đãi cho lần ghé thăm tiếp theo.",
-    note: "Áp dụng tại quầy hoặc gọi món trực tiếp tại bàn.",
-  },
-};
-
-let publicSettings = {
-  qr_group_session_enabled: 1,
-  qr_max_party_size: 20,
-  pay_at_table_enabled: 1,
-  pay_split_equal_enabled: 1,
-  pay_split_by_item_enabled: 1,
-  thank_you_template: "truyen_thong",
-  thank_you_title: "",
-  thank_you_message: "",
-  thank_you_note: "",
-  thank_you_voucher_code: "CAMON10",
-  thank_you_show_voucher: 1,
-};
-let groupSession = null;
-let groupSkippedForTable = new Set();
-let billData = null;
-let payMode = "full";
-let payEqualCount = 2;
-let selectedPayItemIds = new Set();
-let payPollTimer = null;
+/* Wave-7 config & state declarations moved near top of file to prevent TDZ */
 
 function w7Flag(val, fallback = true) {
   if (val === undefined || val === null) return fallback;
@@ -2566,11 +2854,34 @@ function clearGuestToken(code) {
   try { sessionStorage.removeItem(`hv_guest_tok_${code}`); } catch {}
 }
 
+function isPanicLockdownActive() {
+  return w7Flag(publicSettings.panic_lockdown_enabled, false);
+}
+
 function applyPublicFeatureSettings(s = {}) {
   publicSettings = Object.assign({}, publicSettings, s);
+  const paused = isPanicLockdownActive();
+  const pauseMsg = String(
+    publicSettings.panic_lockdown_message ||
+      "Nhà hàng tạm ngưng nhận đơn QR trực tuyến. Quý khách vui lòng gọi nhân viên tại bàn để được hỗ trợ ngay."
+  );
+  const lockBanner = $("#ov-lockdown-banner");
+  if (lockBanner) lockBanner.hidden = !paused;
+  const lockMsg = $("#ov-lockdown-msg");
+  if (lockMsg) lockMsg.textContent = pauseMsg;
+
   const payOn = w7Flag(publicSettings.pay_at_table_enabled, true);
-  if ($("#ov-bar-pay")) $("#ov-bar-pay").hidden = !payOn;
-  if ($("#ov-pay-qr-open")) $("#ov-pay-qr-open").hidden = !payOn;
+  if ($("#ov-bar-pay")) {
+    $("#ov-bar-pay").hidden = !payOn;
+    $("#ov-bar-pay").disabled = paused;
+  }
+  if ($("#ov-pay-qr-open")) {
+    $("#ov-pay-qr-open").hidden = !payOn;
+    $("#ov-pay-qr-open").disabled = paused;
+  }
+  if ($("#ov-send") && paused) {
+    $("#ov-send").disabled = true;
+  }
   const groupOn = w7Flag(publicSettings.qr_group_session_enabled, true);
   if (!groupOn && $("#ov-group-strip")) $("#ov-group-strip").hidden = true;
 }
@@ -2689,7 +3000,7 @@ async function loadGroupSession(code, { promptJoin = false } = {}) {
 }
 
 async function submitGroupJoin() {
-  if (!table) return;
+  if (!table || groupJoinBusy) return;
   const gs = groupSession;
   const hasActive = Boolean(gs && gs.active && Number(gs.party_size) > 0);
   const name = ($("#gj-name-input")?.value || "").trim();
@@ -2712,6 +3023,9 @@ async function submitGroupJoin() {
     return;
   }
 
+  groupJoinBusy = true;
+  const joinBtn = $("#gj-submit");
+  if (joinBtn) joinBtn.disabled = true;
   try {
     const body = { table_code: table, guest_name: name, _hp: "" };
     if (!hasActive) body.party_size = partySize;
@@ -2733,6 +3047,9 @@ async function submitGroupJoin() {
     } else {
       toast(err.message || "Không thể tham gia nhóm bàn");
     }
+  } finally {
+    groupJoinBusy = false;
+    if (joinBtn) joinBtn.disabled = false;
   }
 }
 
@@ -2855,7 +3172,13 @@ async function renderPaySheet() {
   }
 
   const amount = computeDesiredPayAmount();
-  const ref = `HVB${String(table || "0").replace(/[^A-Za-z0-9]/g, "")}${String(Date.now()).slice(-4)}`;
+  if (!sfStablePayRef || sfStablePayRefTable !== String(table || "")) {
+    const cleanT = String(table || "0").replace(/[^A-Za-z0-9]/g, "");
+    const rand = Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6).padEnd(6, "X");
+    sfStablePayRef = `HVB${cleanT}${rand}`;
+    sfStablePayRefTable = String(table || "");
+  }
+  const ref = sfStablePayRef;
   const bankName = s.bank_name || "VCB";
   const bankBin = s.bank_bin || "970436";
   const bankAcct = s.bank_account_no || s.bank_account || "0123456789";
@@ -2864,7 +3187,7 @@ async function renderPaySheet() {
   if ($("#ps-bank")) $("#ps-bank").textContent = bankName;
   if ($("#ps-acct")) $("#ps-acct").textContent = bankAcct;
   if ($("#ps-ref")) $("#ps-ref").textContent = ref;
-  if ($("#ps-claim-btn")) $("#ps-claim-btn").disabled = amount <= 0 || remaining <= 0;
+  if ($("#ps-claim-btn")) $("#ps-claim-btn").disabled = payClaimBusy || amount <= 0 || remaining <= 0;
 
   const qrLib = await ensureQrLib();
   const svgBox = $("#ps-qr-svg");
@@ -2920,6 +3243,10 @@ async function loadQrBill() {
 
 async function openPaySheet() {
   if (!table) { showPicker(); return; }
+  if (isPanicLockdownActive()) {
+    toast(publicSettings.panic_lockdown_message || "Nhà hàng tạm ngưng nhận thanh toán QR trực tuyến.");
+    return;
+  }
   const qrTok = getActiveQrToken(table);
   if (!qrTok && publicSettings.qr_security_mode !== "open_demo") {
     toast("Vui lòng quét mã QR tại bàn để mở thanh toán VietQR.");
@@ -2927,6 +3254,8 @@ async function openPaySheet() {
   }
   const dlg = $("#pay-sheet");
   if (!dlg) return;
+  sfStablePayRef = ""; // generate fresh stable ref once per newly opened sheet
+  sfPayClaimIdem = { sig: "", key: "" };
   if (groupSession?.party_size >= 2) payEqualCount = Math.min(20, Number(groupSession.party_size));
   if ($("#ps-eq-input")) $("#ps-eq-input").value = String(payEqualCount);
   if (!dlg.open) dlg.showModal();
@@ -2939,30 +3268,52 @@ async function openPaySheet() {
 }
 
 async function submitPayClaim() {
-  if (!table || !billData) return;
+  if (!table || !billData || payClaimBusy) return;
   const amount = computeDesiredPayAmount();
   if (amount <= 0) {
     toast("Vui lòng chọn ít nhất một món hoặc số tiền hợp lệ");
     return;
   }
+  const body = {
+    table_code: table,
+    split_mode: payMode,
+    amount,
+    item_ids: payMode === "by_item" ? Array.from(selectedPayItemIds) : undefined,
+    part_label: payMode === "equal" ? `1/${payEqualCount} người` : (payMode === "by_item" ? "Theo món" : "Toàn bộ"),
+    transfer_ref: sfStablePayRef || undefined,
+    _hp: "",
+  };
+  const qrTok = getActiveQrToken(table);
+  const gTok = getGuestToken(table);
+  if (qrTok) body.qr_token = qrTok;
+  if (gTok) body.guest_token = gTok;
+
+  const claimSig = JSON.stringify({ table, payMode, amount, items: body.item_ids || [], ref: sfStablePayRef });
+  if (sfPayClaimIdem.sig !== claimSig || !sfPayClaimIdem.key) {
+    sfPayClaimIdem = { sig: claimSig, key: sfNewIdemKey("pay") };
+  }
+
+  payClaimBusy = true;
+  const claimBtn = $("#ps-claim-btn");
+  if (claimBtn) claimBtn.disabled = true;
   try {
-    const body = {
-      table_code: table,
-      split_mode: payMode,
-      amount,
-      item_ids: payMode === "by_item" ? Array.from(selectedPayItemIds) : undefined,
-      part_label: payMode === "equal" ? `1/${payEqualCount} người` : (payMode === "by_item" ? "Theo món" : "Toàn bộ"),
-      _hp: "",
-    };
-    const qrTok = getActiveQrToken(table);
-    const gTok = getGuestToken(table);
-    if (qrTok) body.qr_token = qrTok;
-    if (gTok) body.guest_token = gTok;
-    const res = await apiJson("/api/qr/pay-claim", { method: "POST", body });
+    const res = await apiJson("/api/qr/pay-claim", {
+      method: "POST",
+      body,
+      headers: { "Idempotency-Key": sfPayClaimIdem.key },
+    });
+    sfPayClaimIdem = { sig: "", key: "" };
+    sfStablePayRef = ""; // rotate ref after successful claim
     toast(`Đã gửi báo chuyển khoản ${vnd(res.payment?.amount || amount)} — chờ thu ngân xác nhận`);
     await loadQrBill();
   } catch (err) {
+    if (err && err.status === 503 && err.code === "SERVICE_LOCKDOWN") {
+      applyPublicFeatureSettings({ panic_lockdown_enabled: 1, panic_lockdown_message: err.message });
+    }
     toast(err.message || "Không thể gửi yêu cầu xác nhận chuyển khoản");
+  } finally {
+    payClaimBusy = false;
+    if (claimBtn) claimBtn.disabled = amount <= 0 || Number(billData?.remaining || 0) <= 0;
   }
 }
 
@@ -2992,6 +3343,8 @@ function onOrderPaidFully(ty) {
   if (payPollTimer) { clearInterval(payPollTimer); payPollTimer = null; }
   if ($("#pay-sheet")?.open) $("#pay-sheet").close();
   if (table) clearGuestToken(table);
+  sfStablePayRef = "";
+  sfPayClaimIdem = { sig: "", key: "" };
   groupSession = null;
   selectedPayItemIds.clear();
   renderGroupStrip();
@@ -3000,6 +3353,14 @@ function onOrderPaidFully(ty) {
 
 // Wire Wave-7 Storefront Event Listeners
 (function wireWave7Storefront() {
+  $("#ov-lockdown-call")?.addEventListener("click", () => {
+    toast("Hệ thống QR đang tạm khoá khẩn cấp — vui lòng vẫy tay gọi trực tiếp nhân viên tại bàn để được phục vụ ngay.");
+  });
+  $("#ov-net-retry")?.addEventListener("click", () => {
+    if (typeof sfWsRetryFn === "function") sfWsRetryFn();
+    if (sfReadOutbox().length > 0) sfFlushOutbox();
+    else refreshMenuFromServer();
+  });
   $("#ov-gs-join-btn")?.addEventListener("click", openGroupJoinSheet);
   $("#gj-close")?.addEventListener("click", () => $("#group-join-sheet")?.close());
   $("#gj-skip")?.addEventListener("click", () => {
@@ -3067,6 +3428,10 @@ function onOrderPaidFully(ty) {
     const gTok = getGuestToken(table);
     const qrTok = getActiveQrToken(table);
     if (!gTok || !Number.isFinite(itemId) || !delta) return;
+    const lockKey = String(itemId);
+    if (sharedQtyLocks.has(lockKey)) return;
+    sharedQtyLocks.add(lockKey);
+    btn.disabled = true;
     try {
       const res = await apiJson("/api/qr/session/update-qty", {
         method: "POST",
@@ -3082,6 +3447,9 @@ function onOrderPaidFully(ty) {
       if (res.message) toast(res.message);
     } catch (err) {
       toast(err.message || "Không thể cập nhật số lượng món chung");
+    } finally {
+      sharedQtyLocks.delete(lockKey);
+      btn.disabled = false;
     }
   });
 
@@ -3093,5 +3461,6 @@ function onOrderPaidFully(ty) {
     }
   };
   addEventListener("hashchange", () => setTimeout(checkAndSyncGroup, 350));
+  addEventListener("popstate", () => setTimeout(checkAndSyncGroup, 150));
   setTimeout(checkAndSyncGroup, 650);
 })();

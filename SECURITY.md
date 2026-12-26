@@ -1,11 +1,11 @@
-# Chính sách & Kiến trúc Bảo mật (Security Policy) — Hương Việt v2.4
+# Chính sách & Kiến trúc Bảo mật (Security Policy) — Hương Việt v2.5
 
 ## Phiên bản được hỗ trợ
 
 | Phiên bản | Trạng thái hỗ trợ |
 | :--- | :--- |
-| `2.4.x` (`main`) | Được hỗ trợ tích cực (Owner Role + 32-Key Granular RBAC + Anti-Privilege-Escalation + full v2.3 defenses) |
-| `<= 2.3.x` | Khuyến nghị nâng cấp lên `2.4` |
+| `2.5.x` (`main`) | Được hỗ trợ tích cực (Red-Team Hardening + Emergency Recovery + Idempotency + Owner 32-Key RBAC) |
+| `<= 2.4.x` | Khuyến nghị nâng cấp lên `2.5` |
 
 ---
 
@@ -33,7 +33,17 @@
 
 ---
 
-## 3. Checklist trước khi chạy thật (Đặc biệt cảnh báo PIN `NV00`!)
+## 3. Gia cố Bảo mật Red-Team & Phục hồi Khẩn cấp (`v2.5`)
+
+- **Phòng vệ đầu vào & Giao thức:** `findUnsafeJsonKey` chặn `__proto__`/`constructor.prototype` (`400`), siết chặt `FORMULA_TRIGGER_RE` cho `.xlsx`/CSV (`CWE-1236`), `readJsonBody` xả stream & trả `413 PAYLOAD_TOO_LARGE` sạch, timeout chống Slowloris, giới hạn bộ nhớ LRU rate limiter, đọc `X-Forwarded-For` từ phải sang trái (`TRUSTED_PROXY_HOPS`), `Permissions-Policy: microphone=(self)` giới hạn riêng cho `/kitchen` & `/bep`, ẩn bí mật/dữ liệu riêng khỏi WS/API không xác thực.
+- **Toàn vẹn Webhook & `Idempotency-Key`:** xác thực HMAC-SHA256 trên `${tsHeader}.${req.rawBody}` trước khi xử lý; từ chối replay `event_id` khác hash (`409 IDEMPOTENCY_KEY_REUSED`); namespace `client_idem:${method}:${path}:${key}` chặn client giả mạo `webhook_evt:` (`400 INVALID_IDEMPOTENCY_KEY`).
+- **Sao lưu v2, Khôi phục an toàn & Cách ly JSON hỏng:** validate cấu trúc chặt & bắt buộc tồn tại `owner` đang hoạt động **trước** khi tạo `pre-restore-*.json` hoặc thu hồi phiên; `VACUUM INTO` cho snapshot SQLite nhất quán; JSON hỏng được cách ly sang `.corrupt-*` thay vì ghi đè.
+- **Ứng cứu sự cố trực tiếp:** `GET /api/admin/sessions` (`session_ref` ẩn token gốc), revoke từng phiên/toàn bộ (ngắt WS `4401`), `POST /api/admin/security/lockdown` (`503 SERVICE_LOCKDOWN` cho mutation công khai, vẫn mở POS/Bếp/Hall), và CLI cục bộ `scripts/unlock-staff.js`.
+- **Chính xác đối soát tiền mặt & Voice Bump:** tính `expected_cash` theo `gross_cash` tránh trừ đúp hoàn tiền cùng ca; chặn transcript `voice-bump` vượt quá `240` ký tự (`TRANSCRIPT_TOO_LONG`); tách riêng `hv-ops-outbox` và `hv-qr-outbox`.
+
+---
+
+## 4. Checklist trước khi chạy thật (Đặc biệt cảnh báo PIN `NV00`!)
 
 > [!CAUTION]
 > **KHÔNG** giữ nguyên mã PIN mẫu **`NV00` (`999999`)**, `NV01` (`123456`) và `NV02`–`NV08` khi chạy thật!
@@ -41,5 +51,6 @@
 - [ ] **Đổi ngay mã PIN của `NV00` (`Chủ quán`) và toàn bộ `NV01`–`NV08`** ngay lần đăng nhập đầu tiên.
 - [ ] Đặt **`HV_DEMO_HINTS=0`** (tắt hoàn toàn gợi ý đăng nhập).
 - [ ] Cố định **`HV_QR_SECRET`** (64 hex chars) và **`HV_VIETQR_WEBHOOK_SECRET`** (nếu bật webhook SePay/Casso/PayOS).
-- [ ] Bật **`SPLIT_INTERNAL_SERVER=1`**, **`INTERNAL_HOST=127.0.0.1`** (hoặc IP Tailscale), **`TRUST_PROXY=1`** chỉ sau Reverse Proxy tin cậy.
-- [ ] Kiểm chứng từ mạng 4G bên ngoài: `/admin`, `/pos`, `/kitchen`, `/api/admin/permissions`, `/api/pos/qr-payments` đều trả **`404 Not Found`**.
+- [ ] Bật **`SPLIT_INTERNAL_SERVER=1`**, **`INTERNAL_HOST=127.0.0.1`** (hoặc IP Tailscale), **`TRUST_PROXY=1`** và **`TRUSTED_PROXY_HOPS`** đúng số proxy tin cậy.
+- [ ] Kiểm chứng từ mạng 4G bên ngoài: `/admin`, `/pos`, `/kitchen`, `/api/admin/permissions`, `/api/admin/backup/sqlite`, `/api/admin/sessions`, `/api/pos/qr-payments` đều trả **`404 Not Found`**.
+- [ ] Kiểm thử khôi phục định kỳ từ bản sao lưu `GET /api/admin/backup/sqlite` trên DB tạm & lưu giữ tài liệu `scripts/unlock-staff.js` cho quản trị viên máy chủ.

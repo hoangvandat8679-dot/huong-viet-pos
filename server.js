@@ -102,7 +102,7 @@ const SHARED_SERVER_MODULES = Object.freeze({
 });
 
 // Sensitive backend/internal paths inside rootDir that must NEVER be served statically
-const BLOCKED_TOP_DIRS = new Set(['data', 'docs', 'lib', 'node_modules', 'public', 'scripts', 'src', 'tests', 'tools']);
+const BLOCKED_TOP_DIRS = new Set(['data', 'deploy', '.github', 'docs', 'lib', 'node_modules', 'public', 'scripts', 'src', 'tests', 'tools']);
 const BLOCKED_ROOT_FILES = new Set([
   'server.js',
   'package.json',
@@ -111,8 +111,10 @@ const BLOCKED_ROOT_FILES = new Set([
   'readme.md',
   'project.md',
   'security.md',
+  'caddyfile',
+  'dockerfile',
 ]);
-const BLOCKED_FILE_RE = /\.(db|sqlite|sqlite3)([-.].*)?$|\.(py|log|md|sql|tmp|yml|yaml)$/i;
+const BLOCKED_FILE_RE = /\.(db|sqlite|sqlite3)([-.].*)?$|\.(py|log|md|sql|tmp|yml|yaml|conf|env|sh|bak|corrupt)(?:[-.].*)?$|\/caddyfile$|\/dockerfile$/i;
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -204,7 +206,7 @@ async function serveDiskFile(
   req,
   res,
   absPath,
-  { contentTypeOverride, forceNoCache = false, isPrivatePage = false } = {}
+  { contentTypeOverride, forceNoCache = false, isPrivatePage = false, allowMicrophone = false } = {}
 ) {
   let stat;
   try {
@@ -222,7 +224,7 @@ async function serveDiskFile(
   const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
   const isHttps = security.isRequestHttps(req);
 
-  security.applySecurityHeaders(res, { isApi: false, isPrivatePage, isHttps });
+  security.applySecurityHeaders(res, { isApi: false, isPrivatePage, isHttps, allowMicrophone });
 
   if (req.headers['if-none-match'] === etag) {
     res.writeHead(304, {
@@ -361,7 +363,15 @@ function createAppServer(options = {}) {
   };
 
   const server = http.createServer();
+  server.headersTimeout = 15000;
+  server.requestTimeout = 30000;
+  server.keepAliveTimeout = 65000;
   const internalServer = splitEnabled ? http.createServer() : null;
+  if (internalServer) {
+    internalServer.headersTimeout = 15000;
+    internalServer.requestTimeout = 30000;
+    internalServer.keepAliveTimeout = 65000;
+  }
   const wsHub = createWsHub({ server, path: '/ws', heartbeatMs: 25000, verifyUpgrade });
 
   const getPort = () => {
@@ -484,7 +494,7 @@ function createAppServer(options = {}) {
         if (req.method === 'OPTIONS') {
           res.writeHead(204, {
             'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type, Accept',
+            'Access-Control-Allow-Headers': 'Content-Type, Accept, Idempotency-Key',
             'Cache-Control': 'no-store',
           });
           res.end();
@@ -590,21 +600,23 @@ function createAppServer(options = {}) {
       if (Object.prototype.hasOwnProperty.call(CLEAN_HTML_ROUTES, pathname)) {
         const routeDef = CLEAN_HTML_ROUTES[pathname];
         const isPrivatePage = Boolean(routeDef.privatePage);
+        const allowMicrophone = pathname === '/kitchen' || pathname === '/bep';
         const htmlPath = path.join(rootDir, routeDef.file);
         const served = await serveDiskFile(req, res, htmlPath, {
           contentTypeOverride: 'text/html; charset=utf-8',
           forceNoCache: true,
           isPrivatePage,
+          allowMicrophone,
         });
         if (served) return;
 
         if (routeDef.required) {
-          sendPlainError(res, 404, `Không tìm thấy ${routeDef.file}`, {}, { isPrivatePage, isHttps });
+          sendPlainError(res, 404, `Không tìm thấy ${routeDef.file}`, {}, { isPrivatePage, isHttps, allowMicrophone });
           return;
         }
 
         const fallbackBuf = Buffer.from(renderFallbackHtml(routeDef), 'utf8');
-        security.applySecurityHeaders(res, { isApi: false, isPrivatePage, isHttps });
+        security.applySecurityHeaders(res, { isApi: false, isPrivatePage, isHttps, allowMicrophone });
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Content-Length': fallbackBuf.length,
@@ -854,13 +866,23 @@ if (require.main === module) {
     process.exit(1);
   });
 
-  const shutdown = () => {
-    const timer = setTimeout(() => process.exit(0), 3000);
+  let shuttingDown = false;
+  const shutdown = (exitCode = 0) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const timer = setTimeout(() => process.exit(exitCode), 3000);
     timer.unref();
-    app.close().then(() => process.exit(0));
+    app.close().then(() => process.exit(exitCode), () => process.exit(exitCode));
   };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', () => shutdown(0));
+  process.on('SIGTERM', () => shutdown(0));
+  process.on('unhandledRejection', (reason) => {
+    console.error('[Hương Việt][UNHANDLED_REJECTION]', reason && reason.stack ? reason.stack : reason);
+  });
+  process.on('uncaughtException', (err) => {
+    console.error('[Hương Việt][UNCAUGHT_EXCEPTION]', err && err.stack ? err.stack : err);
+    shutdown(1);
+  });
 }
 
 module.exports = {

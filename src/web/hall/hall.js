@@ -455,6 +455,8 @@
     const key = `serve:${itemId}`;
     if (state.busyKeys.has(key)) return;
     state.busyKeys.add(key);
+    const cardEl = scopeRoot.querySelector(`.hall-item [data-serve-item="${String(itemId).replace(/"/g, '')}"]`)?.closest('.hall-item');
+    if (cardEl) cardEl.classList.add('is-completing');
     try {
       const res = await HV.patch(`/api/order-items/${encodeURIComponent(itemId)}`, {
         status: 'served',
@@ -467,6 +469,7 @@
       render();
       HV.toast('Đã xác nhận đáp món cho khách', 'success');
     } catch (err) {
+      if (cardEl) cardEl.classList.remove('is-completing');
       HV.toast(err.message || 'Không thể xác nhận đáp món', 'error');
       await loadHallState();
     } finally {
@@ -588,8 +591,6 @@
   scopeRoot.addEventListener('click', (e) => {
     const serveBtn = e.target.closest('[data-serve-item]');
     if (serveBtn) {
-      const card = serveBtn.closest('.hall-item');
-      if (card) card.classList.add('is-completing');
       handleServeItem(serveBtn.getAttribute('data-serve-item'));
       return;
     }

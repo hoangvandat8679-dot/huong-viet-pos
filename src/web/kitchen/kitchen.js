@@ -214,6 +214,7 @@
             dish_name: item.dish_name,
             portion: item.portion || '1 phần',
             image_key: item.image_key,
+            image_url: item.image_url || '',
             is_cutout: Boolean(Number(item.is_cutout)),
             tab: item.tab || '',
             totalQty: 0,
@@ -242,7 +243,9 @@
     const collapsedTickets = [];
     for (const [tKey, fullRec] of allRoundMap.entries()) {
       if (ticketMap.has(tKey)) continue;
-      const unserved = fullRec.items.filter((i) => i.status !== 'served');
+      const unserved = fullRec.items.filter(
+        (i) => i.status !== 'served' && i.status !== 'cancelled' && i.status !== 'pending_approval'
+      );
       if (unserved.length === 0) continue;
       // Only show if there is at least one pushed/ready/other-station active item
       const q = fold(state.searchQuery);
@@ -449,7 +452,7 @@
       <article class="kds-ticket kds-agg-card hv-card" data-dish-key="${esc(agg.key)}">
         <header class="kds-agg-head">
           <div class="hv-thumb${isCut ? ' is-cutout' : ''}">
-            <img src="${esc(HV.imgSrc(agg.image_key))}" alt="${esc(agg.dish_name)}">
+            <img src="${esc(HV.dishImageSrc ? HV.dishImageSrc(agg) : HV.imgSrc(agg.image_url || agg.image_key))}" alt="${esc(agg.dish_name)}">
           </div>
           <div class="kds-item-info">
             <strong class="kds-dish-name">${esc(agg.dish_name)}</strong>
@@ -532,9 +535,10 @@
         const sid = String(s.id);
         const active = String(state.stationFilter) === sid;
         const cnt = stationCounts.get(sid) || 0;
-        const dotColor = s.color || '#0f766e';
+        const rawColor = String(s.color || '').trim();
+        const dotColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#0f766e';
         return `<button type="button" class="hv-chip kds-station-chip${active ? ' is-active' : ''}" data-station="${esc(sid)}" aria-pressed="${active}">
-          <span class="kds-station-dot" style="background:${esc(dotColor)}"></span>
+          <span class="kds-station-dot" style="background:${dotColor}"></span>
           <span>${esc(s.name || s.short_name || sid)}</span>
           <span class="kds-station-count">${cnt}</span>
         </button>`;
@@ -747,6 +751,11 @@
     const key = `item:${itemId}`;
     if (state.busyKeys.has(key)) return;
     state.busyKeys.add(key);
+    const liEl =
+      act === 'ready'
+        ? document.querySelector(`.kds-item [data-item-id="${String(itemId).replace(/"/g, '')}"]`)?.closest('.kds-item')
+        : null;
+    if (liEl) liEl.classList.add('is-completing');
     try {
       let body;
       if (act === 'cook') body = { status: 'cooking' };
@@ -767,6 +776,7 @@
         HV.toast('Đã hoàn tác món về trạng thái Đang nấu', 'info');
       }
     } catch (err) {
+      if (liEl) liEl.classList.remove('is-completing');
       HV.toast(err.message || 'Không thể cập nhật trạng thái món', 'error');
       await loadOpenOrders();
     } finally {
@@ -963,10 +973,6 @@
     if (itemBtn) {
       const act = itemBtn.getAttribute('data-item-act');
       const itemId = itemBtn.getAttribute('data-item-id');
-      if (act === 'ready') {
-        const li = itemBtn.closest('.kds-item');
-        if (li) li.classList.add('is-completing');
-      }
       if (act && itemId) handleSingleItemAction(itemId, act);
       return;
     }
@@ -1042,11 +1048,13 @@
     }
     const raw = String(transcript || '').trim();
     if (!raw) return;
+    const parsedConf = Number(confidence);
+    const safeConf = Number.isFinite(parsedConf) && parsedConf >= 0 ? Math.min(1, parsedConf) : 0;
     setVoiceStatus(`Đang xử lý: “${raw}”…`);
     try {
       const res = await HV.post('/api/kitchen/voice-bump', {
         transcript: raw,
-        confidence: Number(confidence) || 1,
+        confidence: safeConf,
       });
       if (res && res.matched && res.item) {
         if (res.order) upsertOrder(res.order);
@@ -1071,8 +1079,8 @@
         HV.playChime('warn');
       }
     } catch (err) {
-      // Offline / local preview fallback using /shared/voice.js UMD module
-      if (window.HVVoice && typeof window.HVVoice.matchVoiceCommand === 'function') {
+      // Strictly offline / network fallback only (never run on HTTP 4xx/401/403)
+      if (err && err.status === 0 && window.HVVoice && typeof window.HVVoice.matchVoiceCommand === 'function') {
         const activeItems = [];
         for (const o of state.ordersById.values()) {
           if (!o || o.status !== 'open') continue;
@@ -1086,21 +1094,30 @@
           activeItems,
           wakePhrases: state.voiceWakePhrases,
           minConfidence: state.voiceMinConfidence,
-          confidence,
+          confidence: safeConf,
         });
         if (m && m.matched && m.item) {
           await handleSingleItemAction(m.item.id, 'ready');
           showVoiceUndo(m.item.id);
-          setVoiceStatus(`✓ [Cục bộ] Đã ra món Bàn ${m.tableCode}: ${m.item.dish_name}`);
+          setVoiceStatus(`✓ [Ngoại tuyến] Đã ra món Bàn ${m.tableCode}: ${m.item.dish_name}`);
           return;
         }
       }
-      setVoiceStatus(`⚠ ${err.message || 'Không thể xử lý lệnh giọng nói'}`);
+      setVoiceStatus(`⚠ ${(err && err.message) || 'Không thể xử lý lệnh giọng nói'}`);
     }
   }
 
+  let voiceRestartTimer = null;
+  let voiceRapidRestarts = 0;
+  let voiceLastStartAt = 0;
+
   function stopVoiceListening() {
     state.voiceListening = false;
+    if (voiceRestartTimer) {
+      clearTimeout(voiceRestartTimer);
+      voiceRestartTimer = null;
+    }
+    voiceRapidRestarts = 0;
     if (state.voiceRecognition) {
       try { state.voiceRecognition.onend = null; state.voiceRecognition.stop(); } catch (_) {}
       state.voiceRecognition = null;
@@ -1129,10 +1146,12 @@
       rec.continuous = true;
       rec.interimResults = true;
       rec.onresult = (event) => {
+        voiceRapidRestarts = 0;
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const r = event.results[i];
           const text = r && r[0] && r[0].transcript ? r[0].transcript : '';
-          const conf = r && r[0] && typeof r[0].confidence === 'number' && r[0].confidence > 0 ? r[0].confidence : 0.9;
+          const rawConf = r && r[0] && typeof r[0].confidence === 'number' ? r[0].confidence : 0;
+          const conf = Number.isFinite(rawConf) && rawConf >= 0 ? Math.min(1, rawConf) : 0;
           if (r.isFinal) {
             processVoiceTranscript(text, conf);
           } else if (text.trim()) {
@@ -1147,12 +1166,32 @@
         }
       };
       rec.onend = () => {
-        if (state.voiceListening) {
-          try { rec.start(); } catch (_) {}
+        if (!state.voiceListening) return;
+        const elapsed = Date.now() - voiceLastStartAt;
+        if (elapsed < 500) voiceRapidRestarts += 1;
+        else voiceRapidRestarts = 0;
+        if (voiceRapidRestarts >= 5) {
+          stopVoiceListening();
+          setVoiceStatus('Micro ngắt liên tục — đã tự động tạm dừng để tránh quá tải. Kiểm tra micro hoặc nhập tay.', false);
+          return;
         }
+        const delay = Math.min(3000, 400 * Math.pow(1.5, voiceRapidRestarts));
+        if (voiceRestartTimer) clearTimeout(voiceRestartTimer);
+        voiceRestartTimer = setTimeout(() => {
+          voiceRestartTimer = null;
+          if (!state.voiceListening) return;
+          try {
+            voiceLastStartAt = Date.now();
+            rec.start();
+          } catch (_) {
+            stopVoiceListening();
+          }
+        }, delay);
       };
       state.voiceRecognition = rec;
       state.voiceListening = true;
+      voiceRapidRestarts = 0;
+      voiceLastStartAt = Date.now();
       rec.start();
       setVoiceStatus('Đang nghe (vi-VN) — Nói: “Đáp đồ bàn 5 phở bò tái”', true);
     } catch (_) {

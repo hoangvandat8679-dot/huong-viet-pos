@@ -359,7 +359,7 @@ const tests = [
         'guest claim part 1'
       );
       assert.strictEqual(c1.payment.status, 'pending_verify');
-      assert.ok(/^HVB04\d{3}$/.test(c1.transfer_ref), `Expected HVB04xxx transfer_ref, got '${c1.transfer_ref}'`);
+      assert.ok(/^HVB04[0-9A-F]{6}$/.test(c1.transfer_ref), `Expected HVB04<6HEX> transfer_ref, got '${c1.transfer_ref}'`);
 
       const billBefore = assert2xxOk(
         await ctx.request('GET', `/api/qr/bill?ban=04&t=${encodeURIComponent(qrToken)}`),

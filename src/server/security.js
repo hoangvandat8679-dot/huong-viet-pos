@@ -17,9 +17,10 @@ const SCRYPT_OPTIONS = Object.freeze({ N: 16384, r: 8, p: 1 });
 const DEFAULT_SESSION_MAX_AGE_SEC = 12 * 60 * 60; // 12 hours
 const HEX_RE = /^[0-9a-f]+$/i;
 const PIN_RE = /^\d{4,8}$/;
-const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
+const FORMULA_TRIGGER_RE = /^(?:\s*[=+\-@]|[\t\r\n])/;
 const PURE_NEGATIVE_NUMBER_RE = /^-\d+(?:\.\d+)?$/;
 const UNSAFE_COOKIE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const CONTENT_SECURITY_POLICY =
   "default-src 'self'; " +
@@ -82,6 +83,93 @@ function verifyPin(pin, storedHash, storedSalt) {
   } catch (_) {
     return false;
   }
+}
+
+const MAX_CONCURRENT_SCRYPT = 4;
+let activeScryptCount = 0;
+const scryptWaitQueue = [];
+
+function runScryptAsync(password, salt, keylen, options) {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      activeScryptCount++;
+      crypto.scrypt(password, salt, keylen, options, (err, derivedKey) => {
+        activeScryptCount--;
+        const next = scryptWaitQueue.shift();
+        if (next) next();
+        if (err) reject(err);
+        else resolve(derivedKey);
+      });
+    };
+    if (activeScryptCount < MAX_CONCURRENT_SCRYPT) {
+      start();
+    } else {
+      scryptWaitQueue.push(start);
+    }
+  });
+}
+
+/**
+ * Asynchronous version of hashPin using crypto.scrypt with concurrency limiting
+ * to prevent blocking the Node.js event loop under burst traffic (BE-017).
+ */
+async function hashPinAsync(pin, existingSalt) {
+  const salt =
+    typeof existingSalt === 'string' && existingSalt.length > 0
+      ? existingSalt
+      : crypto.randomBytes(16).toString('hex');
+  const derived = await runScryptAsync(String(pin ?? ''), salt, SCRYPT_KEYLEN, SCRYPT_OPTIONS);
+  return { hash: derived.toString('hex'), salt };
+}
+
+/**
+ * Asynchronous constant-time PIN verification using crypto.scrypt with concurrency limiting.
+ * Always resolves to a boolean and never rejects on malformed inputs.
+ */
+async function verifyPinAsync(pin, storedHash, storedSalt) {
+  try {
+    if (pin === null || pin === undefined || typeof pin === 'boolean' || typeof pin === 'object') {
+      return false;
+    }
+    if (typeof storedHash !== 'string' || typeof storedSalt !== 'string') {
+      return false;
+    }
+    if (!storedHash || !storedSalt || storedHash.length !== SCRYPT_KEYLEN * 2 || !HEX_RE.test(storedHash)) {
+      return false;
+    }
+    const storedBuf = Buffer.from(storedHash, 'hex');
+    const derivedBuf = await runScryptAsync(String(pin), storedSalt, SCRYPT_KEYLEN, SCRYPT_OPTIONS);
+    if (storedBuf.length !== derivedBuf.length || storedBuf.length === 0) {
+      return false;
+    }
+    return crypto.timingSafeEqual(storedBuf, derivedBuf);
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * Recursively scans a parsed JSON value for prototype-pollution keys
+ * (__proto__, constructor, prototype). Returns the offending key name or null.
+ */
+function findUnsafeJsonKey(value, maxDepth = 32, _depth = 0) {
+  if (_depth > maxDepth) return '__depth_exceeded__';
+  if (!value || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const hit = findUnsafeJsonKey(value[i], maxDepth, _depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (UNSAFE_JSON_KEYS.has(k)) return k;
+    const hit = findUnsafeJsonKey(value[k], maxDepth, _depth + 1);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 /**
@@ -179,47 +267,69 @@ function isRequestHttps(req) {
   return false;
 }
 
+const { normalizeIp } = require('./network');
+
 /**
  * Extracts a safe client IP address from the request.
- * Only trusts X-Forwarded-For (first hop) when TRUST_PROXY=1.
+ * Only trusts X-Forwarded-For when TRUST_PROXY=1, parsing from the right
+ * by TRUSTED_PROXY_HOPS (default 1) to prevent client-supplied spoofing (BE-009).
  */
 function getClientIp(req) {
   if (!req) return '127.0.0.1';
   if (process.env.TRUST_PROXY === '1' && req.headers) {
     const xff = req.headers['x-forwarded-for'];
     if (typeof xff === 'string' && xff.trim().length > 0) {
-      const firstHop = xff.split(',')[0].trim().replace(/[^\da-fA-F:._-]/g, '').slice(0, 64);
-      if (firstHop) return firstHop;
+      const rawHops = Math.floor(Number(process.env.TRUSTED_PROXY_HOPS));
+      const hops = Number.isFinite(rawHops) && rawHops >= 1 ? rawHops : 1;
+      const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
+      if (parts.length > 0) {
+        const idx = Math.max(0, parts.length - hops);
+        const norm = normalizeIp(parts[idx]);
+        if (norm) return norm;
+      }
     }
   }
   const remote =
     (req.socket && req.socket.remoteAddress) ||
     (req.connection && req.connection.remoteAddress) ||
     '';
+  const normRemote = normalizeIp(String(remote));
+  if (normRemote) return normRemote;
   const cleaned = String(remote).trim().slice(0, 64);
   return cleaned || '127.0.0.1';
 }
 
 /**
- * Creates a sliding-window failure rate limiter with temporary lockout.
+ * Creates a sliding-window failure rate limiter with temporary lockout
+ * and bounded memory (maxEntries oldest-key eviction, BE-014).
  *
  * @param {object} [options]
- * @param {number} [options.windowMs=900000]  Rolling observation window in ms (default 15m)
- * @param {number} [options.max=5]            Max failures allowed inside window before lock
- * @param {number} [options.lockMs=300000]    Lockout duration in ms once max reached (default 5m)
+ * @param {number} [options.windowMs=900000]   Rolling observation window in ms (default 15m)
+ * @param {number} [options.max=5]             Max failures allowed inside window before lock
+ * @param {number} [options.lockMs=300000]     Lockout duration in ms once max reached (default 5m)
+ * @param {number} [options.maxEntries=10000]  Hard cap on tracked keys to prevent OOM DoS
  */
-function createRateLimiter({ windowMs = 15 * 60 * 1000, max = 5, lockMs = 5 * 60 * 1000 } = {}) {
+function createRateLimiter({
+  windowMs = 15 * 60 * 1000,
+  max = 5,
+  lockMs = 5 * 60 * 1000,
+  maxEntries = 10000,
+} = {}) {
   const safeWindowMs = Math.max(1000, Number(windowMs) || 15 * 60 * 1000);
   const safeMax = Math.max(1, Math.floor(Number(max) || 5));
   const safeLockMs = Math.max(1000, Number(lockMs) || 5 * 60 * 1000);
+  const safeMaxEntries = Math.max(100, Math.floor(Number(maxEntries) || 10000));
   const entries = new Map();
+  let lastPruneAt = 0;
 
   function normalizeKey(key) {
-    return String(key ?? 'unknown');
+    return String(key ?? 'unknown').slice(0, 128);
   }
 
-  function pruneStale(now) {
-    if (entries.size < 1000) return;
+  function pruneStale(now, force = false) {
+    if (!force && entries.size < 1000) return;
+    if (!force && now - lastPruneAt < 5000 && entries.size < safeMaxEntries) return;
+    lastPruneAt = now;
     const cutoff = now - safeWindowMs;
     for (const [k, rec] of entries.entries()) {
       const lockExpired = !rec.lockedUntil || rec.lockedUntil <= now;
@@ -227,6 +337,12 @@ function createRateLimiter({ windowMs = 15 * 60 * 1000, max = 5, lockMs = 5 * 60
       if (lockExpired && latest <= cutoff) {
         entries.delete(k);
       }
+    }
+    // Hard cap eviction: remove oldest insertion-order keys if still above safeMaxEntries
+    while (entries.size >= safeMaxEntries) {
+      const oldestKey = entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      entries.delete(oldestKey);
     }
   }
 
@@ -272,11 +388,15 @@ function createRateLimiter({ windowMs = 15 * 60 * 1000, max = 5, lockMs = 5 * 60
 
   function recordFailure(key) {
     const now = Date.now();
-    pruneStale(now);
+    pruneStale(now, entries.size >= safeMaxEntries);
     const k = normalizeKey(key);
     let rec = entries.get(k);
     if (!rec) {
       rec = { timestamps: [], lockedUntil: 0 };
+      entries.set(k, rec);
+    } else {
+      // Refresh insertion order for approximate LRU eviction
+      entries.delete(k);
       entries.set(k, rec);
     }
     trimEntry(rec, now);
@@ -295,7 +415,7 @@ function createRateLimiter({ windowMs = 15 * 60 * 1000, max = 5, lockMs = 5 * 60
     entries.clear();
   }
 
-  return { check, recordFailure, reset, clearAll };
+  return { check, recordFailure, reset, clearAll, size: () => entries.size };
 }
 
 function getExpectedRequestHost(req) {
@@ -342,12 +462,18 @@ function isSafeSameOrigin(req) {
 /**
  * Returns the standard security headers map for the given response profile.
  */
-function getSecurityHeaders({ isApi = false, isPrivatePage = false, isHttps = false } = {}) {
+function getSecurityHeaders({
+  isApi = false,
+  isPrivatePage = false,
+  isHttps = false,
+  allowMicrophone = false,
+} = {}) {
+  const micPolicy = allowMicrophone ? 'microphone=(self)' : 'microphone=()';
   const headers = {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'SAMEORIGIN',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
-    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Permissions-Policy': `camera=(), ${micPolicy}, geolocation=()`,
     'Content-Security-Policy': CONTENT_SECURITY_POLICY,
   };
   if (isPrivatePage || isApi) {
@@ -495,7 +621,7 @@ const ROLE_PERMISSIONS = Object.freeze({
     'admin:reports',
     'admin:audit',
     'admin:security',
-    'admin:backup',
+    'action:backup_export',
     ...ALL_PERMISSION_KEYS,
   ]),
   manager: Object.freeze([
@@ -525,7 +651,7 @@ const ROLE_PERMISSIONS = Object.freeze({
     'admin:reports',
     'admin:audit',
     'admin:security',
-    'admin:backup',
+    'action:backup_export',
   ]),
   cashier: Object.freeze([
     'cashier',
@@ -775,11 +901,15 @@ function getQrSecret() {
     cachedFileSecretValue = generated;
     lastQrSecretSource = 'file';
     return generated;
-  } catch (_) {
+  } catch (err) {
     if (!cachedMemorySecret) {
       cachedMemorySecret = generated;
     }
     lastQrSecretSource = 'memory';
+    console.error(
+      '[Hương Việt][SECURITY] KHÔNG THỂ ghi file .qr_secret (%s): đang dùng khoá HMAC tạm trong bộ nhớ! Tất cả mã QR đã in sẽ vô hiệu khi khởi động lại. Đặt HV_QR_SECRET trong biến môi trường.',
+      err && err.message ? err.message : err
+    );
     return cachedMemorySecret;
   }
 }
@@ -827,6 +957,9 @@ module.exports = {
   isValidPin,
   hashPin,
   verifyPin,
+  hashPinAsync,
+  verifyPinAsync,
+  findUnsafeJsonKey,
   generateSessionToken,
   hashToken,
   parseCookies,

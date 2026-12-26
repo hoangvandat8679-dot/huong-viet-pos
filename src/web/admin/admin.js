@@ -301,30 +301,46 @@
       });
     }
 
-    if (target === 'revenue') loadRevenueReport({ silent: true });
-    else if (target === 'invoices') {
-      loadLedgerInvoices({ silent: true });
-      loadShifts({ silent: true });
-      if (state.invSubtab === 'audit') loadAuditLogs({ silent: true });
+    if (target === 'revenue') {
+      if (userHasPerm('admin:reports')) loadRevenueReport({ silent: true });
+    } else if (target === 'invoices') {
+      if (userHasPerm('admin:invoices')) {
+        loadLedgerInvoices({ silent: true });
+        loadShifts({ silent: true });
+      }
+      if (state.invSubtab === 'audit' && userHasPerm('admin:audit')) {
+        loadAuditLogs({ silent: true });
+        loadActiveSessions({ silent: true });
+      }
     } else if (target === 'menu') {
-      loadModifiers({ silent: true });
-      if (state.menuSubtab === 'bom') loadRecipes({ silent: true });
+      if (userHasPerm('admin:menu')) {
+        loadModifiers({ silent: true });
+        if (state.menuSubtab === 'bom') loadRecipes({ silent: true });
+      }
     } else if (target === 'inventory') {
       if (userHasPerm('admin:inventory')) loadInventory({ silent: true });
     } else if (target === 'crm') {
-      loadReservations({ silent: true });
-      loadCustomers({ silent: true });
+      if (userHasPerm('admin:crm')) {
+        loadReservations({ silent: true });
+        loadCustomers({ silent: true });
+      }
     } else if (target === 'staff') {
-      loadStaff({ silent: true });
-      loadAttendance({ silent: true });
+      if (userHasPerm('admin:staff')) {
+        loadStaff({ silent: true });
+        loadAttendance({ silent: true });
+      }
     } else if (target === 'promos') {
-      loadPromotions({ silent: true });
+      if (userHasPerm('admin:promos')) loadPromotions({ silent: true });
     } else if (target === 'features') {
-      loadStoreSettings({ silent: true });
-      loadStations({ silent: true });
+      if (userHasPerm('admin:features')) {
+        loadStoreSettings({ silent: true });
+        loadStations({ silent: true });
+      }
     } else if (target === 'settings') {
-      loadStoreSettings({ silent: true });
-      loadHealth({ silent: true });
+      if (userHasPerm('admin:settings')) {
+        loadStoreSettings({ silent: true });
+        loadHealth({ silent: true });
+      }
     }
   }
 
@@ -343,6 +359,7 @@
     if (state.invSubtab === 'audit') {
       loadAuditLogs({ silent: true });
       loadAnomalies({ silent: true });
+      loadActiveSessions({ silent: true });
       loadSecurityPosture({ silent: true });
     }
   }
@@ -526,7 +543,7 @@
      2. MODULE 1: REVENUE ANALYTICS, COGS, CHART, .XLSX EXPORT
      ======================================================================== */
   function initRevenuePickers(bDate) {
-    const today = bDate || new Date().toISOString().slice(0, 10);
+    const today = bDate || (HV.localIsoDate ? HV.localIsoDate() : new Date().toISOString().slice(0, 10));
     state.businessDate = today;
     state.revDate = today;
     state.revMonth = today.slice(0, 7);
@@ -851,12 +868,18 @@
       if (state.ledgerStatus !== 'all') params.status = state.ledgerStatus;
       const res = await HV.get('/api/admin/invoices', params);
       state.ledgerInvoices = Array.isArray(res.invoices) ? res.invoices : [];
-    } catch (_) {
+    } catch (err) {
+      if (err && (err.status === 401 || err.status === 403)) {
+        state.ledgerInvoices = [];
+        renderLedgerInvoices();
+        if (!opts.silent) HV.toast(err.message || 'Không có quyền xem sổ hoá đơn', 'error');
+        return;
+      }
       state.ledgerInvoices = Array.isArray(state.revenueReport?.invoices)
         ? state.revenueReport.invoices
         : [];
       if (!opts.silent) {
-        // Silent fallback ok if backend endpoint is still initializing
+        HV.toast((err && err.message) || 'Không thể tải danh sách hoá đơn', 'error');
       }
     }
     renderLedgerInvoices();
@@ -1544,6 +1567,10 @@
       }
       finalImageUrl = typedUrl;
     } else if (rawCustomUrl) {
+      if (!HV.isSafeImageUrl(rawCustomUrl)) {
+        HV.toast('URL ảnh đã lưu không hợp lệ', 'error');
+        return;
+      }
       finalImageUrl = rawCustomUrl;
     }
     const costRaw = ($('dish-cost-price')?.value || '').trim();
@@ -1961,7 +1988,7 @@
     }
     if ($('resv-name')) $('resv-name').value = '';
     if ($('resv-phone')) $('resv-phone').value = '';
-    if ($('resv-date')) $('resv-date').value = state.businessDate || new Date().toISOString().slice(0, 10);
+    if ($('resv-date')) $('resv-date').value = state.businessDate || (HV.localIsoDate ? HV.localIsoDate() : new Date().toISOString().slice(0, 10));
     if ($('resv-time')) $('resv-time').value = '19:00';
     if ($('resv-guests')) $('resv-guests').value = '4';
     if ($('resv-note')) $('resv-note').value = '';
@@ -2307,14 +2334,22 @@
       HV.toast('Mã PIN mới phải gồm 4–8 chữ số', 'error');
       return;
     }
-    try {
-      await HV.patch(`/api/admin/staff/${encodeURIComponent(id)}`, { pin });
-      closeDialog($('dlg-adm-reset-pin'));
-      HV.toast('Đã đặt lại PIN & thu hồi các phiên đăng nhập cũ', 'success');
-      await Promise.all([loadStaff({ silent: true }), loadAnomalies({ silent: true })]);
-    } catch (err) {
-      HV.toast(err.message || 'Không thể đặt lại PIN', 'error');
+    if (/^(\d)\1+$/.test(pin)) {
+      HV.toast('Không dùng mã PIN lặp cùng một chữ số (VD: 111111)', 'error');
+      return;
     }
+    const btn = $('btn-submit-reset-pin');
+    const run = async () => {
+      try {
+        await HV.patch(`/api/admin/staff/${encodeURIComponent(id)}`, { pin });
+        closeDialog($('dlg-adm-reset-pin'));
+        HV.toast('Đã đặt lại PIN & thu hồi các phiên đăng nhập cũ', 'success');
+        await Promise.all([loadStaff({ silent: true }), loadAnomalies({ silent: true })]);
+      } catch (err) {
+        HV.toast(err.message || 'Không thể đặt lại PIN', 'error');
+      }
+    };
+    return HV.withButtonLock ? HV.withButtonLock(btn, run, 'Đang lưu…') : run();
   }
 
   function fmtMinutes(mins) {
@@ -2332,7 +2367,7 @@
 
   function safeCsvCell(val) {
     let s = String(val ?? '');
-    if (/^[=+\-@\t\r]/.test(s) && !/^-\d+(\.\d+)?$/.test(s)) s = "'" + s;
+    if (/^\s*[=+\-@\t\r]/.test(s) && !/^\s*-\d+(\.\d+)?\s*$/.test(s)) s = "'" + s;
     return `"${s.replace(/"/g, '""')}"`;
   }
 
@@ -2827,7 +2862,9 @@
         const statusLabel = HV.TABLE_STATUS_LABELS[statusKey] || 'Trống';
         const qrVer = Math.max(1, num(t.qr_token_version, 1));
         const qrUrl = buildTableQrUrl(t);
-        const svgMarkup = QR.toSVG(qrUrl, { ecc: 'Q', margin: 4, size: 196, dark: '#000000', light: '#ffffff' });
+        const svgMarkup = QR && typeof QR.toSVG === 'function'
+          ? QR.toSVG(qrUrl, { ecc: 'Q', margin: 4, size: 196, dark: '#000000', light: '#ffffff' })
+          : '<span class="hv-muted" style="font-size:0.75rem">QR chưa sẵn sàng</span>';
         return `
           <article class="adm-qr-card hv-card" data-code="${esc(codeStr)}" data-table-id="${t.id}">
             <div class="adm-qr-card-top">
@@ -2864,7 +2901,9 @@
         const codeStr = String(t.code);
         const customName = t.name && t.name.trim() && t.name.trim() !== `Bàn ${codeStr}` ? ` · ${t.name.trim()}` : '';
         const qrUrl = buildTableQrUrl(t);
-        const svgMarkup = QR.toSVG(qrUrl, { ecc: 'Q', margin: 4, size: svgPx, dark: '#000000', light: '#ffffff' });
+        const svgMarkup = QR && typeof QR.toSVG === 'function'
+          ? QR.toSVG(qrUrl, { ecc: 'Q', margin: 4, size: svgPx, dark: '#000000', light: '#ffffff' })
+          : '';
         return `
           <article class="print-qr-card" data-code="${esc(codeStr)}">
             <div class="print-qr-brand">${esc(restName)}</div>
@@ -2888,6 +2927,10 @@
 
   function downloadTableQrPng(table) {
     if (!table) return;
+    if (!QR || typeof QR.encode !== 'function') {
+      HV.toast('Bộ tạo mã QR chưa sẵn sàng', 'error');
+      return;
+    }
     const codeStr = String(table.code);
     const qrUrl = buildTableQrUrl(table);
     const matrixObj = QR.encode(qrUrl, { ecc: 'Q' });
@@ -3084,14 +3127,15 @@
   }
 
   async function saveStoreSettings() {
+    const btn = $('btn-save-settings');
     const payload = {
       store_name: $('set-store-name')?.value.trim() || 'Nhà Hàng Hương Việt',
       phone: $('set-phone')?.value.trim() || '',
       address: $('set-address')?.value.trim() || '',
       wifi_name: $('set-wifi-name')?.value.trim() || '',
       wifi_pass: $('set-wifi-pass')?.value.trim() || '',
-      vat_percent: num($('set-vat-pct')?.value, 8),
-      service_charge_percent: num($('set-svc-pct')?.value, 0),
+      vat_percent: Math.min(100, Math.max(0, num($('set-vat-pct')?.value, 8))),
+      service_charge_percent: Math.min(100, Math.max(0, num($('set-svc-pct')?.value, 0))),
       receipt_footer: $('set-receipt-footer')?.value.trim() || '',
       bank_name: $('set-bank-name')?.value || 'VCB',
       bank_bin: $('set-bank-bin')?.value.trim() || '970436',
@@ -3100,21 +3144,24 @@
       drawer_mode: $('set-drawer-mode')?.value || 'manual_box',
       drawer_pin: Number($('set-drawer-pin')?.value) === 1 ? 1 : 0,
       drawer_printer_host: $('set-drawer-host')?.value.trim() || '',
-      drawer_printer_port: num($('set-drawer-port')?.value, 9100),
+      drawer_printer_port: Math.min(65535, Math.max(1, Math.round(num($('set-drawer-port')?.value, 9100)))),
       qr_security_mode: $('set-qr-mode')?.value || 'signed',
-      qr_approval_threshold: num($('set-qr-threshold')?.value, 1500000),
-      qr_max_items: num($('set-qr-max-items')?.value, 20),
-      qr_max_qty_per_line: num($('set-qr-max-qty')?.value, 10),
+      qr_approval_threshold: Math.max(0, Math.round(num($('set-qr-threshold')?.value, 1500000))),
+      qr_max_items: Math.min(200, Math.max(1, Math.round(num($('set-qr-max-items')?.value, 20)))),
+      qr_max_qty_per_line: Math.min(100, Math.max(1, Math.round(num($('set-qr-max-qty')?.value, 10)))),
     };
-    try {
-      const res = await HV.patch('/api/admin/settings', payload);
-      state.storeSettings = res.settings || payload;
-      renderVietQrPreview();
-      HV.toast('Đã lưu cài đặt quán, két tiền & bảo mật QR', 'success');
-      loadSecurityPosture({ silent: true });
-    } catch (err) {
-      HV.toast(err.message || 'Không thể lưu cài đặt quán', 'error');
-    }
+    const run = async () => {
+      try {
+        const res = await HV.patch('/api/admin/settings', payload);
+        state.storeSettings = Object.assign({}, state.storeSettings, res.settings || payload);
+        renderVietQrPreview();
+        HV.toast('Đã lưu cài đặt quán, két tiền & bảo mật QR', 'success');
+        loadSecurityPosture({ silent: true });
+      } catch (err) {
+        HV.toast(err.message || 'Không thể lưu cài đặt quán', 'error');
+      }
+    };
+    return HV.withButtonLock ? HV.withButtonLock(btn, run, 'Đang lưu…') : run();
   }
 
   async function testDrawerPulse() {
@@ -3381,16 +3428,24 @@
       if (e.target.closest('#btn-open-new-shift')) openDialog($('dlg-adm-shift-open'));
     });
     $('shift-counted-cash')?.addEventListener('input', updateShiftVariancePreview);
-    $('btn-submit-shift-close')?.addEventListener('click', submitCloseShift);
-    $('btn-submit-shift-open')?.addEventListener('click', submitOpenShift);
+    const lockAdminBtn = (id, fn) => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.addEventListener('click', (ev) => {
+        if (HV.withButtonLock) HV.withButtonLock(btn, () => fn(ev));
+        else fn(ev);
+      });
+    };
+    lockAdminBtn('btn-submit-shift-close', submitCloseShift);
+    lockAdminBtn('btn-submit-shift-open', submitOpenShift);
 
     // Module 3: Menu & Modifiers
     $('btn-reset-stock')?.addEventListener('click', resetAllStock);
     $('btn-add-dish')?.addEventListener('click', () => openDishDialog(null));
-    $('btn-submit-dish')?.addEventListener('click', () => {
+    lockAdminBtn('btn-submit-dish', () => {
       const form = $('form-dish');
       if (form && typeof form.reportValidity === 'function' && !form.reportValidity()) return;
-      submitDishForm(null);
+      return submitDishForm(null);
     });
     $('btn-dish-delete-inside')?.addEventListener('click', () => {
       const d = state.editingDish; closeDialog($('dlg-dish')); if (d) promptDeleteDish(d);
@@ -3518,8 +3573,8 @@
       if ($('inv-logs-section')) $('inv-logs-section').hidden = !state.invLogsVisible;
     });
     $('btn-add-ingredient')?.addEventListener('click', () => openIngredientDialog(null));
-    $('btn-submit-ingredient')?.addEventListener('click', submitIngredientForm);
-    $('btn-submit-inv-adjust')?.addEventListener('click', submitInvAdjustForm);
+    lockAdminBtn('btn-submit-ingredient', submitIngredientForm);
+    lockAdminBtn('btn-submit-inv-adjust', submitInvAdjustForm);
     $('inv-search')?.addEventListener('input', (e) => { state.invSearch = e.target.value; renderInventory(); });
     $('inv-status-chips')?.addEventListener('click', (e) => {
       const chip = e.target.closest('[data-inv-filter]');
@@ -3543,7 +3598,7 @@
 
     // Module 5: CRM (Reservations & Customers)
     $('btn-add-reservation')?.addEventListener('click', openReservationDialog);
-    $('btn-submit-reservation')?.addEventListener('click', submitReservationForm);
+    lockAdminBtn('btn-submit-reservation', submitReservationForm);
     $('resv-search')?.addEventListener('input', (e) => { state.resvSearch = e.target.value; renderReservations(); });
     $('resv-status-chips')?.addEventListener('click', (e) => {
       const chip = e.target.closest('[data-resv-status]');
@@ -3602,7 +3657,7 @@
     });
 
     $('btn-add-customer')?.addEventListener('click', () => openCustomerDialog(null));
-    $('btn-submit-customer')?.addEventListener('click', submitCustomerForm);
+    lockAdminBtn('btn-submit-customer', submitCustomerForm);
     $('cust-search')?.addEventListener('input', (e) => { state.custSearch = e.target.value; renderCustomers(); });
     $('cust-tier-chips')?.addEventListener('click', (e) => {
       const chip = e.target.closest('[data-tier]');
@@ -3624,7 +3679,7 @@
 
     // Module 6: Staff
     $('btn-add-staff')?.addEventListener('click', () => openStaffDialog(null));
-    $('btn-submit-staff')?.addEventListener('click', submitStaffForm);
+    lockAdminBtn('btn-submit-staff', submitStaffForm);
     $('staff-search')?.addEventListener('input', (e) => { state.staffSearch = e.target.value; renderStaff(); });
     $('staff-role-chips')?.addEventListener('click', (e) => {
       const chip = e.target.closest('[data-role]');
@@ -3671,7 +3726,7 @@
       btn.textContent = next ? '✓' : '—';
       updateDirtyPermsHint();
     });
-    $('btn-perms-save-roles')?.addEventListener('click', saveRolePermissions);
+    lockAdminBtn('btn-perms-save-roles', saveRolePermissions);
     $('btn-perms-reset-default')?.addEventListener('click', resetRolePermsToDefault);
     $('sperm-groups-wrap')?.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-sperm-key][data-state]');
@@ -3686,7 +3741,7 @@
       state.spermDraft = {};
       renderStaffPermsDialog();
     });
-    $('btn-sperm-save')?.addEventListener('click', saveStaffPerms);
+    lockAdminBtn('btn-sperm-save', saveStaffPerms);
     $('btn-submit-reset-pin')?.addEventListener('click', submitResetPin);
     $('btn-refresh-att-live')?.addEventListener('click', () => loadAttendance({ silent: false }));
     $('btn-refresh-attendance')?.addEventListener('click', () => loadAttendance({ silent: false }));
@@ -3703,12 +3758,12 @@
       const r = state.attendance.find((x) => String(x.id) === btn.dataset.id);
       if (r) openAttEditDialog(r);
     });
-    $('btn-submit-att-edit')?.addEventListener('click', submitAttEdit);
+    lockAdminBtn('btn-submit-att-edit', submitAttEdit);
     $('btn-export-payroll-csv')?.addEventListener('click', exportPayrollCsv);
 
     // Module 7: Promotions
     $('btn-add-promo')?.addEventListener('click', () => openPromoDialog(null));
-    $('btn-submit-promo')?.addEventListener('click', submitPromoForm);
+    lockAdminBtn('btn-submit-promo', submitPromoForm);
     $('promos-tbody')?.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-act]');
       if (!btn) return;
@@ -3729,7 +3784,7 @@
     });
 
     // Module 8: Tables & QR
-    $('btn-save-base-url')?.addEventListener('click', () => saveBaseUrl($('qr-base-url')?.value || ''));
+    lockAdminBtn('btn-save-base-url', () => saveBaseUrl($('qr-base-url')?.value || ''));
     $('lan-ip-chips')?.addEventListener('click', (e) => {
       const chip = e.target.closest('[data-lan-url]');
       if (!chip) return;
@@ -3738,10 +3793,10 @@
       saveBaseUrl(url);
     });
     $('btn-add-table')?.addEventListener('click', () => openTableDialog(null));
-    $('btn-submit-table')?.addEventListener('click', () => {
+    lockAdminBtn('btn-submit-table', () => {
       const form = $('form-table');
       if (form && typeof form.reportValidity === 'function' && !form.reportValidity()) return;
-      submitTableForm(null);
+      return submitTableForm(null);
     });
     $('btn-tbl-delete-inside')?.addEventListener('click', () => {
       const t = state.editingTable; closeDialog($('dlg-table')); if (t) promptDeleteTable(t);
@@ -3792,7 +3847,30 @@
     $('btn-save-settings')?.addEventListener('click', saveStoreSettings);
     $('btn-test-drawer-pulse')?.addEventListener('click', testDrawerPulse);
     $('btn-refresh-health')?.addEventListener('click', () => loadHealth({ silent: false }));
+    $('btn-db-integrity')?.addEventListener('click', runDbIntegrityCheck);
     $('btn-download-backup')?.addEventListener('click', downloadBackupJson);
+    $('btn-download-sqlite-backup')?.addEventListener('click', downloadSqliteBackup);
+    $('btn-open-restore')?.addEventListener('click', () => $('restore-file-input')?.click());
+    $('restore-file-input')?.addEventListener('change', handleRestoreFileSelected);
+    $('restore-confirm-chk')?.addEventListener('change', syncRestoreConfirmBtn);
+    $('restore-override-pin')?.addEventListener('input', syncRestoreConfirmBtn);
+    $('btn-confirm-restore')?.addEventListener('click', submitRestoreBackup);
+    $('btn-refresh-sessions')?.addEventListener('click', () => loadActiveSessions({ silent: false }));
+    $('btn-revoke-all-sessions')?.addEventListener('click', promptRevokeAllSessions);
+    $('sessions-tbody')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-act="revoke-session"]');
+      if (!btn) return;
+      const ref = btn.getAttribute('data-session-ref');
+      const label = btn.getAttribute('data-staff-label') || ref;
+      if (ref) promptRevokeSession(ref, label);
+    });
+    $('tog-panic-lockdown')?.addEventListener('click', () => {
+      const btn = $('tog-panic-lockdown');
+      if (!btn) return;
+      const next = btn.getAttribute('aria-checked') !== 'true';
+      setSwitchState(btn, next);
+    });
+    $('btn-save-lockdown')?.addEventListener('click', handleSaveLockdown);
 
     // Wave-4/5/6: Audit Logs, Security Posture & Anomalies listeners
     $('btn-refresh-audit')?.addEventListener('click', () => {
@@ -3804,7 +3882,7 @@
     $('btn-refresh-posture')?.addEventListener('click', () => loadSecurityPosture({ silent: false }));
     $('btn-refresh-drawer-events')?.addEventListener('click', () => loadDrawerEvents({ silent: false }));
     $('adm-inv-adj-kind')?.addEventListener('change', syncAdminInvoiceAdjustFields);
-    $('btn-submit-adm-inv-adjust')?.addEventListener('click', submitAdminInvoiceAdjust);
+    lockAdminBtn('btn-submit-adm-inv-adjust', submitAdminInvoiceAdjust);
 
     // Wave-7: Feature Toggles, Kitchen Stations & Thank-You Designer listeners
     for (const id of [
@@ -3825,7 +3903,7 @@
       });
     }
     $('btn-save-features')?.addEventListener('click', saveFeatures);
-    $('btn-save-thankyou')?.addEventListener('click', saveThankYou);
+    lockAdminBtn('btn-save-thankyou', saveThankYou);
     for (const b of document.querySelectorAll('[data-ty-tpl]')) {
       b.addEventListener('click', () => {
         state.thankYouTpl = b.dataset.tyTpl;
@@ -3841,8 +3919,8 @@
       $(id)?.addEventListener('input', renderThankYouPreview);
     }
     $('btn-add-station')?.addEventListener('click', () => openStationDialog(null));
-    $('btn-submit-station')?.addEventListener('click', submitStationForm);
-    $('btn-assign-station-cat')?.addEventListener('click', assignCategoryToStation);
+    lockAdminBtn('btn-submit-station', submitStationForm);
+    lockAdminBtn('btn-assign-station-cat', assignCategoryToStation);
     $('stations-tbody')?.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-act]');
       if (!btn) return;
@@ -4341,7 +4419,7 @@
       const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const d = (state.businessDate || new Date().toISOString().slice(0, 10));
+      const d = state.businessDate || (HV.localIsoDate ? HV.localIsoDate() : new Date().toISOString().slice(0, 10));
       a.href = url;
       a.download = `huong-viet-backup-${d}.json`;
       a.style.display = 'none';
@@ -4352,6 +4430,313 @@
       HV.toast('Đã tải xuống bản sao lưu hệ thống (.json)', 'success');
     } catch (err) {
       HV.toast(err.message || 'Không thể tải bản sao lưu', 'error');
+    }
+  }
+
+  /* -------- Red-Team Wave: DB Integrity, SQLite Snapshot, Restore, Sessions & Lockdown -------- */
+  let pendingRestorePayload = null;
+
+  function isOwnerSession() {
+    return Boolean(HV.auth && typeof HV.auth.isOwner === 'function' && HV.auth.isOwner());
+  }
+
+  function applyOwnerEmergencyControls() {
+    const owner = isOwnerSession();
+    if ($('btn-download-sqlite-backup')) $('btn-download-sqlite-backup').hidden = !owner;
+    if ($('btn-open-restore')) $('btn-open-restore').hidden = !owner;
+    if ($('btn-revoke-all-sessions')) $('btn-revoke-all-sessions').hidden = !owner;
+    if ($('wrap-lockdown-revoke-sessions')) $('wrap-lockdown-revoke-sessions').hidden = !owner;
+    if ($('wrap-lockdown-rotate-qr')) $('wrap-lockdown-rotate-qr').hidden = !owner;
+  }
+
+  async function runDbIntegrityCheck() {
+    const btn = $('btn-db-integrity');
+    const el = $('health-integrity');
+    const run = async () => {
+      if (el) el.innerHTML = `<span class="adm-status-pill st-info">Đang kiểm tra…</span>`;
+      try {
+        const res = await HV.post('/api/admin/db/integrity-check', {});
+        const ok = Boolean(res && res.ok && String(res.integrity || 'ok').toLowerCase() === 'ok');
+        const fkCount = Array.isArray(res?.foreign_key_issues) ? res.foreign_key_issues.length : 0;
+        const sizeKb = res?.db_size_bytes ? `${Math.round(res.db_size_bytes / 1024)} KB` : '';
+        if (el) {
+          el.innerHTML = ok && fkCount === 0
+            ? `<span class="adm-status-pill st-ok">OK${sizeKb ? ` · ${esc(sizeKb)}` : ''}</span>`
+            : `<span class="adm-status-pill st-danger">Lỗi (${fkCount} FK)</span>`;
+        }
+        HV.toast(
+          ok && fkCount === 0
+            ? `Toàn vẹn DB tốt (${res.storage || 'sqlite'}${sizeKb ? `, ${sizeKb}` : ''})`
+            : `Phát hiện vấn đề toàn vẹn DB: ${res.integrity || 'error'} (${fkCount} lỗi khoá ngoại)`,
+          ok && fkCount === 0 ? 'success' : 'error',
+          5000
+        );
+      } catch (err) {
+        if (el) el.innerHTML = `<span class="adm-status-pill st-danger">Lỗi kiểm tra</span>`;
+        HV.toast((err && err.message) || 'Không thể kiểm tra toàn vẹn DB', 'error');
+      }
+    };
+    return HV.withButtonLock ? HV.withButtonLock(btn, run, 'Đang kiểm tra…') : run();
+  }
+
+  async function downloadSqliteBackup() {
+    const btn = $('btn-download-sqlite-backup');
+    const run = async () => {
+      try {
+        const res = await fetch('/api/admin/backup/sqlite', { cache: 'no-store' });
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          const msg = (data && data.error && (data.error.message || data.error)) || `HTTP ${res.status}`;
+          throw new Error(msg);
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const d = state.businessDate || (HV.localIsoDate ? HV.localIsoDate() : new Date().toISOString().slice(0, 10));
+        a.href = url;
+        a.download = `huong-viet-snapshot-${d}.db`;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        HV.toast('Đã tải xuống bản snapshot SQLite (.db)', 'success');
+      } catch (err) {
+        HV.toast((err && err.message) || 'Không thể tải snapshot SQLite', 'error');
+      }
+    };
+    return HV.withButtonLock ? HV.withButtonLock(btn, run, 'Đang tạo…') : run();
+  }
+
+  function syncRestoreConfirmBtn() {
+    const btn = $('btn-confirm-restore');
+    if (!btn) return;
+    const checked = Boolean($('restore-confirm-chk')?.checked);
+    const pin = String($('restore-override-pin')?.value || '').trim();
+    btn.disabled = !pendingRestorePayload || !checked || !/^\d{4,8}$/.test(pin);
+  }
+
+  async function handleRestoreFileSelected(e) {
+    const file = e.target && e.target.files && e.target.files[0];
+    if (e.target) e.target.value = '';
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      HV.toast('Tệp sao lưu vượt quá giới hạn 15 MB', 'error');
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.data !== 'object') {
+        throw new Error('Cấu trúc tệp sao lưu không hợp lệ (thiếu trường data)');
+      }
+      pendingRestorePayload = parsed;
+      const tblCount = Object.keys(parsed.data).length;
+      const invCnt = Array.isArray(parsed.data.invoices) ? parsed.data.invoices.length : 0;
+      const ordCnt = Array.isArray(parsed.data.orders) ? parsed.data.orders.length : 0;
+      const menuCnt = Array.isArray(parsed.data.menu_items) ? parsed.data.menu_items.length : 0;
+      const tCnt = Array.isArray(parsed.data.tables) ? parsed.data.tables.length : 0;
+      if ($('restore-preview-box')) {
+        $('restore-preview-box').innerHTML = `
+          <div><strong>Tệp:</strong> ${esc(file.name)} (${Math.round(file.size / 1024)} KB)</div>
+          <div><strong>Schema:</strong> v${esc(parsed.schema_version || '?')} · <strong>Xuất lúc:</strong> ${esc(parsed.exported_at ? HV.formatDateTime(parsed.exported_at) : '—')}</div>
+          <div><strong>Bảng dữ liệu:</strong> ${tblCount} bảng (${menuCnt} món · ${tCnt} bàn · ${ordCnt} đơn · ${invCnt} hoá đơn)</div>
+          ${parsed.checksum_sha256 ? `<div><strong>Checksum SHA-256:</strong> <code>${esc(String(parsed.checksum_sha256).slice(0, 20))}…</code></div>` : ''}
+        `;
+      }
+      if ($('restore-confirm-chk')) $('restore-confirm-chk').checked = false;
+      if ($('restore-override-pin')) $('restore-override-pin').value = '';
+      syncRestoreConfirmBtn();
+      openDialog($('dlg-adm-restore'));
+    } catch (err) {
+      pendingRestorePayload = null;
+      HV.toast((err && err.message) || 'Không thể đọc tệp JSON sao lưu', 'error');
+    }
+  }
+
+  async function submitRestoreBackup() {
+    if (!pendingRestorePayload) return;
+    const pin = String($('restore-override-pin')?.value || '').trim();
+    if (!/^\d{4,8}$/.test(pin) || !$('restore-confirm-chk')?.checked) return;
+    const btn = $('btn-confirm-restore');
+    const run = async () => {
+      try {
+        const res = await HV.post('/api/admin/restore', {
+          schema_version: pendingRestorePayload.schema_version || 2,
+          checksum_sha256: pendingRestorePayload.checksum_sha256,
+          data: pendingRestorePayload.data,
+          confirm: true,
+          override_pin: pin,
+        });
+        pendingRestorePayload = null;
+        closeDialog($('dlg-adm-restore'));
+        HV.toast(
+          `Đã khôi phục thành công! Đã tạo snapshot an toàn (${res.pre_restore_backup || 'pre-restore'}) & thu hồi ${num(res.revoked_sessions)} phiên khác.`,
+          'success',
+          6000
+        );
+        await Promise.allSettled([
+          refreshTables(),
+          refreshMenu(),
+          loadStoreSettings({ silent: true }),
+          loadRevenueReport({ silent: true }),
+          loadHealth({ silent: true }),
+          loadActiveSessions({ silent: true }),
+        ]);
+      } catch (err) {
+        HV.toast((err && err.message) || 'Khôi phục sao lưu thất bại', 'error', 6000);
+      }
+    };
+    return HV.withButtonLock ? HV.withButtonLock(btn, run, 'Đang khôi phục…') : run();
+  }
+
+  async function loadActiveSessions(opts = {}) {
+    const tbody = $('sessions-tbody');
+    const badge = $('sessions-count-badge');
+    applyOwnerEmergencyControls();
+    if (!tbody) return;
+    try {
+      const res = await HV.get('/api/admin/sessions');
+      const list = Array.isArray(res?.sessions) ? res.sessions : [];
+      if (badge) {
+        badge.textContent = `${list.length} phiên`;
+        badge.className = `adm-status-pill ${list.length > 0 ? 'st-ok' : 'st-info'} hv-num`;
+      }
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="6" class="hv-muted" style="text-align:center;padding:18px;">Chưa có phiên đăng nhập nào.</td></tr>`;
+        return;
+      }
+      const owner = isOwnerSession();
+      tbody.innerHTML = list
+        .map((s) => {
+          const ref = s.session_ref || s.id;
+          const isCur = Boolean(s.is_current);
+          const isTargetOwner = String(s.role || '').toLowerCase() === 'owner';
+          const canRevoke = !isCur && (owner || !isTargetOwner);
+          const staffLabel = `${s.staff_code || ''} · ${s.staff_name || ''}`.trim();
+          const ua = String(s.user_agent || '').slice(0, 42);
+          return `
+            <tr>
+              <td>
+                <strong>${esc(staffLabel)}</strong>
+                ${isCur ? ' <span class="adm-status-pill st-ok">Phiên này</span>' : ''}
+                <div class="adm-muted-sm"><code>${esc(String(ref).slice(0, 12))}</code></div>
+              </td>
+              <td>${esc(ROLE_LABELS[s.role] || s.role || '—')}</td>
+              <td>
+                <div class="hv-num">${esc(s.ip_address || '—')}</div>
+                <div class="adm-muted-sm" title="${esc(s.user_agent || '')}">${esc(ua || '—')}</div>
+              </td>
+              <td class="hv-num">${esc(HV.formatDateTime(s.created_at))}</td>
+              <td class="hv-num">
+                <div>${esc(HV.formatDateTime(s.last_seen_at || s.created_at))}</div>
+                <div class="adm-muted-sm">HH: ${esc(HV.formatDateTime(s.expires_at))}</div>
+              </td>
+              <td class="is-end">
+                ${
+                  canRevoke
+                    ? `<button type="button" class="hv-btn hv-btn-sm hv-btn-danger" data-act="revoke-session" data-session-ref="${esc(ref)}" data-staff-label="${esc(staffLabel)}">Thu hồi</button>`
+                    : `<span class="adm-muted-sm">${isCur ? 'Đang dùng' : 'Chủ quán'}</span>`
+                }
+              </td>
+            </tr>
+          `;
+        })
+        .join('');
+    } catch (err) {
+      if (badge) {
+        badge.textContent = 'Lỗi';
+        badge.className = 'adm-status-pill st-danger';
+      }
+      if (!opts.silent) HV.toast((err && err.message) || 'Không thể tải danh sách phiên đăng nhập', 'error');
+    }
+  }
+
+  function promptRevokeSession(sessionRef, staffLabel) {
+    openConfirmDialog({
+      title: 'Thu hồi phiên đăng nhập?',
+      entityName: staffLabel,
+      message: 'Thiết bị đang dùng phiên này sẽ bị đăng xuất và khoá ngay lập tức.',
+      onConfirm: async () => {
+        try {
+          await HV.del(`/api/admin/sessions/${encodeURIComponent(sessionRef)}`);
+          HV.toast(`Đã thu hồi phiên của ${staffLabel}`, 'success');
+          await loadActiveSessions({ silent: true });
+        } catch (err) {
+          HV.toast((err && err.message) || 'Không thể thu hồi phiên', 'error');
+        }
+      },
+    });
+  }
+
+  function promptRevokeAllSessions() {
+    openConfirmDialog({
+      title: 'Thu hồi TẤT CẢ phiên đăng nhập khác?',
+      entityName: 'Toàn bộ nhân viên & thiết bị khác',
+      message: 'Mọi tài khoản khác sẽ bị đăng xuất ngay lập tức (giữ lại phiên hiện tại của bạn).',
+      onConfirm: async () => {
+        try {
+          const res = await HV.post('/api/admin/sessions/revoke-all', { keep_current: true });
+          HV.toast(`Đã thu hồi ${num(res.revoked)} phiên đăng nhập khác`, 'success');
+          await loadActiveSessions({ silent: true });
+        } catch (err) {
+          HV.toast((err && err.message) || 'Không thể thu hồi hàng loạt phiên', 'error');
+        }
+      },
+    });
+  }
+
+  async function handleSaveLockdown() {
+    const enabled = $('tog-panic-lockdown')?.getAttribute('aria-checked') === 'true';
+    const message = ($('lockdown-message-input')?.value || '').trim();
+    const revoke_sessions = Boolean(isOwnerSession() && $('chk-lockdown-revoke-sessions')?.checked);
+    const rotate_qr_secrets = Boolean(isOwnerSession() && $('chk-lockdown-rotate-qr')?.checked);
+
+    const exec = async () => {
+      const btn = $('btn-save-lockdown');
+      const run = async () => {
+        try {
+          const res = await HV.post('/api/admin/security/lockdown', {
+            enabled,
+            message: message || undefined,
+            revoke_sessions,
+            rotate_qr_secrets,
+          });
+          state.storeSettings = Object.assign({}, state.storeSettings, {
+            panic_lockdown_enabled: res.enabled ? 1 : 0,
+            panic_lockdown_message: res.message || message,
+          });
+          if ($('chk-lockdown-revoke-sessions')) $('chk-lockdown-revoke-sessions').checked = false;
+          if ($('chk-lockdown-rotate-qr')) $('chk-lockdown-rotate-qr').checked = false;
+          HV.toast(
+            res.enabled
+              ? `ĐÃ KÍCH HOẠT KHÓA KHẨN CẤP QR!${res.revoked_sessions ? ` Thu hồi ${res.revoked_sessions} phiên.` : ''}${res.rotated_tables ? ` Xoay ${res.rotated_tables} QR.` : ''}`
+              : 'Đã mở lại dịch vụ gọi món QR công khai.',
+            res.enabled ? 'warn' : 'success',
+            5000
+          );
+          if (res.rotated_tables) refreshTables().catch(() => {});
+          if (res.revoked_sessions) loadActiveSessions({ silent: true });
+        } catch (err) {
+          HV.toast((err && err.message) || 'Không thể cập nhật trạng thái khóa khẩn cấp', 'error');
+        }
+      };
+      return HV.withButtonLock ? HV.withButtonLock(btn, run, 'Đang áp dụng…') : run();
+    };
+
+    if (enabled || revoke_sessions || rotate_qr_secrets) {
+      openConfirmDialog({
+        title: enabled ? 'Kích hoạt Khóa khẩn cấp QR?' : 'Thực hiện thao tác bảo mật?',
+        entityName: 'Toàn bộ cổng QR công khai',
+        message: [
+          enabled ? '• Ngưng mọi đơn/thanh toán/cảnh báo QR từ khách (HTTP 503).' : '',
+          revoke_sessions ? '• Thu hồi tất cả phiên đăng nhập khác.' : '',
+          rotate_qr_secrets ? '• Xoay mới toàn bộ secret QR bàn (mã QR in cũ sẽ vô hiệu).' : '',
+        ].filter(Boolean).join('\n'),
+        onConfirm: exec,
+      });
+    } else {
+      await exec();
     }
   }
 
@@ -4396,12 +4781,15 @@
     btn.setAttribute('aria-checked', on ? 'true' : 'false');
     if (btn.id === 'tog-ty-show-voucher') {
       btn.textContent = on ? 'Hiện mã voucher' : 'Ẩn mã voucher';
+    } else if (btn.id === 'tog-panic-lockdown') {
+      btn.textContent = on ? 'Đang khóa' : 'Đang tắt';
     } else {
       btn.textContent = on ? 'Đang bật' : 'Đang tắt';
     }
   }
 
   function fillFeaturesForm(s = {}) {
+    applyOwnerEmergencyControls();
     const flagMap = {
       'tog-station-split': s.station_split_enabled ?? 1,
       'tog-kds-voice': s.kds_voice_enabled ?? 1,
@@ -4411,9 +4799,13 @@
       'tog-pay-item': s.pay_split_by_item_enabled ?? 1,
       'tog-pay-tts': s.pay_at_table_tts_enabled ?? 1,
       'tog-ty-show-voucher': s.thank_you_show_voucher ?? 1,
+      'tog-panic-lockdown': s.panic_lockdown_enabled ?? 0,
     };
     for (const [id, val] of Object.entries(flagMap)) {
       setSwitchState($(id), isAvail(val));
+    }
+    if ($('lockdown-message-input') && s.panic_lockdown_message) {
+      $('lockdown-message-input').value = s.panic_lockdown_message;
     }
     if ($('feat-wake-phrases')) $('feat-wake-phrases').value = s.kds_voice_wake_phrases || 'ra đồ,đáp đồ,lên món,xong món';
     if ($('feat-voice-conf')) $('feat-voice-conf').value = String(num(s.kds_voice_min_confidence, 0.65));
@@ -4436,6 +4828,7 @@
   }
 
   async function saveFeatures() {
+    const btn = $('btn-save-features');
     const payload = {
       station_split_enabled: $('tog-station-split')?.getAttribute('aria-checked') === 'true' ? 1 : 0,
       kds_voice_enabled: $('tog-kds-voice')?.getAttribute('aria-checked') === 'true' ? 1 : 0,
@@ -4448,13 +4841,16 @@
       kds_voice_min_confidence: Math.max(0.3, Math.min(0.99, num($('feat-voice-conf')?.value, 0.65))),
       qr_max_party_size: Math.max(1, Math.min(30, Math.round(num($('feat-max-party')?.value, 20)))),
     };
-    try {
-      const res = await HV.patch('/api/admin/settings', payload);
-      state.storeSettings = Object.assign({}, state.storeSettings, res.settings || payload);
-      HV.toast('Đã lưu công tắc tính năng vận hành', 'success');
-    } catch (err) {
-      HV.toast(err.message || 'Không thể lưu cấu hình tính năng', 'error');
-    }
+    const run = async () => {
+      try {
+        const res = await HV.patch('/api/admin/settings', payload);
+        state.storeSettings = Object.assign({}, state.storeSettings, res.settings || payload);
+        HV.toast('Đã lưu công tắc tính năng vận hành', 'success');
+      } catch (err) {
+        HV.toast(err.message || 'Không thể lưu cấu hình tính năng', 'error');
+      }
+    };
+    return HV.withButtonLock ? HV.withButtonLock(btn, run, 'Đang lưu…') : run();
   }
 
   function renderThankYouPreview() {
@@ -4532,13 +4928,14 @@
     tbody.innerHTML = state.stations
       .map((st) => {
         const on = isAvail(st.active ?? 1);
-        const color = st.color || '#0f766e';
+        const rawColor = String(st.color || '').trim();
+        const color = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#0f766e';
         const isDefaultHot = st.id === 'hot';
         return `
           <tr data-station-id="${esc(st.id)}">
             <td><code class="hv-num">${esc(st.id)}</code></td>
             <td>
-              <span class="adm-station-dot" style="background:${esc(color)}"></span>
+              <span class="adm-station-dot" style="background:${color}"></span>
               <strong>${esc(st.name)}</strong>
               <div class="adm-muted-sm">Nhãn ngắn: ${esc(st.short_name || st.name)}</div>
             </td>
@@ -4632,7 +5029,24 @@
   }
 
   function setupWebSocket() {
-    const ws = HV.connectWS();
+    const ws = HV.connectWS({
+      onReconnect() {
+        applyOwnerEmergencyControls();
+        if (userHasPerm('admin:tables')) refreshTables().catch(() => {});
+        if (userHasPerm('admin:menu')) refreshMenu().catch(() => {});
+        if (userHasPerm('admin:reports')) loadRevenueReport({ silent: true });
+        if (userHasPerm('admin:invoices')) {
+          loadShifts({ silent: true });
+          if (state.activeTab === 'invoices') loadLedgerInvoices({ silent: true });
+        }
+        if (userHasPerm('admin:inventory')) loadInventory({ silent: true });
+        if (userHasPerm('admin:settings')) loadHealth({ silent: true });
+        if (userHasPerm('admin:audit') && state.activeTab === 'invoices' && state.invSubtab === 'audit') {
+          loadActiveSessions({ silent: true });
+          loadAnomalies({ silent: true });
+        }
+      },
+    });
     ws.on('tables:updated', (payload) => {
       if (payload && Array.isArray(payload.tables)) {
         state.tables = payload.tables;
@@ -4645,6 +5059,17 @@
     ws.on('menu:updated', (payload) => {
       if (payload && Array.isArray(payload.items)) { state.menu = payload.items; renderMenuTable(); }
       else refreshMenu().catch(() => {});
+    });
+    ws.on('security:lockdown', (payload) => {
+      const enabled = payload && payload.enabled ? 1 : 0;
+      state.storeSettings = Object.assign({}, state.storeSettings, {
+        panic_lockdown_enabled: enabled,
+        panic_lockdown_message: payload?.message || state.storeSettings?.panic_lockdown_message,
+      });
+      setSwitchState($('tog-panic-lockdown'), Boolean(enabled));
+      if ($('lockdown-message-input') && payload?.message) {
+        $('lockdown-message-input').value = payload.message;
+      }
     });
     ws.on('settings:updated', (payload) => {
       if (payload?.settings) {
@@ -4660,9 +5085,10 @@
     ws.on('stations:updated', () => loadStations({ silent: true }));
     ws.on('permissions:updated', async () => {
       if (HV.auth && typeof HV.auth.me === 'function') {
-        try { await HV.auth.me(); } catch (_) {}
+        try { await HV.auth.me(true); } catch (_) {}
       }
       applyAdminTabPermissions();
+      applyOwnerEmergencyControls();
       if (state.staffSubtab === 'perms' && canManagePermissions()) loadPermissions({ silent: true });
       if (state.activeTab === 'staff') loadStaff({ silent: true });
     });
@@ -4912,14 +5338,15 @@
     bindEvents();
     window.addEventListener('hv:permissions-updated', () => {
       applyAdminTabPermissions();
+      applyOwnerEmergencyControls();
       if (state.activeTab === 'staff') renderStaff();
     });
+    let qTab = null;
     try {
-      const qTab = new URLSearchParams(window.location.search).get('tab');
-      if (qTab && ALL_TABS.includes(qTab)) switchTab(qTab);
+      qTab = new URLSearchParams(window.location.search).get('tab');
     } catch (_) {}
 
-    // Enforce RBAC Owner / Manager / view:admin PIN gate before fetching /api/admin/*
+    // Enforce RBAC Owner / Manager / view:admin PIN gate BEFORE fetching /api/admin/*
     if (HV.auth && typeof HV.auth.requireRole === 'function') {
       try {
         const staff = await HV.auth.requireRole(['owner', 'manager'], { permission: 'view:admin' });
@@ -4931,9 +5358,14 @@
     }
 
     const hasAnyTab = applyAdminTabPermissions();
+    applyOwnerEmergencyControls();
     if (!hasAnyTab) {
       setupWebSocket();
       return;
+    }
+    if (qTab && ALL_TABS.includes(qTab)) {
+      const reqPerm = ADMIN_TAB_PERM_MAP[qTab];
+      if (!reqPerm || userHasPerm(reqPerm)) switchTab(qTab);
     }
 
     try {

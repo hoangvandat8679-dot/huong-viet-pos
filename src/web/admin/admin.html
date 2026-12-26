@@ -497,6 +497,36 @@
               <div id="audit-posture-grid" class="adm-health-grid"></div>
             </div>
 
+            <div id="audit-sessions-card" class="adm-subpanel adm-mt-14">
+              <div class="adm-subpanel-head adm-invoices-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <h3>Phiên đăng nhập đang hoạt động</h3>
+                  <span id="sessions-count-badge" class="adm-status-pill st-info hv-num">—</span>
+                </div>
+                <div class="adm-head-actions">
+                  <button type="button" id="btn-refresh-sessions" class="hv-btn hv-btn-sm hv-btn-outline">Làm mới</button>
+                  <button type="button" id="btn-revoke-all-sessions" class="hv-btn hv-btn-sm hv-btn-danger" hidden>Thu hồi tất cả phiên khác</button>
+                </div>
+              </div>
+              <div class="adm-table-wrap">
+                <table class="hv-table adm-table">
+                  <thead>
+                    <tr>
+                      <th>Nhân viên</th>
+                      <th>Vai trò</th>
+                      <th>IP / Thiết bị</th>
+                      <th>Đăng nhập lúc</th>
+                      <th>Hết hạn / Gần nhất</th>
+                      <th class="is-end">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sessions-tbody">
+                    <tr><td colspan="6" class="hv-muted" style="text-align:center;padding:18px;">Nhấn “Làm mới” để tải danh sách phiên hoạt động.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
             <div id="audit-anomalies-card" class="adm-anomaly-panel">
               <div class="adm-subpanel-head">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -1155,6 +1185,33 @@
 
           <!-- Sub-tab 1: Feature Toggles -->
           <div id="feat-pane-toggles" class="adm-subpane">
+            <div id="lockdown-control-card" class="adm-subpanel" style="border-color:#fca5a5;background:#fef2f2;margin-bottom:14px">
+              <div class="adm-subpanel-head adm-invoices-head" style="margin-bottom:10px">
+                <div>
+                  <h3 style="color:#991b1b">Khóa khẩn cấp đơn QR công khai (Panic Lockdown)</h3>
+                  <span class="adm-muted-sm" style="color:#7f1d1d">Tạm ngưng mọi đơn/thanh toán/cảnh báo QR từ khách (HTTP 503). POS / Bếp / Hall / Quản trị vẫn hoạt động bình thường.</span>
+                </div>
+                <button type="button" role="switch" id="tog-panic-lockdown" aria-checked="false" class="adm-stock-switch">Đang tắt</button>
+              </div>
+              <div class="adm-form-field" style="margin-bottom:10px">
+                <label for="lockdown-message-input" class="hv-label">Thông báo hiển thị cho khách trên trang QR</label>
+                <input type="text" id="lockdown-message-input" class="hv-input" maxlength="240" value="Nhà hàng tạm ngưng nhận đơn QR trực tuyến. Quý khách vui lòng gọi nhân viên tại bàn để được hỗ trợ ngay.">
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+                <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:0.8rem;color:#7f1d1d">
+                  <label id="wrap-lockdown-revoke-sessions" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer" hidden>
+                    <input type="checkbox" id="chk-lockdown-revoke-sessions">
+                    <span>Thu hồi mọi phiên đăng nhập khác (Chủ quán)</span>
+                  </label>
+                  <label id="wrap-lockdown-rotate-qr" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer" hidden>
+                    <input type="checkbox" id="chk-lockdown-rotate-qr">
+                    <span>Xoay mới toàn bộ secret QR bàn (Chủ quán)</span>
+                  </label>
+                </div>
+                <button type="button" id="btn-save-lockdown" class="hv-btn hv-btn-sm hv-btn-danger">Áp dụng ngay</button>
+              </div>
+            </div>
+
             <div class="adm-toggle-list">
               <div class="adm-toggle-row">
                 <div>
@@ -1606,13 +1663,21 @@
               </div>
               <div class="adm-head-actions">
                 <button type="button" id="btn-refresh-health" class="hv-btn hv-btn-sm hv-btn-outline">Kiểm tra hệ thống</button>
+                <button type="button" id="btn-db-integrity" class="hv-btn hv-btn-sm hv-btn-outline">Kiểm tra toàn vẹn DB</button>
                 <button type="button" id="btn-download-backup" class="hv-btn hv-btn-sm hv-btn-gold">Tải bản sao lưu (.json)</button>
+                <button type="button" id="btn-download-sqlite-backup" class="hv-btn hv-btn-sm hv-btn-outline" hidden>Tải snapshot SQLite</button>
+                <button type="button" id="btn-open-restore" class="hv-btn hv-btn-sm hv-btn-danger" hidden>Khôi phục sao lưu…</button>
+                <input type="file" id="restore-file-input" accept=".json,application/json" hidden>
               </div>
             </div>
             <div class="adm-health-grid" id="health-metrics-grid">
               <div class="adm-health-item">
                 <span>Trạng thái</span>
                 <strong id="health-status"><span class="adm-status-pill st-ok">Đang kiểm tra…</span></strong>
+              </div>
+              <div class="adm-health-item">
+                <span>Toàn vẹn DB</span>
+                <strong id="health-integrity"><span class="adm-status-pill st-info">Chưa kiểm tra</span></strong>
               </div>
               <div class="adm-health-item">
                 <span>Lưu trữ &amp; Phiên bản</span>
@@ -2468,6 +2533,36 @@
           <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-staff-perms">Huỷ</button>
           <button type="button" id="btn-sperm-save" class="hv-btn hv-btn-gold">Lưu phân quyền riêng</button>
         </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- DIALOG 16: VALIDATED BACKUP RESTORE (OWNER ONLY) -->
+  <dialog id="dlg-adm-restore" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-adm-restore-title">
+    <div class="adm-dialog-box">
+      <div class="adm-dialog-head">
+        <div>
+          <h2 id="dlg-adm-restore-title">Khôi phục dữ liệu từ bản sao lưu</h2>
+          <p class="adm-muted-sm" style="margin:2px 0 0">Hệ thống sẽ tự động chụp bản sao lưu an toàn trước khi khôi phục.</p>
+        </div>
+        <button type="button" class="hv-icon-btn" data-close-dialog="dlg-adm-restore" aria-label="Đóng">✕</button>
+      </div>
+      <div class="adm-dialog-body">
+        <div id="restore-preview-box" class="adm-callout-teal hv-num" style="font-size:0.8rem;line-height:1.55;margin-bottom:12px">
+          Đang đọc nội dung bản sao lưu…
+        </div>
+        <div class="adm-form-field" style="margin-bottom:10px">
+          <label for="restore-override-pin" class="hv-label">Mã PIN Chủ quán (bắt buộc xác nhận)</label>
+          <input type="password" id="restore-override-pin" class="hv-input" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="Nhập PIN Chủ quán">
+        </div>
+        <label style="display:flex;align-items:flex-start;gap:8px;font-size:0.82rem;color:#991b1b;cursor:pointer">
+          <input type="checkbox" id="restore-confirm-chk" style="margin-top:3px">
+          <span>Tôi hiểu thao tác này sẽ ghi đè dữ liệu hiện tại bằng bản sao lưu đã chọn và thu hồi các phiên đăng nhập khác.</span>
+        </label>
+      </div>
+      <div class="adm-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-adm-restore">Huỷ</button>
+        <button type="button" id="btn-confirm-restore" class="hv-btn hv-btn-danger" disabled>Xác nhận khôi phục</button>
       </div>
     </div>
   </dialog>
