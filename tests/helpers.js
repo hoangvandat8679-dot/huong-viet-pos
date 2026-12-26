@@ -4268,6 +4268,34 @@ async function loginAs(baseUrl, staffCode, pin) {
   };
 }
 
+const __qrTokenCache = new Map();
+
+async function getTableQrToken(baseUrl, cookieHeader, tableCode, { fresh = false } = {}) {
+  const normCode = String(tableCode || '').trim().toUpperCase();
+  const padded = /^\d+$/.test(normCode) ? normCode.padStart(2, '0') : normCode;
+  const cacheKey = `${baseUrl}|${padded}`;
+  if (!fresh && __qrTokenCache.has(cacheKey)) {
+    return __qrTokenCache.get(cacheKey);
+  }
+  const headers = cookieHeader ? { Cookie: cookieHeader } : {};
+  const res = await apiRequest(baseUrl, 'GET', '/api/tables', undefined, headers);
+  if (res.status !== 200 || !res.json || res.json.ok !== true) {
+    throw new Error(
+      `getTableQrToken(${tableCode}) failed: HTTP ${res.status} ${res.text.slice(0, 200)}`
+    );
+  }
+  const tables = Array.isArray(res.json.tables) ? res.json.tables : Array.isArray(res.json.items) ? res.json.items : [];
+  const hit = tables.find((t) => {
+    const c = String(t.code || '').trim().toUpperCase();
+    return c === normCode || c === padded || (/^\d+$/.test(c) && /^\d+$/.test(normCode) && Number(c) === Number(normCode));
+  });
+  if (!hit || !hit.qr_token) {
+    throw new Error(`getTableQrToken(${tableCode}): table or qr_token not found`);
+  }
+  __qrTokenCache.set(cacheKey, hit.qr_token);
+  return hit.qr_token;
+}
+
 module.exports = {
   CHROME_PATH,
   ALL_FEATURES,
@@ -4287,6 +4315,7 @@ module.exports = {
   apiRequest,
   extractCookiePair,
   loginAs,
+  getTableQrToken,
   assert2xxOk,
   assertJsonOk,
   assertError,

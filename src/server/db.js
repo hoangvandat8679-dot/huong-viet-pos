@@ -26,6 +26,14 @@ const DEFAULT_SETTINGS = Object.freeze({
   bank_name: 'Vietcombank',
   bank_account: '0011004567890',
   bank_holder: 'NHA HANG HUONG VIET',
+  qr_security_mode: 'signed',
+  qr_max_items: '20',
+  qr_max_qty_per_line: '10',
+  qr_approval_threshold: '1500000',
+  drawer_mode: 'manual_box',
+  drawer_printer_host: '',
+  drawer_printer_port: '9100',
+  drawer_pin: '0',
 });
 
 const SEED_TABLES = Object.freeze([
@@ -953,6 +961,7 @@ CREATE TABLE IF NOT EXISTS tables (
   guest_count INTEGER NOT NULL DEFAULT 0 CHECK (guest_count >= 0),
   active_order_id INTEGER DEFAULT NULL,
   active_reservation_id INTEGER DEFAULT NULL,
+  qr_token_version INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
@@ -1043,7 +1052,7 @@ CREATE TABLE IF NOT EXISTS order_items (
   modifiers_json TEXT NOT NULL DEFAULT '[]',
   round_note TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT 'qr' CHECK (source IN ('qr', 'pos', 'reservation')),
-  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'cooking', 'ready_for_hall', 'served', 'cancelled')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending_approval', 'pending', 'cooking', 'ready_for_hall', 'served', 'cancelled')),
   cancel_reason TEXT NOT NULL DEFAULT '',
   ordered_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   cooking_at TEXT DEFAULT NULL,
@@ -1086,6 +1095,9 @@ CREATE TABLE IF NOT EXISTS invoices (
   service_rate REAL NOT NULL DEFAULT 0,
   service_amount INTEGER NOT NULL DEFAULT 0 CHECK (service_amount >= 0),
   grand_total INTEGER NOT NULL CHECK (grand_total >= 0),
+  status TEXT NOT NULL DEFAULT 'paid',
+  adjusted_total INTEGER DEFAULT NULL,
+  refunded_total INTEGER NOT NULL DEFAULT 0,
   payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'transfer', 'card')),
   cash_tendered INTEGER NOT NULL DEFAULT 0 CHECK (cash_tendered >= 0),
   change_due INTEGER NOT NULL DEFAULT 0 CHECK (change_due >= 0),
@@ -1238,8 +1250,10 @@ CREATE TABLE IF NOT EXISTS shifts (
   cashier_name TEXT NOT NULL DEFAULT 'Thu ngân',
   shift_label TEXT NOT NULL DEFAULT 'Ca sáng',
   opening_cash INTEGER NOT NULL DEFAULT 0 CHECK (opening_cash >= 0),
+  opening_denominations_json TEXT NOT NULL DEFAULT '{}',
   expected_cash INTEGER NOT NULL DEFAULT 0,
   counted_cash INTEGER DEFAULT NULL,
+  closing_denominations_json TEXT NOT NULL DEFAULT '{}',
   variance INTEGER DEFAULT NULL,
   total_cash INTEGER NOT NULL DEFAULT 0,
   total_transfer INTEGER NOT NULL DEFAULT 0,
@@ -1249,6 +1263,59 @@ CREATE TABLE IF NOT EXISTS shifts (
   note TEXT NOT NULL DEFAULT '',
   opened_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   closed_at TEXT DEFAULT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cash_movements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  shift_id INTEGER DEFAULT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('cash_in', 'cash_out', 'safe_drop')),
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+  staff_id INTEGER DEFAULT NULL,
+  staff_code TEXT NOT NULL DEFAULT '',
+  staff_name TEXT NOT NULL DEFAULT '',
+  authorizer_id INTEGER DEFAULT NULL,
+  authorizer_name TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS drawer_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  shift_id INTEGER DEFAULT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('open_shift', 'close_shift', 'cash_sale', 'cash_refund', 'cash_in', 'cash_out', 'safe_drop', 'no_sale', 'test_pulse')),
+  reason TEXT NOT NULL DEFAULT '',
+  staff_id INTEGER DEFAULT NULL,
+  staff_code TEXT NOT NULL DEFAULT '',
+  staff_name TEXT NOT NULL DEFAULT '',
+  authorizer_id INTEGER DEFAULT NULL,
+  authorizer_name TEXT NOT NULL DEFAULT '',
+  hardware_mode TEXT NOT NULL DEFAULT 'manual_box',
+  escpos_hex TEXT NOT NULL DEFAULT '',
+  dispatched INTEGER NOT NULL DEFAULT 0 CHECK (dispatched IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS invoice_adjustments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  order_id INTEGER DEFAULT NULL,
+  order_code TEXT NOT NULL DEFAULT '',
+  shift_id INTEGER DEFAULT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('discount_adjust', 'method_change', 'partial_refund', 'full_refund', 'void_paid')),
+  before_total INTEGER NOT NULL DEFAULT 0,
+  after_total INTEGER NOT NULL DEFAULT 0,
+  delta_amount INTEGER NOT NULL DEFAULT 0,
+  before_method TEXT NOT NULL DEFAULT '',
+  after_method TEXT NOT NULL DEFAULT '',
+  refund_amount INTEGER NOT NULL DEFAULT 0,
+  refund_method TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+  actor_id INTEGER DEFAULT NULL,
+  actor_code TEXT NOT NULL DEFAULT '',
+  actor_name TEXT NOT NULL DEFAULT '',
+  authorizer_id INTEGER DEFAULT NULL,
+  authorizer_name TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
 CREATE TABLE IF NOT EXISTS modifier_overrides (
@@ -1267,6 +1334,9 @@ CREATE INDEX IF NOT EXISTS idx_att_status ON attendance_logs(status, clock_in DE
 CREATE INDEX IF NOT EXISTS idx_customers_tier ON customers(tier, total_spent DESC);
 CREATE INDEX IF NOT EXISTS idx_promotions_active ON promotions(active, code);
 CREATE INDEX IF NOT EXISTS idx_shifts_status ON shifts(status, opened_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cash_mov_shift ON cash_movements(shift_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_drawer_ev_shift ON drawer_events(shift_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_inv_adj_inv ON invoice_adjustments(invoice_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS dish_recipes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1497,6 +1567,74 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       CREATE TRIGGER IF NOT EXISTS trg_audit_no_delete BEFORE DELETE ON audit_logs BEGIN SELECT RAISE(ABORT, 'audit_logs is append-only'); END;
     `);
   } catch (_) {}
+  try {
+    const tCols = rawDb.prepare("PRAGMA table_info('tables')").all().map((c) => c.name);
+    if (!tCols.includes('qr_token_version')) {
+      rawDb.exec('ALTER TABLE tables ADD COLUMN qr_token_version INTEGER NOT NULL DEFAULT 1');
+    }
+  } catch (_) {}
+  try {
+    const invCols = rawDb.prepare("PRAGMA table_info('invoices')").all().map((c) => c.name);
+    if (!invCols.includes('status')) rawDb.exec("ALTER TABLE invoices ADD COLUMN status TEXT NOT NULL DEFAULT 'paid'");
+    if (!invCols.includes('adjusted_total')) rawDb.exec('ALTER TABLE invoices ADD COLUMN adjusted_total INTEGER DEFAULT NULL');
+    if (!invCols.includes('refunded_total')) rawDb.exec('ALTER TABLE invoices ADD COLUMN refunded_total INTEGER NOT NULL DEFAULT 0');
+  } catch (_) {}
+  try {
+    const shCols2 = rawDb.prepare("PRAGMA table_info('shifts')").all().map((c) => c.name);
+    if (!shCols2.includes('opening_denominations_json')) rawDb.exec("ALTER TABLE shifts ADD COLUMN opening_denominations_json TEXT NOT NULL DEFAULT '{}'");
+    if (!shCols2.includes('closing_denominations_json')) rawDb.exec("ALTER TABLE shifts ADD COLUMN closing_denominations_json TEXT NOT NULL DEFAULT '{}'");
+  } catch (_) {}
+  try {
+    const oiSqlRow = rawDb.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'order_items'").get();
+    if (oiSqlRow && typeof oiSqlRow.sql === 'string' && !oiSqlRow.sql.includes('pending_approval')) {
+      rawDb.exec('PRAGMA foreign_keys = OFF;');
+      rawDb.exec('BEGIN;');
+      try {
+        rawDb.exec(`
+          CREATE TABLE order_items_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+            round_no INTEGER NOT NULL DEFAULT 1 CHECK (round_no >= 1),
+            item_id TEXT DEFAULT NULL REFERENCES menu_items(id) ON DELETE SET NULL,
+            dish_name TEXT NOT NULL,
+            portion TEXT NOT NULL DEFAULT '1 phần',
+            image_key TEXT NOT NULL DEFAULT 'pho_bo',
+            image_url TEXT DEFAULT NULL,
+            allergens TEXT NOT NULL DEFAULT '[]',
+            is_cutout INTEGER NOT NULL DEFAULT 0 CHECK (is_cutout IN (0, 1)),
+            tab TEXT NOT NULL DEFAULT '',
+            cat TEXT NOT NULL DEFAULT '',
+            unit_price INTEGER NOT NULL CHECK (unit_price >= 0),
+            qty INTEGER NOT NULL CHECK (qty >= 1),
+            note TEXT NOT NULL DEFAULT '',
+            custom_note TEXT NOT NULL DEFAULT '',
+            modifiers_json TEXT NOT NULL DEFAULT '[]',
+            round_note TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'qr' CHECK (source IN ('qr', 'pos', 'reservation')),
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending_approval', 'pending', 'cooking', 'ready_for_hall', 'served', 'cancelled')),
+            cancel_reason TEXT NOT NULL DEFAULT '',
+            ordered_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            cooking_at TEXT DEFAULT NULL,
+            ready_at TEXT DEFAULT NULL,
+            served_at TEXT DEFAULT NULL,
+            cancelled_at TEXT DEFAULT NULL
+          );
+          INSERT INTO order_items_new (id, order_id, round_no, item_id, dish_name, portion, image_key, image_url, allergens, is_cutout, tab, cat, unit_price, qty, note, custom_note, modifiers_json, round_note, source, status, cancel_reason, ordered_at, cooking_at, ready_at, served_at, cancelled_at)
+            SELECT id, order_id, round_no, item_id, dish_name, portion, image_key, image_url, allergens, is_cutout, tab, cat, unit_price, qty, note, custom_note, modifiers_json, round_note, source, status, cancel_reason, ordered_at, cooking_at, ready_at, served_at, cancelled_at FROM order_items;
+          DROP TABLE order_items;
+          ALTER TABLE order_items_new RENAME TO order_items;
+          CREATE INDEX IF NOT EXISTS idx_order_items_order_round ON order_items(order_id, round_no);
+          CREATE INDEX IF NOT EXISTS idx_order_items_status ON order_items(status);
+        `);
+        rawDb.exec('COMMIT;');
+      } catch (migErr) {
+        try { rawDb.exec('ROLLBACK;'); } catch (_) {}
+        throw migErr;
+      } finally {
+        rawDb.exec('PRAGMA foreign_keys = ON;');
+      }
+    }
+  } catch (_) {}
 
   let txDepth = 0;
 
@@ -1701,6 +1839,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       'guest_count',
       'active_order_id',
       'active_reservation_id',
+      'qr_token_version',
       'sort_order',
     ];
     const sets = [];
@@ -1709,7 +1848,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       const col = allowed[i];
       if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
         sets.push(`${col} = ?`);
-        vals.push(col === 'sort_order' ? clampSortOrder(patch[col], existing.sort_order) : patch[col]);
+        vals.push(col === 'sort_order' ? clampSortOrder(patch[col], existing.sort_order) : col === 'qr_token_version' ? Math.max(1, Math.round(Number(patch[col]) || 1)) : patch[col]);
       }
     }
     sets.push('updated_at = ?');
@@ -3016,6 +3155,124 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     return normRow(getStmt('SELECT * FROM shifts WHERE id = ?', Number(id)));
   }
 
+  // --- Cash Movements & Drawer Events ---
+  function insertCashMovement(data, nowIso = new Date().toISOString()) {
+    const info = runStmt(
+      'INSERT INTO cash_movements (shift_id, kind, amount, reason, staff_id, staff_code, staff_name, authorizer_id, authorizer_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      data.shift_id ?? null,
+      String(data.kind),
+      Math.max(1, Math.round(Number(data.amount) || 0)),
+      String(data.reason || '').trim(),
+      data.staff_id ?? null,
+      String(data.staff_code || '').trim().toUpperCase(),
+      String(data.staff_name || '').trim(),
+      data.authorizer_id ?? null,
+      String(data.authorizer_name || '').trim(),
+      data.created_at || nowIso
+    );
+    return normRow(getStmt('SELECT * FROM cash_movements WHERE id = ?', Number(info.lastInsertRowid)));
+  }
+
+  function listCashMovements({ shift_id = null, limit = 100 } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 100)));
+    if (shift_id !== null && shift_id !== undefined) {
+      return allStmt('SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY created_at DESC, id DESC LIMIT ?', Number(shift_id), safeLimit);
+    }
+    return allStmt('SELECT * FROM cash_movements ORDER BY created_at DESC, id DESC LIMIT ?', safeLimit);
+  }
+
+  function insertDrawerEvent(data, nowIso = new Date().toISOString()) {
+    const info = runStmt(
+      'INSERT INTO drawer_events (shift_id, kind, reason, staff_id, staff_code, staff_name, authorizer_id, authorizer_name, hardware_mode, escpos_hex, dispatched, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      data.shift_id ?? null,
+      String(data.kind),
+      String(data.reason || '').trim(),
+      data.staff_id ?? null,
+      String(data.staff_code || '').trim().toUpperCase(),
+      String(data.staff_name || '').trim(),
+      data.authorizer_id ?? null,
+      String(data.authorizer_name || '').trim(),
+      String(data.hardware_mode || 'manual_box').trim(),
+      String(data.escpos_hex || '').trim(),
+      data.dispatched ? 1 : 0,
+      data.created_at || nowIso
+    );
+    return normRow(getStmt('SELECT * FROM drawer_events WHERE id = ?', Number(info.lastInsertRowid)));
+  }
+
+  function listDrawerEvents({ shift_id = null, limit = 100 } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 100)));
+    if (shift_id !== null && shift_id !== undefined) {
+      return allStmt('SELECT * FROM drawer_events WHERE shift_id = ? ORDER BY created_at DESC, id DESC LIMIT ?', Number(shift_id), safeLimit);
+    }
+    return allStmt('SELECT * FROM drawer_events ORDER BY created_at DESC, id DESC LIMIT ?', safeLimit);
+  }
+
+  // --- Post-Payment Invoice Adjustments ---
+  function insertInvoiceAdjustment(data, nowIso = new Date().toISOString()) {
+    const info = runStmt(
+      'INSERT INTO invoice_adjustments (invoice_id, order_id, order_code, shift_id, kind, before_total, after_total, delta_amount, before_method, after_method, refund_amount, refund_method, reason, actor_id, actor_code, actor_name, authorizer_id, authorizer_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      Number(data.invoice_id),
+      data.order_id ?? null,
+      String(data.order_code || '').trim(),
+      data.shift_id ?? null,
+      String(data.kind),
+      Math.round(Number(data.before_total) || 0),
+      Math.round(Number(data.after_total) || 0),
+      Math.round(Number(data.delta_amount) || 0),
+      String(data.before_method || '').trim(),
+      String(data.after_method || '').trim(),
+      Math.max(0, Math.round(Number(data.refund_amount) || 0)),
+      String(data.refund_method || '').trim(),
+      String(data.reason || '').trim(),
+      data.actor_id ?? null,
+      String(data.actor_code || '').trim().toUpperCase(),
+      String(data.actor_name || '').trim(),
+      data.authorizer_id ?? null,
+      String(data.authorizer_name || '').trim(),
+      data.created_at || nowIso
+    );
+    return normRow(getStmt('SELECT * FROM invoice_adjustments WHERE id = ?', Number(info.lastInsertRowid)));
+  }
+
+  function listInvoiceAdjustments({ invoice_id = null, limit = 100 } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 100)));
+    if (invoice_id !== null && invoice_id !== undefined) {
+      return allStmt('SELECT * FROM invoice_adjustments WHERE invoice_id = ? ORDER BY created_at DESC, id DESC LIMIT ?', Number(invoice_id), safeLimit);
+    }
+    return allStmt('SELECT * FROM invoice_adjustments ORDER BY created_at DESC, id DESC LIMIT ?', safeLimit);
+  }
+
+  function updateInvoiceAdjustmentFields(id, patch) {
+    const allowed = ['status', 'payment_method', 'adjusted_total', 'refunded_total'];
+    const sets = [];
+    const vals = [];
+    for (const col of allowed) {
+      if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
+        sets.push(`${col} = ?`);
+        vals.push(patch[col]);
+      }
+    }
+    if (!sets.length) return getHydratedInvoice(id);
+    vals.push(Number(id));
+    runStmt(`UPDATE invoices SET ${sets.join(', ')} WHERE id = ?`, ...vals);
+    return getHydratedInvoice(id);
+  }
+
+  // --- QR Version Rotation ---
+  function rotateTableQrVersion(id, nowIso = new Date().toISOString()) {
+    const existing = getTableById(id);
+    if (!existing) return null;
+    const nextVer = (Number(existing.qr_token_version) || 1) + 1;
+    runStmt('UPDATE tables SET qr_token_version = ?, updated_at = ? WHERE id = ?', nextVer, nowIso, Number(id));
+    return getTableById(id);
+  }
+
+  function rotateAllTablesQrVersion(nowIso = new Date().toISOString()) {
+    const info = runStmt('UPDATE tables SET qr_token_version = COALESCE(qr_token_version, 1) + 1, updated_at = ?', nowIso);
+    return { updatedCount: Number(info.changes) || 0, tables: getTablesWithSummary() };
+  }
+
   function computeShiftLiveSummary(shift) {
     if (!shift) {
       return {
@@ -3023,15 +3280,21 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
         total_cash: 0,
         total_transfer: 0,
         total_card: 0,
+        cash_in: 0,
+        cash_out: 0,
+        safe_drop: 0,
+        cash_refunds: 0,
         grand_total: 0,
         invoice_count: 0,
         expected_cash: 0,
+        movements: [],
+        drawer_events: [],
       };
     }
-    const rows = allStmt(
-      'SELECT payment_method, grand_total FROM invoices WHERE paid_at >= ?',
-      shift.opened_at
-    );
+    const endBound = shift.closed_at || null;
+    const rows = endBound
+      ? allStmt('SELECT payment_method, grand_total FROM invoices WHERE paid_at >= ? AND paid_at <= ?', shift.opened_at, endBound)
+      : allStmt('SELECT payment_method, grand_total FROM invoices WHERE paid_at >= ?', shift.opened_at);
     let total_cash = 0;
     let total_transfer = 0;
     let total_card = 0;
@@ -3041,28 +3304,62 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       else if (r.payment_method === 'transfer') total_transfer += amt;
       else if (r.payment_method === 'card') total_card += amt;
     }
+    const movements = listCashMovements({ shift_id: shift.id, limit: 100 });
+    let cash_in = 0;
+    let cash_out = 0;
+    let safe_drop = 0;
+    for (const mv of movements) {
+      const amt = Number(mv.amount) || 0;
+      if (mv.kind === 'cash_in') cash_in += amt;
+      else if (mv.kind === 'cash_out') cash_out += amt;
+      else if (mv.kind === 'safe_drop') safe_drop += amt;
+    }
+    const adjRows = allStmt(
+      "SELECT refund_amount, refund_method FROM invoice_adjustments WHERE shift_id = ? AND refund_method = 'cash'",
+      Number(shift.id)
+    );
+    let cash_refunds = 0;
+    for (const a of adjRows) {
+      cash_refunds += Number(a.refund_amount) || 0;
+    }
     const opening_cash = Number(shift.opening_cash) || 0;
+    const expected_cash = opening_cash + total_cash + cash_in - cash_out - safe_drop - cash_refunds;
+    const drawer_events = listDrawerEvents({ shift_id: shift.id, limit: 50 });
     return {
       opening_cash,
       total_cash,
       total_transfer,
       total_card,
+      cash_in,
+      cash_out,
+      safe_drop,
+      cash_refunds,
       grand_total: total_cash + total_transfer + total_card,
       invoice_count: rows.length,
-      expected_cash: opening_cash + total_cash,
+      expected_cash,
+      movements,
+      drawer_events,
     };
   }
 
   function insertShift(data) {
+    const openDenomJson = typeof data.opening_denominations_json === 'string'
+      ? data.opening_denominations_json
+      : JSON.stringify(data.opening_denominations || {});
+    const closeDenomJson = typeof data.closing_denominations_json === 'string'
+      ? data.closing_denominations_json
+      : JSON.stringify(data.closing_denominations || {});
     const info = runStmt(
-      'INSERT INTO shifts (staff_id, staff_code, cashier_name, shift_label, opening_cash, expected_cash, counted_cash, variance, total_cash, total_transfer, total_card, invoice_count, status, note, opened_at, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO shifts (staff_id, staff_code, cashier_name, shift_label, opening_cash, opening_denominations_json, expected_cash, counted_cash, closing_denominations_json, variance, total_cash, total_transfer, total_card, invoice_count, status, note, opened_at, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       data.staff_id ?? null,
       data.staff_code ? String(data.staff_code).trim().toUpperCase() : null,
       String(data.cashier_name || 'Thu ngân').trim(),
       String(data.shift_label || 'Ca hiện tại').trim(),
       Math.min(MAX_CASH_VND, Math.max(0, Math.round(Number(data.opening_cash || 0)))),
+      openDenomJson,
       Math.min(MAX_CASH_VND, Math.max(0, Math.round(Number(data.expected_cash ?? data.opening_cash ?? 0)))),
       data.counted_cash === null || data.counted_cash === undefined ? null : Math.round(Number(data.counted_cash)),
+      closeDenomJson,
       data.variance === null || data.variance === undefined ? null : Math.round(Number(data.variance)),
       Math.max(0, Math.round(Number(data.total_cash || 0))),
       Math.max(0, Math.round(Number(data.total_transfer || 0))),
@@ -3076,17 +3373,19 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     return getShiftById(Number(info.lastInsertRowid));
   }
 
-  function closeShift(id, { counted_cash, note = '', closed_at = new Date().toISOString() } = {}) {
+  function closeShift(id, { counted_cash, closing_denominations = null, note = '', closed_at = new Date().toISOString() } = {}) {
     const existing = getShiftById(id);
     if (!existing) return null;
     const summary = computeShiftLiveSummary(existing);
     const counted = Math.max(0, Math.round(Number(counted_cash ?? summary.expected_cash)));
     const variance = counted - summary.expected_cash;
     const finalNote = String(note || existing.note || '').trim();
+    const closeDenomJson = closing_denominations ? JSON.stringify(closing_denominations) : (existing.closing_denominations_json || '{}');
     runStmt(
-      "UPDATE shifts SET expected_cash = ?, counted_cash = ?, variance = ?, total_cash = ?, total_transfer = ?, total_card = ?, invoice_count = ?, status = 'closed', note = ?, closed_at = ? WHERE id = ?",
+      "UPDATE shifts SET expected_cash = ?, counted_cash = ?, closing_denominations_json = ?, variance = ?, total_cash = ?, total_transfer = ?, total_card = ?, invoice_count = ?, status = 'closed', note = ?, closed_at = ? WHERE id = ?",
       summary.expected_cash,
       counted,
+      closeDenomJson,
       variance,
       summary.total_cash,
       summary.total_transfer,
@@ -3437,6 +3736,15 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     computeShiftLiveSummary,
     insertShift,
     closeShift,
+    insertCashMovement,
+    listCashMovements,
+    insertDrawerEvent,
+    listDrawerEvents,
+    insertInvoiceAdjustment,
+    listInvoiceAdjustments,
+    updateInvoiceAdjustmentFields,
+    rotateTableQrVersion,
+    rotateAllTablesQrVersion,
     listModifierOverrides,
     upsertModifierOverride,
     listAllRecipeRows,
@@ -3472,6 +3780,9 @@ function createJsonFallbackStore(dbPath, seedNow) {
         dish_recipes: 0,
         audit_logs: 0,
         attendance_logs: 0,
+        cash_movements: 0,
+        drawer_events: 0,
+        invoice_adjustments: 0,
       },
       settings: {},
       tables: [],
@@ -3490,6 +3801,9 @@ function createJsonFallbackStore(dbPath, seedNow) {
       customers: [],
       promotions: [],
       shifts: [],
+      cash_movements: [],
+      drawer_events: [],
+      invoice_adjustments: [],
       modifier_overrides: [],
       dish_recipes: [],
       audit_logs: [],
@@ -3504,6 +3818,32 @@ function createJsonFallbackStore(dbPath, seedNow) {
         const base = emptyState();
         state = Object.assign(base, parsed);
         state.seq = Object.assign(emptyState().seq, parsed.seq || {});
+        if (Array.isArray(state.tables)) {
+          state.tables = state.tables.map((t) =>
+            t ? Object.assign({}, t, { qr_token_version: t.qr_token_version || 1 }) : t
+          );
+        }
+        if (Array.isArray(state.invoices)) {
+          state.invoices = state.invoices.map((inv) =>
+            inv
+              ? Object.assign({}, inv, {
+                  status: inv.status || 'paid',
+                  adjusted_total: inv.adjusted_total ?? null,
+                  refunded_total: inv.refunded_total ?? 0,
+                })
+              : inv
+          );
+        }
+        if (Array.isArray(state.shifts)) {
+          state.shifts = state.shifts.map((sh) =>
+            sh
+              ? Object.assign({}, sh, {
+                  opening_denominations_json: sh.opening_denominations_json || '{}',
+                  closing_denominations_json: sh.closing_denominations_json || '{}',
+                })
+              : sh
+          );
+        }
         if (Array.isArray(state.menu_items)) {
           state.menu_items = state.menu_items.map((m) =>
             m
@@ -3530,7 +3870,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
               : it
           );
         }
-        for (const key of ['ingredients', 'inventory_logs', 'staff', 'staff_sessions', 'attendance_logs', 'customers', 'promotions', 'shifts', 'modifier_overrides', 'dish_recipes', 'audit_logs']) {
+        for (const key of ['ingredients', 'inventory_logs', 'staff', 'staff_sessions', 'attendance_logs', 'customers', 'promotions', 'shifts', 'cash_movements', 'drawer_events', 'invoice_adjustments', 'modifier_overrides', 'dish_recipes', 'audit_logs']) {
           if (!Array.isArray(state[key])) state[key] = [];
         }
         const usedCodes = new Set(state.staff.map((s) => String(s?.staff_code || '').toUpperCase()).filter(Boolean));
@@ -3671,6 +4011,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
         guest_count: 0,
         active_order_id: null,
         active_reservation_id: null,
+        qr_token_version: 1,
         sort_order:
           sort_order !== undefined && sort_order !== null
             ? clampSortOrder(sort_order, 0)
@@ -3703,13 +4044,14 @@ function createJsonFallbackStore(dbPath, seedNow) {
         'guest_count',
         'active_order_id',
         'active_reservation_id',
+        'qr_token_version',
         'sort_order',
       ];
       for (let i = 0; i < allowed.length; i++) {
         const col = allowed[i];
         if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
           state.tables[idx][col] =
-            col === 'sort_order' ? clampSortOrder(patch[col], existing.sort_order) : patch[col];
+            col === 'sort_order' ? clampSortOrder(patch[col], existing.sort_order) : col === 'qr_token_version' ? Math.max(1, Math.round(Number(patch[col]) || 1)) : patch[col];
         }
       }
       state.tables[idx].updated_at = nowIso;
@@ -5025,6 +5367,144 @@ function createJsonFallbackStore(dbPath, seedNow) {
     return normRow(state.shifts.find((s) => s.id === Number(id)) || null);
   }
 
+  // --- Cash Movements & Drawer Events ---
+  function insertCashMovement(data, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = {
+        id: ++state.seq.cash_movements,
+        shift_id: data.shift_id ?? null,
+        kind: String(data.kind),
+        amount: Math.max(1, Math.round(Number(data.amount) || 0)),
+        reason: String(data.reason || '').trim(),
+        staff_id: data.staff_id ?? null,
+        staff_code: String(data.staff_code || '').trim().toUpperCase(),
+        staff_name: String(data.staff_name || '').trim(),
+        authorizer_id: data.authorizer_id ?? null,
+        authorizer_name: String(data.authorizer_name || '').trim(),
+        created_at: data.created_at || nowIso,
+      };
+      state.cash_movements.push(row);
+      return normRow(row);
+    });
+  }
+
+  function listCashMovements({ shift_id = null, limit = 100 } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 100)));
+    return state.cash_movements
+      .filter((r) => shift_id === null || shift_id === undefined || Number(r.shift_id) === Number(shift_id))
+      .slice()
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id)
+      .slice(0, safeLimit)
+      .map(normRow);
+  }
+
+  function insertDrawerEvent(data, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = {
+        id: ++state.seq.drawer_events,
+        shift_id: data.shift_id ?? null,
+        kind: String(data.kind),
+        reason: String(data.reason || '').trim(),
+        staff_id: data.staff_id ?? null,
+        staff_code: String(data.staff_code || '').trim().toUpperCase(),
+        staff_name: String(data.staff_name || '').trim(),
+        authorizer_id: data.authorizer_id ?? null,
+        authorizer_name: String(data.authorizer_name || '').trim(),
+        hardware_mode: String(data.hardware_mode || 'manual_box').trim(),
+        escpos_hex: String(data.escpos_hex || '').trim(),
+        dispatched: data.dispatched ? 1 : 0,
+        created_at: data.created_at || nowIso,
+      };
+      state.drawer_events.push(row);
+      return normRow(row);
+    });
+  }
+
+  function listDrawerEvents({ shift_id = null, limit = 100 } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 100)));
+    return state.drawer_events
+      .filter((r) => shift_id === null || shift_id === undefined || Number(r.shift_id) === Number(shift_id))
+      .slice()
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id)
+      .slice(0, safeLimit)
+      .map(normRow);
+  }
+
+  // --- Post-Payment Invoice Adjustments ---
+  function insertInvoiceAdjustment(data, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = {
+        id: ++state.seq.invoice_adjustments,
+        invoice_id: Number(data.invoice_id),
+        order_id: data.order_id ?? null,
+        order_code: String(data.order_code || '').trim(),
+        shift_id: data.shift_id ?? null,
+        kind: String(data.kind),
+        before_total: Math.round(Number(data.before_total) || 0),
+        after_total: Math.round(Number(data.after_total) || 0),
+        delta_amount: Math.round(Number(data.delta_amount) || 0),
+        before_method: String(data.before_method || '').trim(),
+        after_method: String(data.after_method || '').trim(),
+        refund_amount: Math.max(0, Math.round(Number(data.refund_amount) || 0)),
+        refund_method: String(data.refund_method || '').trim(),
+        reason: String(data.reason || '').trim(),
+        actor_id: data.actor_id ?? null,
+        actor_code: String(data.actor_code || '').trim().toUpperCase(),
+        actor_name: String(data.actor_name || '').trim(),
+        authorizer_id: data.authorizer_id ?? null,
+        authorizer_name: String(data.authorizer_name || '').trim(),
+        created_at: data.created_at || nowIso,
+      };
+      state.invoice_adjustments.push(row);
+      return normRow(row);
+    });
+  }
+
+  function listInvoiceAdjustments({ invoice_id = null, limit = 100 } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 100)));
+    return state.invoice_adjustments
+      .filter((r) => invoice_id === null || invoice_id === undefined || Number(r.invoice_id) === Number(invoice_id))
+      .slice()
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || b.id - a.id)
+      .slice(0, safeLimit)
+      .map(normRow);
+  }
+
+  function updateInvoiceAdjustmentFields(id, patch) {
+    return autoPersist(() => {
+      const row = state.invoices.find((inv) => inv.id === Number(id));
+      if (!row) return null;
+      const allowed = ['status', 'payment_method', 'adjusted_total', 'refunded_total'];
+      for (const col of allowed) {
+        if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
+          row[col] = patch[col];
+        }
+      }
+      return getHydratedInvoice(id);
+    });
+  }
+
+  // --- QR Version Rotation ---
+  function rotateTableQrVersion(id, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = state.tables.find((t) => t.id === Number(id));
+      if (!row) return null;
+      row.qr_token_version = (Number(row.qr_token_version) || 1) + 1;
+      row.updated_at = nowIso;
+      return normRow(row);
+    });
+  }
+
+  function rotateAllTablesQrVersion(nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      for (const t of state.tables) {
+        t.qr_token_version = (Number(t.qr_token_version) || 1) + 1;
+        t.updated_at = nowIso;
+      }
+      return { updatedCount: state.tables.length, tables: getTablesWithSummary() };
+    });
+  }
+
   function computeShiftLiveSummary(shift) {
     if (!shift) {
       return {
@@ -5032,12 +5512,23 @@ function createJsonFallbackStore(dbPath, seedNow) {
         total_cash: 0,
         total_transfer: 0,
         total_card: 0,
+        cash_in: 0,
+        cash_out: 0,
+        safe_drop: 0,
+        cash_refunds: 0,
         grand_total: 0,
         invoice_count: 0,
         expected_cash: 0,
+        movements: [],
+        drawer_events: [],
       };
     }
-    const rows = state.invoices.filter((inv) => String(inv.paid_at) >= String(shift.opened_at));
+    const endBound = shift.closed_at || null;
+    const rows = state.invoices.filter((inv) => {
+      if (String(inv.paid_at) < String(shift.opened_at)) return false;
+      if (endBound && String(inv.paid_at) > String(endBound)) return false;
+      return true;
+    });
     let total_cash = 0;
     let total_transfer = 0;
     let total_card = 0;
@@ -5047,20 +5538,50 @@ function createJsonFallbackStore(dbPath, seedNow) {
       else if (r.payment_method === 'transfer') total_transfer += amt;
       else if (r.payment_method === 'card') total_card += amt;
     }
+    const movements = listCashMovements({ shift_id: shift.id, limit: 100 });
+    let cash_in = 0;
+    let cash_out = 0;
+    let safe_drop = 0;
+    for (const mv of movements) {
+      const amt = Number(mv.amount) || 0;
+      if (mv.kind === 'cash_in') cash_in += amt;
+      else if (mv.kind === 'cash_out') cash_out += amt;
+      else if (mv.kind === 'safe_drop') safe_drop += amt;
+    }
+    let cash_refunds = 0;
+    for (const a of state.invoice_adjustments) {
+      if (Number(a.shift_id) === Number(shift.id) && a.refund_method === 'cash') {
+        cash_refunds += Number(a.refund_amount) || 0;
+      }
+    }
     const opening_cash = Number(shift.opening_cash) || 0;
+    const expected_cash = opening_cash + total_cash + cash_in - cash_out - safe_drop - cash_refunds;
+    const drawer_events = listDrawerEvents({ shift_id: shift.id, limit: 50 });
     return {
       opening_cash,
       total_cash,
       total_transfer,
       total_card,
+      cash_in,
+      cash_out,
+      safe_drop,
+      cash_refunds,
       grand_total: total_cash + total_transfer + total_card,
       invoice_count: rows.length,
-      expected_cash: opening_cash + total_cash,
+      expected_cash,
+      movements,
+      drawer_events,
     };
   }
 
   function insertShift(data) {
     return autoPersist(() => {
+      const openDenomJson = typeof data.opening_denominations_json === 'string'
+        ? data.opening_denominations_json
+        : JSON.stringify(data.opening_denominations || {});
+      const closeDenomJson = typeof data.closing_denominations_json === 'string'
+        ? data.closing_denominations_json
+        : JSON.stringify(data.closing_denominations || {});
       const row = {
         id: ++state.seq.shifts,
         staff_id: data.staff_id ?? null,
@@ -5068,8 +5589,10 @@ function createJsonFallbackStore(dbPath, seedNow) {
         cashier_name: String(data.cashier_name || 'Thu ngân').trim(),
         shift_label: String(data.shift_label || 'Ca hiện tại').trim(),
         opening_cash: Math.min(MAX_CASH_VND, Math.max(0, Math.round(Number(data.opening_cash || 0)))),
+        opening_denominations_json: openDenomJson,
         expected_cash: Math.min(MAX_CASH_VND, Math.max(0, Math.round(Number(data.expected_cash ?? data.opening_cash ?? 0)))),
         counted_cash: data.counted_cash === null || data.counted_cash === undefined ? null : Math.round(Number(data.counted_cash)),
+        closing_denominations_json: closeDenomJson,
         variance: data.variance === null || data.variance === undefined ? null : Math.round(Number(data.variance)),
         total_cash: Math.max(0, Math.round(Number(data.total_cash || 0))),
         total_transfer: Math.max(0, Math.round(Number(data.total_transfer || 0))),
@@ -5085,7 +5608,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
     });
   }
 
-  function closeShift(id, { counted_cash, note = '', closed_at = new Date().toISOString() } = {}) {
+  function closeShift(id, { counted_cash, closing_denominations = null, note = '', closed_at = new Date().toISOString() } = {}) {
     return autoPersist(() => {
       const row = state.shifts.find((s) => s.id === Number(id));
       if (!row) return null;
@@ -5093,6 +5616,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
       const counted = Math.max(0, Math.round(Number(counted_cash ?? summary.expected_cash)));
       row.expected_cash = summary.expected_cash;
       row.counted_cash = counted;
+      row.closing_denominations_json = closing_denominations ? JSON.stringify(closing_denominations) : (row.closing_denominations_json || '{}');
       row.variance = counted - summary.expected_cash;
       row.total_cash = summary.total_cash;
       row.total_transfer = summary.total_transfer;
@@ -5402,6 +5926,15 @@ function createJsonFallbackStore(dbPath, seedNow) {
     computeShiftLiveSummary,
     insertShift,
     closeShift,
+    insertCashMovement,
+    listCashMovements,
+    insertDrawerEvent,
+    listDrawerEvents,
+    insertInvoiceAdjustment,
+    listInvoiceAdjustments,
+    updateInvoiceAdjustmentFields,
+    rotateTableQrVersion,
+    rotateAllTablesQrVersion,
     listModifierOverrides,
     upsertModifierOverride,
     listAllRecipeRows,

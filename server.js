@@ -16,6 +16,8 @@ const { createApiHandler, detectLanIps } = require('./src/server/api');
 const qr = require('./src/server/qr');
 const xlsx = require('./src/server/xlsx');
 const security = require('./src/server/security');
+const network = require('./src/server/network');
+const drawer = require('./src/server/drawer');
 
 const DEFAULT_ROOT = __dirname;
 
@@ -299,6 +301,34 @@ function createAppServer(options = {}) {
     process.env.HV_DB_PATH ||
     path.join(rootDir, 'data', 'huong-viet.db');
 
+  // Persist QR HMAC secret beside DB (mode 0o600), or keep in-memory for :memory: DBs
+  if (dbPath === ':memory:') {
+    security.setQrSecretFile(null);
+  } else {
+    security.setQrSecretFile(path.join(path.dirname(dbPath), '.qr_secret'));
+  }
+
+  const splitEnabled =
+    options.splitInternalServer !== undefined
+      ? Boolean(options.splitInternalServer)
+      : process.env.SPLIT_INTERNAL_SERVER === '1';
+  const configuredInternalPort =
+    options.internalPort !== undefined && options.internalPort !== null && options.internalPort !== ''
+      ? resolvePort(options.internalPort)
+      : process.env.INTERNAL_PORT !== undefined && process.env.INTERNAL_PORT !== ''
+      ? resolvePort(process.env.INTERNAL_PORT)
+      : null;
+  const internalHost = options.internalHost || process.env.INTERNAL_HOST || '127.0.0.1';
+  const hasExplicitCidrs = Boolean(
+    (Array.isArray(options.internalAllowedCidrs)
+      ? options.internalAllowedCidrs.length > 0
+      : options.internalAllowedCidrs && String(options.internalAllowedCidrs).trim().length > 0) ||
+      (process.env.INTERNAL_ALLOWED_CIDRS && process.env.INTERNAL_ALLOWED_CIDRS.trim().length > 0)
+  );
+  const internalAllowedCidrs = network.parseCidrList(
+    options.internalAllowedCidrs || process.env.INTERNAL_ALLOWED_CIDRS
+  );
+
   const db = createDatabase({
     dbPath,
     forceJsonFallback: Boolean(options.forceJsonFallback),
@@ -329,6 +359,7 @@ function createAppServer(options = {}) {
   };
 
   const server = http.createServer();
+  const internalServer = splitEnabled ? http.createServer() : null;
   const wsHub = createWsHub({ server, path: '/ws', heartbeatMs: 25000, verifyUpgrade });
 
   const getPort = () => {
@@ -338,19 +369,42 @@ function createAppServer(options = {}) {
       : configuredPort;
   };
 
+  const getInternalPort = () => {
+    if (!internalServer) return null;
+    const addr = internalServer.address();
+    return addr && typeof addr === 'object' && typeof addr.port === 'number'
+      ? addr.port
+      : configuredInternalPort;
+  };
+
   const apiHandler = createApiHandler({
     db,
     wsHub,
     qr,
     xlsx,
     security,
+    drawer,
+    network,
     getPort,
     rootDir,
   });
 
-  server.on('request', async (req, res) => {
+  const sendStealth404 = (res, isHttps) => {
+    sendPlainError(res, 404, 'Not Found', {}, { isApi: false, isHttps });
+  };
+
+  const handleHttpRequest = async (req, res, listenerRole) => {
     const isHttps = security.isRequestHttps(req);
     try {
+      // Internal listener enforces CIDR allowlist before any route parsing (stealth 404)
+      if (listenerRole === 'internal') {
+        const clientIp = security.getClientIp(req);
+        if (!network.isIpInCidrs(clientIp, internalAllowedCidrs)) {
+          sendStealth404(res, isHttps);
+          return;
+        }
+      }
+
       const rawUrl = req.url || '/';
       const isRawApi = /^\/api(?:[/?#]|$)/.test(rawUrl);
       if (rawUrl.includes('..')) {
@@ -406,6 +460,20 @@ function createAppServer(options = {}) {
       }
 
       const pathname = parsedUrl.pathname;
+      const routeClass = network.classifyPath(pathname, req.method);
+
+      // Network plane isolation: stealth 404 (identical to nonexistent URL — never 401/403!)
+      if (listenerRole === 'public' && routeClass === 'internal') {
+        sendStealth404(res, isHttps);
+        return;
+      }
+      if (listenerRole === 'single' && hasExplicitCidrs && routeClass === 'internal') {
+        const clientIp = security.getClientIp(req);
+        if (!network.isIpInCidrs(clientIp, internalAllowedCidrs)) {
+          sendStealth404(res, isHttps);
+          return;
+        }
+      }
 
       // 1. Mount /api/* REST router (never falls through to static HTML)
       if (pathname === '/api' || pathname.startsWith('/api/')) {
@@ -438,6 +506,20 @@ function createAppServer(options = {}) {
       // 2. Non-API routes only accept GET and HEAD
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         sendPlainError(res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD' }, { isHttps });
+        return;
+      }
+
+      // 2b. /robots.txt -> never list internal routes in Disallow to avoid leaking paths
+      if (pathname === '/robots.txt') {
+        const robotsBuf = Buffer.from('User-agent: *\nAllow: /\n', 'utf8');
+        security.applySecurityHeaders(res, { isApi: false, isHttps });
+        res.writeHead(200, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Content-Length': robotsBuf.length,
+          'Cache-Control': 'public, max-age=3600',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(req.method === 'HEAD' ? undefined : robotsBuf);
         return;
       }
 
@@ -638,66 +720,125 @@ function createAppServer(options = {}) {
         res.destroy();
       }
     }
+  };
+
+  server.on('request', (req, res) => {
+    handleHttpRequest(req, res, splitEnabled ? 'public' : 'single');
   });
+
+  if (internalServer) {
+    internalServer.on('request', (req, res) => {
+      handleHttpRequest(req, res, 'internal');
+    });
+    internalServer.on('upgrade', (req, socket, head) => {
+      socket.on('error', () => {});
+      const clientIp = security.getClientIp(req);
+      if (!network.isIpInCidrs(clientIp, internalAllowedCidrs)) {
+        socket.write(
+          'HTTP/1.1 404 Not Found\r\n' +
+            'Content-Type: text/plain; charset=utf-8\r\n' +
+            'Content-Length: 9\r\n' +
+            'Connection: close\r\n\r\nNot Found'
+        );
+        socket.destroy();
+        return;
+      }
+      wsHub.handleUpgrade(req, socket, head);
+    });
+  }
 
   let closed = false;
 
+  const listenOne = (srv, port, host) =>
+    new Promise((resolve, reject) => {
+      const onError = (err) => {
+        srv.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        srv.off('error', onError);
+        const addr = srv.address();
+        resolve(addr && typeof addr === 'object' ? addr.port : port);
+      };
+      srv.once('error', onError);
+      srv.once('listening', onListening);
+      srv.listen(port, host);
+    });
+
+  const closeOne = (srv) =>
+    new Promise((resolve) => {
+      if (!srv || !srv.listening) {
+        resolve();
+        return;
+      }
+      if (typeof srv.closeIdleConnections === 'function') {
+        try {
+          srv.closeIdleConnections();
+        } catch (_) {}
+      }
+      srv.close(() => resolve());
+      if (typeof srv.closeAllConnections === 'function') {
+        setTimeout(() => {
+          try {
+            srv.closeAllConnections();
+          } catch (_) {}
+        }, 250).unref();
+      }
+    });
+
   return {
     server,
+    internalServer,
     db,
     wsHub,
     api: apiHandler,
     get port() {
       return getPort();
     },
-    listen(listenPort = configuredPort, listenHost = configuredHost) {
-      return new Promise((resolve, reject) => {
-        const onError = (err) => {
-          server.off('listening', onListening);
-          reject(err);
-        };
-        const onListening = () => {
-          server.off('error', onError);
-          const actualPort = getPort();
-          if (!options.quiet) {
-            const lanIps = detectLanIps();
-            console.log(`[Hương Việt] Máy chủ đang chạy tại http://localhost:${actualPort}`);
-            for (const ip of lanIps) {
-              console.log(`[Hương Việt] Mạng LAN (QR Bàn):   http://${ip}:${actualPort}`);
-            }
-          }
-          resolve(actualPort);
-        };
-        server.once('error', onError);
-        server.once('listening', onListening);
-        server.listen(listenPort, listenHost);
-      });
+    get internalPort() {
+      return getInternalPort();
+    },
+    async listen(listenPort = configuredPort, listenHost = configuredHost) {
+      const actualPort = await listenOne(server, listenPort, listenHost);
+      let actualInternalPort = null;
+      if (internalServer) {
+        const targetInternalPort =
+          configuredInternalPort !== null
+            ? configuredInternalPort
+            : actualPort === 0
+            ? 0
+            : actualPort + 1;
+        try {
+          actualInternalPort = await listenOne(internalServer, targetInternalPort, internalHost);
+        } catch (err) {
+          await closeOne(server);
+          throw err;
+        }
+      }
+      if (!options.quiet) {
+        const lanIps = detectLanIps();
+        if (internalServer) {
+          console.log(`[Hương Việt] Public Storefront:  http://localhost:${actualPort}`);
+          console.log(`[Hương Việt] Internal Ops Plane: http://${internalHost}:${actualInternalPort}`);
+        } else {
+          console.log(`[Hương Việt] Máy chủ đang chạy tại http://localhost:${actualPort}`);
+        }
+        for (const ip of lanIps) {
+          console.log(`[Hương Việt] Mạng LAN (QR Bàn):   http://${ip}:${actualPort}`);
+        }
+      }
+      return actualPort;
     },
     close() {
       if (closed) return Promise.resolve();
       closed = true;
-      return new Promise((resolve) => {
+      try {
+        wsHub.close();
+      } catch (_) {}
+      return Promise.all([closeOne(server), closeOne(internalServer)]).then(() => {
         try {
-          wsHub.close();
+          if (db && typeof db.close === 'function') db.close();
         } catch (_) {}
-        if (typeof server.closeIdleConnections === 'function') {
-          try {
-            server.closeIdleConnections();
-          } catch (_) {}
-        }
-        server.close(() => {
-          try {
-            if (db && typeof db.close === 'function') db.close();
-          } catch (_) {}
-          resolve();
-        });
-        if (typeof server.closeAllConnections === 'function') {
-          setTimeout(() => {
-            try {
-              server.closeAllConnections();
-            } catch (_) {}
-          }, 250).unref();
-        }
       });
     },
   };

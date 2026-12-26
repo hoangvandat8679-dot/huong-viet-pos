@@ -729,6 +729,9 @@
 
   /* ---------------- Real-Time WebSocket Sync (Auth-Gated) ---------------- */
   syncSoundButton();
+  if (HV.notifications && typeof HV.notifications.mountAudioControls === 'function') {
+    HV.notifications.mountAudioControls(dom.soundBtn, { sampleKind: 'order' });
+  }
   (async function bootKitchen() {
     if (HV.auth && typeof HV.auth.requireRole === 'function') {
       await HV.auth.requireRole(['kitchen', 'chef', 'manager']);
@@ -746,7 +749,18 @@
             upsertOrder(payload.order);
             const rNo = Number(payload.round_no || payload.order.current_round || 1);
             state.newTicketKeys.set(`${payload.order.id}:${rNo}`, Date.now() + 8000);
-            HV.playChime('order');
+            if (payload.order.status === 'open') {
+              if (HV.notifications && typeof HV.notifications.notify === 'function') {
+                HV.notifications.notify({
+                  kind: 'order',
+                  title: 'Đơn mới vào Bếp',
+                  body: `${formatTableHeading(payload.order)} · Lượt ${rNo}`,
+                  toast: false,
+                });
+              } else {
+                HV.playChime('order');
+              }
+            }
             render();
           } else {
             loadOpenOrders();

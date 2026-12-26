@@ -1750,3 +1750,54 @@ dialog#dlg-adm-att-edit {
   max-width: 94vw;
   overflow-x: hidden;
 }
+
+/* ==========================================================================
+   Wave-6: Security Posture, Invoice Adjust, Drawer Events & QR Rotation
+   ========================================================================== */
+.adm-posture-panel {
+  border: 1px solid var(--hv-border-teal);
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f0fdfa 0%, #ffffff 70%);
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.adm-posture-panel .adm-health-grid {
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.adm-posture-panel .adm-status-pill {
+  white-space: normal;
+  line-height: 1.25;
+  text-align: left;
+  max-width: 100%;
+}
+
+.adm-qr-ver-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--hv-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--hv-primary);
+  background: var(--hv-primary-soft);
+  border: 1px solid var(--hv-border-teal);
+  vertical-align: middle;
+}
+
+.adm-adj-hist-row {
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--hv-line-strong);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--hv-ink-2);
+}
+.adm-adj-hist-row:last-child { border-bottom: 0; padding-bottom: 0; }
+
+dialog#dlg-admin-invoice-adjust {
+  width: min(520px, 94vw);
+  max-width: 94vw;
+  overflow-x: hidden;
+}

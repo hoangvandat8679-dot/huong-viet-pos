@@ -614,7 +614,9 @@
       if (audioCtx.state === 'suspended') {
         await audioCtx.resume();
       }
-      return audioCtx.state === 'running';
+      const running = audioCtx.state === 'running';
+      if (running && typeof hideAudioUnlockBanner === 'function') hideAudioUnlockBanner();
+      return running;
     } catch (_) {
       return false;
     }
@@ -630,6 +632,16 @@
     global.addEventListener('keydown', autoUnlock, { capture: true, passive: true });
   }
 
+  const NOTIF_STORAGE_KEY = 'hv-ops-notif';
+  const TTS_STORAGE_KEY = 'hv-ops-tts';
+
+  let desktopNotifEnabled = false;
+  let ttsEnabled = false;
+  try {
+    desktopNotifEnabled = localStorage.getItem(NOTIF_STORAGE_KEY) === '1';
+    ttsEnabled = localStorage.getItem(TTS_STORAGE_KEY) === '1';
+  } catch (_) {}
+
   const CHIME_SEQUENCES = {
     order: [
       { freq: 523.25, start: 0, dur: 0.14, type: 'triangle', gain: 0.18 },
@@ -644,11 +656,178 @@
       { freq: 783.99, start: 0, dur: 0.12, type: 'sine', gain: 0.14 },
       { freq: 1046.5, start: 0.11, dur: 0.24, type: 'sine', gain: 0.16 },
     ],
+    // Crisp double cash-register "ting-ting"
+    payment: [
+      { freq: 1046.5, start: 0, dur: 0.10, type: 'sine', gain: 0.20 },
+      { freq: 1567.98, start: 0.08, dur: 0.22, type: 'sine', gain: 0.18 },
+      { freq: 1318.51, start: 0.22, dur: 0.12, type: 'sine', gain: 0.18 },
+      { freq: 2093.0, start: 0.28, dur: 0.30, type: 'sine', gain: 0.16 },
+    ],
+    // Distinct 3-note QR approval attention motif
+    approval: [
+      { freq: 587.33, start: 0, dur: 0.11, type: 'triangle', gain: 0.20 },
+      { freq: 783.99, start: 0.13, dur: 0.11, type: 'triangle', gain: 0.22 },
+      { freq: 1174.66, start: 0.26, dur: 0.28, type: 'sine', gain: 0.22 },
+    ],
     warn: [
       { freq: 330.0, start: 0, dur: 0.12, type: 'triangle', gain: 0.16 },
       { freq: 246.94, start: 0.13, dur: 0.20, type: 'triangle', gain: 0.16 },
     ],
+    // Low double security/lockout pulse
+    security: [
+      { freq: 220.0, start: 0, dur: 0.16, type: 'sawtooth', gain: 0.10 },
+      { freq: 196.0, start: 0.22, dur: 0.24, type: 'sawtooth', gain: 0.11 },
+    ],
   };
+
+  function isAudioUnlocked() {
+    return Boolean(audioCtx && audioCtx.state === 'running');
+  }
+
+  function hideAudioUnlockBanner() {
+    if (typeof document === 'undefined') return;
+    const el = document.getElementById('hv-audio-unlock-banner');
+    if (el) el.remove();
+  }
+
+  function showAudioUnlockBannerIfNeeded() {
+    if (typeof document === 'undefined' || !document.body) return;
+    if (!soundEnabled || isAudioUnlocked()) {
+      hideAudioUnlockBanner();
+      return;
+    }
+    const screen = document.body.getAttribute('data-hv-screen');
+    if (!screen || screen === 'storefront' || screen === 'landing') return;
+    if (document.getElementById('hv-audio-unlock-banner')) return;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'hv-audio-unlock-banner';
+    btn.className = 'hv-audio-unlock-banner hv-no-print';
+    btn.innerHTML =
+      '<span class="hv-audio-dot" aria-hidden="true"></span>' +
+      '<span>Chạm để bật chuông báo</span>' +
+      '<span class="hv-audio-unlock-close" data-unlock-dismiss="1" aria-label="Ẩn">✕</span>';
+    btn.addEventListener('click', async (e) => {
+      if (e.target && e.target.closest && e.target.closest('[data-unlock-dismiss]')) {
+        e.stopPropagation();
+        hideAudioUnlockBanner();
+        return;
+      }
+      const ok = await unlockAudio();
+      if (ok) {
+        hideAudioUnlockBanner();
+        playChime('ready');
+        toast('Đã bật chuông báo âm thanh', 'success', 2000);
+      }
+    });
+    document.body.appendChild(btn);
+  }
+
+  let titleFlashTimer = null;
+  let baseDocTitle = '';
+  let hiddenUnreadCount = 0;
+
+  function stopTitleFlash() {
+    if (titleFlashTimer) {
+      clearInterval(titleFlashTimer);
+      titleFlashTimer = null;
+    }
+    hiddenUnreadCount = 0;
+    if (baseDocTitle && typeof document !== 'undefined') {
+      document.title = baseDocTitle;
+    }
+  }
+
+  function startTitleFlash(label) {
+    if (typeof document === 'undefined' || !document.hidden) return;
+    if (!baseDocTitle) baseDocTitle = document.title || 'Hương Việt';
+    hiddenUnreadCount += 1;
+    const altTitle = `(${hiddenUnreadCount}) ${label || 'Đơn mới'} — Hương Việt`;
+    let flip = true;
+    document.title = altTitle;
+    if (titleFlashTimer) clearInterval(titleFlashTimer);
+    titleFlashTimer = setInterval(() => {
+      if (!document.hidden) {
+        stopTitleFlash();
+        return;
+      }
+      document.title = flip ? baseDocTitle : altTitle;
+      flip = !flip;
+    }, 1100);
+  }
+
+  if (typeof document !== 'undefined') {
+    const onVisResetTitle = () => {
+      if (!document.hidden) stopTitleFlash();
+    };
+    document.addEventListener('visibilitychange', onVisResetTitle);
+    if (typeof global.__HV_REGISTER_DISPOSE__ === 'function') {
+      global.__HV_REGISTER_DISPOSE__(() => {
+        stopTitleFlash();
+        document.removeEventListener('visibilitychange', onVisResetTitle);
+      });
+    }
+  }
+
+  async function ensurePermission() {
+    if (typeof Notification === 'undefined') return 'unsupported';
+    if (Notification.permission === 'granted') return 'granted';
+    if (Notification.permission === 'denied') return 'denied';
+    try {
+      return await Notification.requestPermission();
+    } catch (_) {
+      return Notification.permission || 'default';
+    }
+  }
+
+  function isDesktopNotifEnabled() {
+    return desktopNotifEnabled;
+  }
+
+  async function setDesktopNotifEnabled(enabled) {
+    if (enabled) {
+      const perm = await ensurePermission();
+      if (perm !== 'granted') {
+        desktopNotifEnabled = false;
+        try { localStorage.setItem(NOTIF_STORAGE_KEY, '0'); } catch (_) {}
+        return false;
+      }
+      desktopNotifEnabled = true;
+    } else {
+      desktopNotifEnabled = false;
+    }
+    try { localStorage.setItem(NOTIF_STORAGE_KEY, desktopNotifEnabled ? '1' : '0'); } catch (_) {}
+    return desktopNotifEnabled;
+  }
+
+  function isTtsEnabled() {
+    return ttsEnabled;
+  }
+
+  function setTtsEnabled(enabled) {
+    ttsEnabled = Boolean(enabled);
+    try { localStorage.setItem(TTS_STORAGE_KEY, ttsEnabled ? '1' : '0'); } catch (_) {}
+    return ttsEnabled;
+  }
+
+  function speakVietnamese(text) {
+    if (!ttsEnabled || !text) return false;
+    if (typeof global.speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
+      return false;
+    }
+    try {
+      global.speechSynthesis.cancel();
+      const ut = new SpeechSynthesisUtterance(String(text));
+      ut.lang = 'vi-VN';
+      ut.rate = 1.04;
+      ut.volume = 0.9;
+      global.speechSynthesis.speak(ut);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function playChime(kind = 'order') {
     if (!soundEnabled) return false;
@@ -657,9 +836,15 @@
     try {
       if (!audioCtx) audioCtx = new Ctx();
       if (audioCtx.state === 'suspended') {
-        audioCtx.resume().catch(() => {});
-        if (audioCtx.state !== 'running') return false;
+        audioCtx.resume().then(() => {
+          if (audioCtx && audioCtx.state === 'running') hideAudioUnlockBanner();
+        }).catch(() => {});
+        if (audioCtx.state !== 'running') {
+          showAudioUnlockBannerIfNeeded();
+          return false;
+        }
       }
+      hideAudioUnlockBanner();
       const notes = CHIME_SEQUENCES[kind] || CHIME_SEQUENCES.order;
       const now = audioCtx.currentTime;
       for (const n of notes) {
@@ -680,6 +865,167 @@
       return false;
     }
   }
+
+  function notify(opts = {}) {
+    const kind = opts.kind || 'order';
+    const title = opts.title ? String(opts.title) : '';
+    const body = opts.body ? String(opts.body) : '';
+    playChime(kind);
+
+    const canVibrate =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.vibrate === 'function' &&
+      (!navigator.userActivation || navigator.userActivation.hasBeenActive);
+    if (opts.vibrate !== false && canVibrate) {
+      try {
+        navigator.vibrate(kind === 'approval' || kind === 'payment' ? [120, 60, 120, 60, 120] : [120, 60, 120]);
+      } catch (_) {}
+    }
+
+    if (ttsEnabled && opts.speak !== false && (opts.speakText || body || title)) {
+      speakVietnamese(opts.speakText || body || title);
+    }
+
+    if (typeof document !== 'undefined' && document.hidden) {
+      startTitleFlash(title || 'Thông báo mới');
+      if (desktopNotifEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        try {
+          new Notification(title || 'Hương Việt', {
+            body: body || title || 'Có cập nhật mới trên hệ thống',
+            tag: `hv-${kind}`,
+            renotify: true,
+          });
+        } catch (_) {}
+      }
+    }
+
+    if (opts.toast !== false && title && body) {
+      toast(`${title}: ${body}`, opts.toastType || (kind === 'security' || kind === 'warn' ? 'warn' : 'info'));
+    }
+  }
+
+  async function testSound(kind = 'payment') {
+    if (!soundEnabled) {
+      setSoundEnabled(true);
+    }
+    const unlocked = await unlockAudio();
+    if (unlocked) hideAudioUnlockBanner();
+    const played = playChime(kind);
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.vibrate === 'function' &&
+      (!navigator.userActivation || navigator.userActivation.hasBeenActive)
+    ) {
+      try { navigator.vibrate([80, 40, 80]); } catch (_) {}
+    }
+    if (ttsEnabled) {
+      speakVietnamese('Chuông báo Hương Việt đang hoạt động tốt.');
+    }
+    toast(
+      played ? 'Đã phát âm báo thử nghiệm!' : 'Vui lòng chạm màn hình để bật âm thanh trình duyệt.',
+      played ? 'success' : 'warn',
+      2500
+    );
+    return played;
+  }
+
+  function mountAudioControls(anchorEl, opts = {}) {
+    if (!anchorEl || typeof document === 'undefined') return null;
+    if (anchorEl.parentElement && anchorEl.parentElement.querySelector('.hv-notif-wrap')) {
+      return anchorEl.parentElement.querySelector('.hv-notif-wrap');
+    }
+    const wrap = document.createElement('div');
+    wrap.className = 'hv-notif-wrap';
+    wrap.innerHTML = `
+      <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-hv-test-sound="1" title="Thử âm báo" aria-label="Thử âm báo">
+        ${morphIcon('bell', { size: 13 })}
+        <span class="hv-btn-kbd">Thử</span>
+      </button>
+      <button type="button" class="hv-icon-btn" data-hv-notif-gear="1" title="Cài đặt thông báo" aria-haspopup="true" aria-expanded="false" aria-label="Cài đặt thông báo đa kênh" style="width:32px;height:32px;">
+        ${morphIcon('more', { size: 14 })}
+      </button>
+      <div class="hv-notif-menu" data-hv-notif-menu="1" hidden>
+        <div class="hv-notif-head"><span>Thông báo đa kênh</span></div>
+        <label class="hv-notif-row">
+          <span>Thông báo trình duyệt</span>
+          <input type="checkbox" data-hv-toggle-desktop="1" ${desktopNotifEnabled ? 'checked' : ''}>
+        </label>
+        <label class="hv-notif-row">
+          <span>Giọng đọc tiếng Việt</span>
+          <input type="checkbox" data-hv-toggle-tts="1" ${ttsEnabled ? 'checked' : ''}>
+        </label>
+        <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-hv-test-sound="1">
+          ${morphIcon('bell', { size: 13 })}
+          Phát thử chuông (${escapeHtml(opts.sampleKind || 'payment')})
+        </button>
+      </div>
+    `;
+    anchorEl.insertAdjacentElement('afterend', wrap);
+
+    const gearBtn = wrap.querySelector('[data-hv-notif-gear]');
+    const menu = wrap.querySelector('[data-hv-notif-menu]');
+    const desktopChk = wrap.querySelector('[data-hv-toggle-desktop]');
+    const ttsChk = wrap.querySelector('[data-hv-toggle-tts]');
+
+    wrap.querySelectorAll('[data-hv-test-sound]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        testSound(opts.sampleKind || 'payment');
+      });
+    });
+
+    gearBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = menu.hidden;
+      menu.hidden = !willOpen;
+      gearBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+
+    desktopChk?.addEventListener('change', async () => {
+      const ok = await setDesktopNotifEnabled(desktopChk.checked);
+      desktopChk.checked = ok;
+      if (desktopChk.checked) {
+        toast('Đã bật thông báo trình duyệt khi ẩn tab.', 'success', 2500);
+      } else if (!ok && typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+        toast('Trình duyệt đang chặn thông báo — hãy bật lại trong cài đặt trang.', 'warn', 3500);
+      }
+    });
+
+    ttsChk?.addEventListener('change', () => {
+      setTtsEnabled(ttsChk.checked);
+      if (ttsChk.checked) {
+        speakVietnamese('Đã bật giọng đọc tiếng Việt.');
+        toast('Đã bật giọng đọc tiếng Việt.', 'success', 2200);
+      }
+    });
+
+    const onOutside = (e) => {
+      if (!menu.hidden && !wrap.contains(e.target)) {
+        menu.hidden = true;
+        gearBtn.setAttribute('aria-expanded', 'false');
+      }
+    };
+    document.addEventListener('click', onOutside);
+    if (typeof global.__HV_REGISTER_DISPOSE__ === 'function') {
+      global.__HV_REGISTER_DISPOSE__(() => document.removeEventListener('click', onOutside));
+    }
+
+    setTimeout(showAudioUnlockBannerIfNeeded, 800);
+    return wrap;
+  }
+
+  const notifications = {
+    isAudioUnlocked,
+    ensurePermission,
+    isDesktopNotifEnabled,
+    setDesktopNotifEnabled,
+    isTtsEnabled,
+    setTtsEnabled,
+    notify,
+    testSound,
+    mountAudioControls,
+    showAudioUnlockBannerIfNeeded,
+  };
 
   /* ---------------- Accessible Top-Layer Toast Notifications ---------------- */
   let toastStackEl = null;
@@ -2072,6 +2418,7 @@
     setSoundEnabled,
     isSoundEnabled,
     playChime,
+    notifications,
     toast,
   };
 

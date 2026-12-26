@@ -2127,3 +2127,151 @@ dialog.hv-auth-dialog {
   }
 }
 
+/* ==========================================================================
+   Wave-6 Multi-Channel Audio Banner, Notif Popover & QR Approval Banners
+   ========================================================================== */
+.hv-audio-unlock-banner {
+  position: fixed;
+  top: calc(var(--hv-topbar-h) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80000;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  padding: 7px 12px;
+  border-radius: var(--hv-r-pill);
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #334155;
+  box-shadow: var(--hv-shadow-lg);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  animation: hvCardIn 0.2s var(--hv-ease-spring);
+}
+
+.hv-audio-unlock-banner:hover {
+  background: #1e293b;
+}
+
+.hv-audio-unlock-banner .hv-audio-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #fbbf24;
+  flex: none;
+  animation: hvPulse 1.2s ease-in-out infinite;
+}
+
+.hv-audio-unlock-close {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  color: #94a3b8;
+  font-size: 0.72rem;
+  margin-left: 2px;
+}
+
+.hv-audio-unlock-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.hv-notif-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.hv-notif-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 65;
+  width: 260px;
+  padding: 10px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid var(--hv-line-strong);
+  box-shadow: var(--hv-shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: hvCardIn 0.16s var(--hv-ease-spring);
+}
+
+.hv-notif-head {
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--hv-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.hv-notif-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: #f8fafc;
+  border: 1px solid var(--hv-line);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--hv-ink-2);
+  cursor: pointer;
+}
+
+.hv-notif-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--hv-primary);
+  cursor: pointer;
+}
+
+.hv-approval-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: #fffbeb;
+  border: 1.5px solid #f59e0b;
+  color: #78350f;
+  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.14);
+}
+
+.hv-approval-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--hv-r-pill);
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 0.68rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+@media print {
+  .hv-audio-unlock-banner,
+  .hv-notif-wrap {
+    display: none !important;
+  }
+}
+
+

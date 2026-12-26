@@ -309,17 +309,17 @@
     </div>
   </dialog>
 
-  <!-- Dialog: Quick Cashier Shift Summary (Z-Report) -->
-  <dialog id="dlg-pos-shift" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-shift-title">
+  <!-- Dialog: Cashier Shift Summary & Cash Register (Z-Report) -->
+  <dialog id="dlg-pos-shift" class="hv-dialog is-wide hv-no-print" closedby="any" aria-labelledby="dlg-shift-title">
     <div class="hv-dialog-head">
-      <h2 id="dlg-shift-title">Tóm tắt Ca thu ngân (Z-Report)</h2>
+      <h2 id="dlg-shift-title">Ca thu ngân &amp; Két tiền (Z-Report)</h2>
       <button type="button" class="hv-round-btn" data-close-dlg="dlg-pos-shift" aria-label="Đóng">✕</button>
     </div>
     <div class="hv-dialog-body" id="pos-shift-body">
       <p class="hv-muted">Đang tải thông tin ca thu ngân…</p>
     </div>
-    <div class="hv-dialog-foot">
-      <a href="/admin?tab=invoices" class="hv-btn hv-btn-outline" id="btn-shift-goto-admin">Mở Quản trị để Chốt ca</a>
+    <div class="hv-dialog-foot pos-shift-foot">
+      <a href="/admin?tab=invoices" class="hv-btn hv-btn-sm hv-btn-outline" id="btn-shift-goto-admin">Mở Quản trị</a>
       <button type="button" class="hv-btn hv-btn-gold" data-close-dlg="dlg-pos-shift">Đóng</button>
     </div>
   </dialog>
@@ -581,12 +581,241 @@
         <li class="hv-shortcut-row"><span>Mở hộp thoại Thêm món an toàn (Staging Cart)</span><kbd class="hv-kbd">F2</kbd></li>
         <li class="hv-shortcut-row"><span>Mở tóm tắt Ca thu ngân (Z-Report)</span><kbd class="hv-kbd">F4</kbd></li>
         <li class="hv-shortcut-row"><span>Mở Thanh toán hoá đơn hiện tại</span><kbd class="hv-kbd">F8</kbd></li>
+        <li class="hv-shortcut-row"><span>Mở két không bán hàng (No-Sale · cần PIN Quản lý)</span><kbd class="hv-kbd">F9</kbd></li>
         <li class="hv-shortcut-row"><span>Mở / đóng bảng phím tắt này</span><kbd class="hv-kbd">?</kbd></li>
       </ul>
       <p class="hv-muted" style="font-size:0.78rem;">Phím tắt tự động tạm ngưng khi đang gõ trong ô nhập liệu.</p>
     </div>
     <div class="hv-dialog-foot">
       <button type="button" class="hv-btn hv-btn-gold" data-close-dlg="dlg-pos-shortcuts">Đã hiểu</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Open Shift (Mở ca / Mở két tiền + Bộ đếm mệnh giá VNĐ) -->
+  <dialog id="dlg-shift-open" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-shopen-title">
+    <div class="hv-dialog-head">
+      <h2 id="dlg-shopen-title">Mở ca / Mở két tiền</h2>
+      <button type="button" class="hv-round-btn" data-close-dlg="dlg-shift-open" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body">
+      <div class="hv-field">
+        <label class="hv-label" for="shopen-label">Nhãn ca trực</label>
+        <input type="text" id="shopen-label" class="hv-input" value="Ca sáng" placeholder="VD: Ca sáng / Ca chiều / Ca tối">
+        <div class="hv-chips" id="shopen-label-chips">
+          <button type="button" class="hv-chip" data-shopen-lbl="Ca sáng">Ca sáng</button>
+          <button type="button" class="hv-chip" data-shopen-lbl="Ca chiều">Ca chiều</button>
+          <button type="button" class="hv-chip" data-shopen-lbl="Ca tối">Ca tối</button>
+        </div>
+      </div>
+
+      <div class="hv-field">
+        <label class="hv-label" for="shopen-cash">Tiền mặt đầu ca (VNĐ)</label>
+        <input type="number" id="shopen-cash" class="hv-input" min="0" step="1000" value="0" placeholder="Nhập tổng tiền hoặc đếm theo mệnh giá bên dưới">
+      </div>
+
+      <div class="pos-denom-wrap">
+        <span class="hv-label">Đếm mệnh giá VNĐ (tuỳ chọn)</span>
+        <div id="shopen-denom-grid" class="pos-denom-grid"></div>
+        <div class="pos-denom-total">
+          <span>Tổng cộng từ bảng đếm:</span>
+          <strong id="shopen-denom-total">0đ</strong>
+        </div>
+      </div>
+
+      <div class="hv-field">
+        <label class="hv-label" for="shopen-note">Ghi chú mở ca</label>
+        <input type="text" id="shopen-note" class="hv-input" placeholder="VD: Nhận bàn giao từ ca trước…" autocomplete="off">
+      </div>
+    </div>
+    <div class="hv-dialog-foot">
+      <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-shift-open">Huỷ</button>
+      <button type="button" id="btn-confirm-shift-open" class="hv-btn hv-btn-primary">Xác nhận mở ca</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Cash Movement (Thu bổ sung / Chi vặt / Nộp két an toàn) -->
+  <dialog id="dlg-cash-movement" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-mov-title">
+    <div class="hv-dialog-head">
+      <h2 id="dlg-mov-title">Thu / Chi két &amp; Nộp két an toàn</h2>
+      <button type="button" class="hv-round-btn" data-close-dlg="dlg-cash-movement" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body">
+      <div class="hv-field">
+        <span class="hv-label">Loại giao dịch két tiền</span>
+        <div class="hv-seg" id="cmov-kind-seg" role="group" aria-label="Loại thu chi két" style="width:100%;">
+          <button type="button" class="is-active" data-cmov-kind="cash_in" style="flex:1;">Thu bổ sung</button>
+          <button type="button" data-cmov-kind="cash_out" style="flex:1;">Chi vặt</button>
+          <button type="button" data-cmov-kind="safe_drop" style="flex:1;">Nộp két</button>
+        </div>
+      </div>
+      <div class="hv-field">
+        <label class="hv-label" for="cmov-amount">Số tiền (VNĐ)</label>
+        <input type="number" id="cmov-amount" class="hv-input" min="1000" step="1000" placeholder="VD: 100000">
+        <div class="hv-chips" id="cmov-quick-chips">
+          <button type="button" class="hv-chip" data-cmov-amt="50000">50k</button>
+          <button type="button" class="hv-chip" data-cmov-amt="100000">100k</button>
+          <button type="button" class="hv-chip" data-cmov-amt="200000">200k</button>
+          <button type="button" class="hv-chip" data-cmov-amt="500000">500k</button>
+          <button type="button" class="hv-chip" data-cmov-amt="1000000">1tr</button>
+        </div>
+      </div>
+      <div class="hv-field">
+        <label class="hv-label" for="cmov-reason">Lý do (bắt buộc)</label>
+        <input type="text" id="cmov-reason" class="hv-input" placeholder="VD: Bổ sung tiền lẻ / Mua đá gấp / Nộp két cuối giờ…" autocomplete="off">
+      </div>
+      <p class="hv-muted" style="font-size:0.75rem;">Lưu ý: <strong>Nộp két</strong> hoặc <strong>Chi vặt &gt; 200.000đ</strong> yêu cầu mã PIN Quản lý nếu bạn là Thu ngân.</p>
+    </div>
+    <div class="hv-dialog-foot">
+      <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-cash-movement">Huỷ</button>
+      <button type="button" id="btn-confirm-cmov" class="hv-btn hv-btn-primary">Ghi nhận giao dịch két</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog: No-Sale Open Drawer (F9) -->
+  <dialog id="dlg-open-drawer" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-drw-title">
+    <div class="hv-dialog-head">
+      <h2 id="dlg-drw-title">Mở két không bán hàng (No-Sale · F9)</h2>
+      <button type="button" class="hv-round-btn" data-close-dlg="dlg-open-drawer" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body">
+      <div class="hv-override-reason">
+        Thao tác này mở ngăn kéo tiền mà không phát sinh hoá đơn. Mọi lần mở két đều được ghi nhật ký bất biến kèm người duyệt.
+      </div>
+      <div class="hv-field">
+        <label class="hv-label" for="drw-reason">Lý do mở két (bắt buộc)</label>
+        <input type="text" id="drw-reason" class="hv-input" placeholder="VD: Đổi tiền lẻ cho khách…" autocomplete="off">
+        <div class="hv-chips" id="drw-reason-chips">
+          <button type="button" class="hv-chip" data-drw-lbl="Đổi tiền lẻ">Đổi tiền lẻ</button>
+          <button type="button" class="hv-chip" data-drw-lbl="Kiểm tra két">Kiểm tra két</button>
+          <button type="button" class="hv-chip" data-drw-lbl="Trả nhầm tiền">Trả nhầm tiền</button>
+          <button type="button" class="hv-chip" data-drw-lbl="Khác">Khác</button>
+        </div>
+      </div>
+      <div id="drw-result-box" class="pos-drawer-result" hidden></div>
+    </div>
+    <div class="hv-dialog-foot">
+      <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-open-drawer">Đóng</button>
+      <button type="button" id="btn-confirm-open-drawer" class="hv-btn hv-btn-danger">Xác nhận mở két</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Close Shift Z-Report (Đóng ca / Chốt két) -->
+  <dialog id="dlg-shift-close" class="hv-dialog is-wide hv-no-print" closedby="any" aria-labelledby="dlg-shclose-title">
+    <div class="hv-dialog-head">
+      <h2 id="dlg-shclose-title">Đóng ca &amp; Chốt két (Z-Report)</h2>
+      <button type="button" class="hv-round-btn" data-close-dlg="dlg-shift-close" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body">
+      <div id="shclose-expected-box" class="pos-shift-formula"></div>
+
+      <div class="pos-denom-wrap">
+        <span class="hv-label">Kiểm đếm tiền mặt thực tế trong két</span>
+        <div id="shclose-denom-grid" class="pos-denom-grid"></div>
+        <div class="pos-denom-total">
+          <span>Tổng tiền thực đếm:</span>
+          <strong id="shclose-denom-total">0đ</strong>
+        </div>
+      </div>
+
+      <div class="hv-field">
+        <label class="hv-label" for="shclose-cash">Số tiền thực đếm chốt ca (VNĐ)</label>
+        <input type="number" id="shclose-cash" class="hv-input" min="0" step="1000" value="0">
+      </div>
+
+      <div id="shclose-variance-box" class="pos-variance-box is-ok">
+        <span>Chênh lệch (Thực đếm − Dự kiến):</span>
+        <strong id="shclose-variance-val">0đ · Khớp két</strong>
+      </div>
+
+      <div class="hv-field">
+        <label class="hv-label" for="shclose-note">Ghi chú bàn giao / giải trình chênh lệch</label>
+        <input type="text" id="shclose-note" class="hv-input" placeholder="Ghi chú chốt ca…" autocomplete="off">
+      </div>
+    </div>
+    <div class="hv-dialog-foot">
+      <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-shift-close">Huỷ</button>
+      <button type="button" id="btn-confirm-shift-close" class="hv-btn hv-btn-primary">Chốt ca &amp; In Z-Report</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Post-Payment Invoice Adjustment (Credit Note / Hoàn / Đổi PT / Huỷ HĐ đã TT) -->
+  <dialog id="dlg-invoice-adjust" class="hv-dialog is-wide hv-no-print" closedby="any" aria-labelledby="dlg-invadj-title">
+    <div class="hv-dialog-head">
+      <h2 id="dlg-invadj-title">Điều chỉnh / Hoàn tiền hoá đơn</h2>
+      <button type="button" class="hv-round-btn" data-close-dlg="dlg-invoice-adjust" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body">
+      <div id="invadj-summary" class="pos-shift-formula"></div>
+
+      <div class="hv-field">
+        <span class="hv-label">Chọn loại điều chỉnh</span>
+        <div class="pos-adj-modes" id="invadj-mode-btns">
+          <button type="button" class="pos-adj-mode-btn is-active" data-adj-kind="discount_adjust">1. Quên giảm giá / Sửa tổng</button>
+          <button type="button" class="pos-adj-mode-btn" data-adj-kind="method_change">2. Đổi PT thanh toán</button>
+          <button type="button" class="pos-adj-mode-btn" data-adj-kind="partial_refund">3. Hoàn tiền một phần / toàn bộ</button>
+          <button type="button" class="pos-adj-mode-btn" data-adj-kind="void_paid">4. Huỷ hoá đơn đã TT</button>
+        </div>
+      </div>
+
+      <div id="invadj-pane-discount" class="hv-field">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="hv-field">
+            <label class="hv-label" for="invadj-disc-type">Loại giảm giá bù</label>
+            <select id="invadj-disc-type" class="hv-select">
+              <option value="percent">Phần trăm (%)</option>
+              <option value="amount">Số tiền (VNĐ)</option>
+            </select>
+          </div>
+          <div class="hv-field">
+            <label class="hv-label" for="invadj-disc-val">Giá trị giảm</label>
+            <input type="number" id="invadj-disc-val" class="hv-input" min="0" step="1" value="10">
+          </div>
+        </div>
+      </div>
+
+      <div id="invadj-pane-method" class="hv-field" hidden>
+        <label class="hv-label" for="invadj-new-method">Phương thức thanh toán đúng</label>
+        <select id="invadj-new-method" class="hv-select">
+          <option value="cash">Tiền mặt</option>
+          <option value="transfer">Chuyển khoản / VietQR</option>
+          <option value="card">Thẻ ngân hàng</option>
+        </select>
+      </div>
+
+      <div id="invadj-pane-refund" class="hv-field" hidden>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="hv-field">
+            <label class="hv-label" for="invadj-refund-amt">Số tiền hoàn (VNĐ)</label>
+            <input type="number" id="invadj-refund-amt" class="hv-input" min="0" step="1000" value="0">
+          </div>
+          <div class="hv-field">
+            <label class="hv-label" for="invadj-refund-method">Hoàn bằng</label>
+            <select id="invadj-refund-method" class="hv-select">
+              <option value="cash">Tiền mặt (xuất két)</option>
+              <option value="transfer">Chuyển khoản</option>
+              <option value="card">Hoàn thẻ</option>
+            </select>
+          </div>
+        </div>
+        <div class="hv-chips">
+          <button type="button" class="hv-chip" id="btn-invadj-full-refund">Hoàn toàn bộ phần còn lại</button>
+        </div>
+      </div>
+
+      <div id="invadj-pane-void" class="hv-override-reason" hidden>
+        Hoá đơn sẽ chuyển sang trạng thái <strong>Đã huỷ (voided)</strong> và ghi nhận hoàn toàn bộ phần còn lại (chỉ dùng khi thu nhầm / trùng đơn).
+      </div>
+
+      <div class="hv-field">
+        <label class="hv-label" for="invadj-reason">Lý do điều chỉnh (bắt buộc, ≥ 3 ký tự)</label>
+        <input type="text" id="invadj-reason" class="hv-input" placeholder="VD: Quên áp voucher thành viên / Khách đổi từ tiền mặt sang QR…" autocomplete="off">
+      </div>
+
+      <div id="invadj-history" class="pos-adj-hist" hidden></div>
+    </div>
+    <div class="hv-dialog-foot">
+      <button type="button" class="hv-btn hv-btn-outline" data-close-dlg="dlg-invoice-adjust">Đóng</button>
+      <button type="button" id="btn-confirm-invadj" class="hv-btn hv-btn-danger">Xác nhận &amp; In Credit Note</button>
     </div>
   </dialog>
 

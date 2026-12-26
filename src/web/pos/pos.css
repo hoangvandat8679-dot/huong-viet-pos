@@ -980,3 +980,307 @@ dialog#dlg-pos-add-item {
   #invoice-print-area.pos-print-only { display: block !important; width: 100% !important; max-width: 80mm; margin: 0 auto !important; padding: 8mm 4mm !important; background: #ffffff !important; color: #000000 !important; }
   #invoice-print-area * { color: #000000 !important; }
 }
+
+/* ==========================================================================
+   Wave-6 Cash Register Modals, Denomination Counter & Invoice Adjustment
+   Clean Daylight Slate · Zero horizontal overflow on 390×844 iPhone
+   ========================================================================== */
+.pos-shift-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pos-shift-grid-2x2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pos-shift-kpi {
+  min-width: 0;
+  padding: 9px 11px;
+}
+
+.pos-shift-kpi strong {
+  font-size: clamp(0.92rem, 2.8vw, 1.06rem);
+  overflow-wrap: anywhere;
+}
+
+.pos-shift-formula {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid var(--hv-line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pos-shift-formula-title {
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--hv-muted);
+}
+
+.pos-formula-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+}
+
+.pos-formula-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-formula-row.is-minus strong {
+  color: var(--hv-danger-text);
+}
+
+.pos-formula-row.is-plus strong {
+  color: var(--hv-green-text);
+}
+
+.pos-formula-row.is-total {
+  padding-top: 6px;
+  margin-top: 2px;
+  border-top: 1px dashed var(--hv-line-strong);
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: var(--hv-primary);
+}
+
+.pos-shift-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.pos-shift-actions .hv-btn {
+  padding: 8px 8px;
+  font-size: 0.78rem;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.25;
+}
+
+.pos-shift-mini-log {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pos-shift-mini-table {
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.pos-shift-foot {
+  justify-content: space-between;
+}
+
+/* VND Denomination Counter Grid */
+.pos-denom-wrap {
+  padding: 10px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid var(--hv-line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pos-denom-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pos-denom-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid var(--hv-line-strong);
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--hv-ink-2);
+  min-width: 0;
+}
+
+.pos-denom-cell span {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-denom-cell input {
+  width: 48px;
+  min-width: 0;
+  padding: 3px 5px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  text-align: right;
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: #f8fafc;
+}
+
+.pos-denom-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--hv-line-strong);
+  font-size: 0.84rem;
+}
+
+.pos-denom-total strong {
+  color: var(--hv-primary);
+  font-size: 1.02rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Variance Status Banner */
+.pos-variance-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-variance-box.is-ok {
+  background: var(--hv-green-soft);
+  border: 1px solid var(--hv-green-border);
+  color: var(--hv-green-text);
+}
+
+.pos-variance-box.is-warn {
+  background: var(--hv-amber-soft);
+  border: 1px solid var(--hv-amber-border);
+  color: var(--hv-amber-text);
+}
+
+.pos-variance-box.is-bad {
+  background: var(--hv-danger-soft);
+  border: 1px solid var(--hv-danger-border);
+  color: var(--hv-danger-text);
+}
+
+/* Hardware ESC/POS Drawer Result Card */
+.pos-drawer-result {
+  padding: 11px 12px;
+  border-radius: 11px;
+  background: #f8fafc;
+  border: 1px dashed var(--hv-line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.8rem;
+  color: var(--hv-ink-2);
+}
+
+.pos-drawer-result code {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #0f172a;
+  color: #5eead4;
+  font-family: var(--hv-mono);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+/* Invoice Adjustment Modes & History */
+.pos-adj-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pos-adj-mode-btn {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--hv-line-strong);
+  background: #f8fafc;
+  color: var(--hv-ink-2);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-align: left;
+  transition: background-color 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.pos-adj-mode-btn.is-active {
+  background: var(--hv-primary-soft);
+  border-color: var(--hv-primary);
+  color: var(--hv-primary);
+}
+
+.pos-adj-hist {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hv-line);
+}
+
+.pos-adj-hist-item {
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--hv-line);
+  font-size: 0.75rem;
+  color: var(--hv-ink-2);
+}
+
+.pos-hist-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.pos-inv-status-pill {
+  display: inline-flex;
+  padding: 1px 6px;
+  border-radius: var(--hv-r-pill);
+  font-size: 0.66rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pos-inv-status-pill.is-paid { background: var(--hv-green-soft); color: var(--hv-green-text); border: 1px solid var(--hv-green-border); }
+.pos-inv-status-pill.is-adjusted { background: var(--hv-amber-soft); color: var(--hv-amber-text); border: 1px solid var(--hv-amber-border); }
+.pos-inv-status-pill.is-refunded { background: var(--hv-blue-soft); color: var(--hv-blue-text); border: 1px solid var(--hv-blue-border); }
+.pos-inv-status-pill.is-voided { background: var(--hv-danger-soft); color: var(--hv-danger-text); border: 1px solid var(--hv-danger-border); }
+
+@media (max-width: 560px) {
+  .pos-denom-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pos-shift-actions {
+    grid-template-columns: 1fr;
+  }
+  .pos-adj-modes {
+    grid-template-columns: 1fr;
+  }
+}
+

@@ -10,6 +10,7 @@
 
   const state = {
     ordersById: new Map(),
+    approvalsById: new Map(),
     tablesByCode: new Map(),
     alertsById: new Map(),
     zoneFilter: 'Tất cả',
@@ -58,13 +59,25 @@
     }
   }
 
+  function hasPendingApproval(order) {
+    if (!order) return false;
+    if (order.status === 'pending_approval') return true;
+    return Array.isArray(order.items) && order.items.some((i) => i && i.status === 'pending_approval');
+  }
+
   function upsertOrder(order) {
     if (!order || !order.id) return;
+    const id = Number(order.id);
+    if (hasPendingApproval(order)) {
+      state.approvalsById.set(id, order);
+    } else {
+      state.approvalsById.delete(id);
+    }
     if (order.status !== 'open') {
-      state.ordersById.delete(Number(order.id));
+      state.ordersById.delete(id);
       return;
     }
-    state.ordersById.set(Number(order.id), order);
+    state.ordersById.set(id, order);
   }
 
   function upsertAlert(alert) {
@@ -127,18 +140,39 @@
     const pendingAlerts = Array.from(state.alertsById.values()).sort(
       (a, b) => Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0)
     );
-    dom.statAlerts.textContent = String(pendingAlerts.length);
-    dom.alertCount.textContent = String(pendingAlerts.length);
+    const pendingApprovals = Array.from(state.approvalsById.values()).sort(
+      (a, b) => Date.parse(a.opened_at || a.created_at || 0) - Date.parse(b.opened_at || b.created_at || 0)
+    );
+    const totalCount = pendingAlerts.length + pendingApprovals.length;
+    dom.statAlerts.textContent = String(totalCount);
+    dom.alertCount.textContent = String(totalCount);
 
-    if (pendingAlerts.length === 0) {
+    if (totalCount === 0) {
       dom.alertsWrap.hidden = true;
       dom.alertsList.innerHTML = '';
       return;
     }
 
     const checkSvg = HV.morphIcon ? HV.morphIcon('check', { size: 13 }) : '';
+    const approvalsHtml = pendingApprovals
+      .map((ord) => {
+        const items = (ord.items || []).filter((i) => i && i.status !== 'cancelled');
+        const qtySum = items.reduce((s, i) => s + (Number(i.qty) || 1), 0);
+        const estTotal = Number(ord.totals?.grand_total ?? ord.totals?.subtotal ?? ord.subtotal ?? 0);
+        return `
+          <article class="hall-alert hv-approval-banner" data-code="${esc(ord.table_code)}" data-approval-order-id="${ord.id}">
+            <span class="hall-alert-table">Bàn ${esc(ord.table_code)}</span>
+            <span class="hv-approval-badge">Duyệt đơn QR</span>
+            <span class="hall-alert-msg">${qtySum} phần${estTotal > 0 ? ` · ${HV.vnd(estTotal)}` : ''}</span>
+            <button type="button" class="hv-btn hv-btn-sm hv-btn-green" data-approve-qr="${ord.id}">${checkSvg}Duyệt vào bếp</button>
+            <button type="button" class="hv-btn hv-btn-sm hv-btn-danger" data-reject-qr="${ord.id}">Từ chối spam</button>
+          </article>
+        `;
+      })
+      .join('');
+
     dom.alertsWrap.hidden = false;
-    dom.alertsList.innerHTML = pendingAlerts
+    dom.alertsList.innerHTML = approvalsHtml + pendingAlerts
       .map((alert) => {
         const isBill = alert.type === 'request_bill';
         const typeLabel = isBill ? 'Thanh toán' : 'Hỗ trợ';
@@ -380,9 +414,10 @@
 
   async function loadHallState() {
     try {
-      const [boot, ordData, alertData] = await Promise.all([
+      const [boot, ordData, pendingAppData, alertData] = await Promise.all([
         HV.get('/api/bootstrap').catch(() => null),
         HV.get('/api/orders', { status: 'open' }),
+        HV.get('/api/orders', { status: 'pending_approval' }).catch(() => null),
         HV.get('/api/alerts', { status: 'pending' }),
       ]);
       if (boot) {
@@ -390,7 +425,9 @@
         if (Array.isArray(boot.tables)) applyTables(boot.tables);
       }
       state.ordersById.clear();
+      state.approvalsById.clear();
       for (const ord of (ordData && ordData.orders) || []) upsertOrder(ord);
+      for (const ord of (pendingAppData && pendingAppData.orders) || []) upsertOrder(ord);
 
       state.alertsById.clear();
       for (const al of (alertData && alertData.alerts) || []) upsertAlert(al);
@@ -552,11 +589,59 @@
     const alertBtn = e.target.closest('[data-resolve-alert]');
     if (alertBtn) {
       handleResolveAlert(alertBtn.getAttribute('data-resolve-alert'));
+      return;
+    }
+
+    const approveBtn = e.target.closest('[data-approve-qr]');
+    if (approveBtn) {
+      handleQrApproval(approveBtn.getAttribute('data-approve-qr'), 'approve');
+      return;
+    }
+
+    const rejectBtn = e.target.closest('[data-reject-qr]');
+    if (rejectBtn) {
+      handleQrApproval(rejectBtn.getAttribute('data-reject-qr'), 'reject');
     }
   });
 
+  async function handleQrApproval(orderId, action) {
+    const key = `qr-${action}:${orderId}`;
+    if (state.busyKeys.has(key)) return;
+    state.busyKeys.add(key);
+    try {
+      const endpoint = action === 'approve'
+        ? `/api/orders/${encodeURIComponent(orderId)}/approve-qr`
+        : `/api/orders/${encodeURIComponent(orderId)}/reject-qr`;
+      const res = await HV.post(endpoint, {});
+      state.approvalsById.delete(Number(orderId));
+      if (res && res.order) upsertOrder(res.order);
+      else await loadHallState();
+      render();
+      HV.toast(
+        action === 'approve' ? 'Đã duyệt đơn QR chuyển vào Bếp!' : 'Đã từ chối đơn QR nghi spam.',
+        action === 'approve' ? 'success' : 'info'
+      );
+    } catch (err) {
+      HV.toast(err.message || 'Không thể xử lý duyệt đơn QR', 'error');
+      await loadHallState();
+    } finally {
+      state.busyKeys.delete(key);
+    }
+  }
+
+  function hallNotify(kind, title, body) {
+    if (HV.notifications && typeof HV.notifications.notify === 'function') {
+      HV.notifications.notify({ kind, title, body, toast: false });
+    } else {
+      HV.playChime(kind);
+    }
+  }
+
   /* ---------------- Real-Time WebSocket Sync (Auth-Gated) ---------------- */
   syncSoundButton();
+  if (HV.notifications && typeof HV.notifications.mountAudioControls === 'function') {
+    HV.notifications.mountAudioControls(dom.soundBtn, { sampleKind: 'ready' });
+  }
   (async function bootHall() {
     if (HV.auth && typeof HV.auth.requireRole === 'function') {
       await HV.auth.requireRole(['hall', 'cashier', 'manager']);
@@ -569,10 +654,23 @@
         loadHallState();
       },
       handlers: {
+        'qr:approval_needed'(payload) {
+          const ord = (payload && payload.order) || payload;
+          if (ord && ord.id) {
+            upsertOrder(ord);
+            hallNotify('approval', 'Cần duyệt đơn QR', `Bàn ${ord.table_code || '—'} gửi đơn chờ xác nhận`);
+            renderAlerts();
+          } else {
+            loadHallState();
+          }
+        },
         'order:created'(payload) {
           if (payload && payload.order) {
             upsertOrder(payload.order);
-            renderQueue();
+            if (hasPendingApproval(payload.order)) {
+              hallNotify('approval', 'Cần duyệt đơn QR', `Bàn ${payload.order.table_code || '—'} gửi đơn chờ xác nhận`);
+            }
+            render();
           } else {
             loadHallState();
           }
@@ -580,7 +678,7 @@
         'order:updated'(payload) {
           if (payload && payload.order) {
             upsertOrder(payload.order);
-            renderQueue();
+            render();
           } else {
             loadHallState();
           }
@@ -593,7 +691,7 @@
               (changed && changed.status === 'ready_for_hall') ||
               (Array.isArray(payload.items) && payload.items.some((i) => i.status === 'ready_for_hall'))
             ) {
-              HV.playChime('ready');
+              hallNotify('ready', 'Món đã xong chờ bưng', `${formatTableHeading(payload.order)} có món mới ra`);
             }
             renderQueue();
           } else {
@@ -604,7 +702,12 @@
           const al = (payload && payload.alert) || payload;
           if (al && al.id) {
             upsertAlert(al);
-            HV.playChime('alert');
+            const isBill = al.type === 'request_bill';
+            hallNotify(
+              isBill ? 'payment' : 'alert',
+              isBill ? 'Khách gọi thanh toán' : 'Khách gọi hỗ trợ',
+              `Bàn ${al.table_code || '—'}${al.message ? ' · ' + al.message : ''}`
+            );
             renderAlerts();
           } else {
             loadHallState();
@@ -630,6 +733,7 @@
         },
         'invoice:paid'(payload) {
           if (payload && payload.orderId) {
+            state.approvalsById.delete(Number(payload.orderId));
             if (payload.remainingOrder && payload.remainingOrder.status === 'open') {
               upsertOrder(payload.remainingOrder);
             } else {

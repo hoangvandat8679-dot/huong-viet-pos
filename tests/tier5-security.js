@@ -36,8 +36,10 @@ const tests = [
     features: ['F11', 'F12'],
     name: 'Unauthenticated requests to admin, backup, attendance, audit logs, and checkout return 401',
     async fn(ctx) {
+      const mgr = await loginAs(ctx.baseUrl, 'NV01', '123456');
+      const qrToken = await helpers.getTableQrToken(ctx.baseUrl, mgr.cookieHeader, '01', { fresh: true });
       const created = assert2xxOk(
-        await ctx.request('POST', '/api/orders', makeOrderPayload('01')),
+        await ctx.request('POST', '/api/orders', makeOrderPayload('01', { qr_token: qrToken })),
         'seed guest order'
       );
       const orderId = created.order ? created.order.id : created.id;
@@ -304,9 +306,12 @@ const tests = [
     features: ['F3', 'F12'],
     name: 'Guest privilege escalation clamped strictly to source=qr, instant_serve=0, order_type=dine_in',
     async fn(ctx) {
+      const mgr = await loginAs(ctx.baseUrl, 'NV01', '123456');
+      const qrToken = await helpers.getTableQrToken(ctx.baseUrl, mgr.cookieHeader, '05', { fresh: true });
       const res = assert2xxOk(
         await ctx.request('POST', '/api/orders', {
           table_code: '05',
+          qr_token: qrToken,
           source: 'pos',
           order_type: 'takeaway',
           instant_serve: true,

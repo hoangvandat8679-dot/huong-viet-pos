@@ -43,6 +43,12 @@
     payMethod: 'cash',
     splitMethod: 'cash',
     lastInvoice: null,
+    pendingApprovals: [],
+    currentShift: null,
+    currentShiftLive: null,
+    cmovKind: 'cash_in',
+    adjInvoice: null,
+    adjMode: 'discount_adjust',
     busy: false,
   };
 
@@ -232,16 +238,55 @@
     }
   }
 
-  /* ---------------- Rendering: Alerts, Takeaway, Floor & Menu ---------------- */
+  /* ---------------- Rendering: Alerts, QR Approvals, Takeaway, Floor & Menu ---------------- */
+  function orderNeedsQrApproval(order) {
+    if (!order) return false;
+    if (order.status === 'pending_approval') return true;
+    return Array.isArray(order.items) && order.items.some((i) => i && i.status === 'pending_approval');
+  }
+
+  function upsertPendingApproval(order) {
+    if (!order || !order.id) return;
+    const idx = state.pendingApprovals.findIndex((o) => Number(o.id) === Number(order.id));
+    if (orderNeedsQrApproval(order)) {
+      if (idx >= 0) state.pendingApprovals[idx] = order;
+      else state.pendingApprovals.push(order);
+    } else if (idx >= 0) {
+      state.pendingApprovals.splice(idx, 1);
+    }
+  }
+
   function renderAlertsStrip() {
     const pending = state.alerts.filter((a) => a && a.status === 'pending');
-    if (pending.length === 0) {
+    const approvals = state.pendingApprovals.filter(orderNeedsQrApproval);
+    if (pending.length === 0 && approvals.length === 0) {
       dom.alertsStrip.hidden = true;
       dom.alertsStrip.innerHTML = '';
       return;
     }
     dom.alertsStrip.hidden = false;
-    dom.alertsStrip.innerHTML = pending
+
+    const approvalHtml = approvals
+      .map((ord) => {
+        const items = (ord.items || []).filter((i) => i && i.status !== 'cancelled');
+        const qtySum = items.reduce((s, i) => s + (Number(i.qty) || 1), 0);
+        const est = Number(ord.totals?.grand_total ?? ord.totals?.subtotal ?? ord.subtotal ?? 0);
+        return `
+          <div class="hv-approval-banner pos-alert-row" data-code="${esc(ord.table_code)}" data-approval-order-id="${ord.id}">
+            <div>
+              <span class="hv-approval-badge">Duyệt đơn QR</span>
+              <strong>Bàn ${esc(ord.table_code)}</strong> · <span>${qtySum} phần${est > 0 ? ` · ${HV.vnd(est)}` : ''}</span>
+            </div>
+            <div class="hv-chips">
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-green" data-approve-qr="${ord.id}">Duyệt vào bếp</button>
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-danger" data-reject-qr="${ord.id}">Từ chối spam</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const alertHtml = pending
       .map((al) => {
         const isBill = al.type === 'request_bill';
         const labelText = isBill ? 'Yêu cầu thanh toán' : 'Gọi nhân viên';
@@ -262,6 +307,8 @@
         `;
       })
       .join('');
+
+    dom.alertsStrip.innerHTML = approvalHtml + alertHtml;
   }
 
   function renderTakeawayStrip() {
@@ -762,9 +809,10 @@
 
   async function loadPosBootstrap() {
     try {
-      const [boot, ordRes, alertRes, rsvRes, promoRes, setRes] = await Promise.all([
+      const [boot, ordRes, pendingAppRes, alertRes, rsvRes, promoRes, setRes] = await Promise.all([
         HV.get('/api/bootstrap'),
         HV.get('/api/orders', { status: 'open' }),
+        HV.get('/api/orders', { status: 'pending_approval' }).catch(() => ({ orders: [] })),
         HV.get('/api/alerts', { status: 'pending' }),
         HV.get('/api/reservations').catch(() => ({ reservations: [] })),
         HV.get('/api/promotions').catch(() => ({ promotions: [] })),
@@ -777,6 +825,10 @@
       state.tables = Array.isArray(boot.tables) ? boot.tables : [];
       state.menu = Array.isArray(boot.menu) ? boot.menu : [];
       state.openOrders = Array.isArray(ordRes.orders) ? ordRes.orders : [];
+      state.pendingApprovals = Array.isArray(pendingAppRes?.orders) ? pendingAppRes.orders : [];
+      for (const o of state.openOrders) {
+        if (orderNeedsQrApproval(o)) upsertPendingApproval(o);
+      }
       state.alerts = Array.isArray(alertRes.alerts) ? alertRes.alerts : [];
       state.reservations = Array.isArray(rsvRes.reservations) ? rsvRes.reservations : [];
       state.promotions = Array.isArray(promoRes?.promotions)
@@ -990,6 +1042,75 @@
     }
   }
 
+  /* ---------------- Wave-6 Cash Register, VND Counter & Z-Report ---------------- */
+  const VND_DENOMS = [500000, 200000, 100000, 50000, 20000, 10000, 5000, 2000, 1000];
+
+  const DRAWER_KIND_LABELS = Object.freeze({
+    open_shift: 'Mở ca',
+    close_shift: 'Chốt ca',
+    cash_sale: 'Thu tiền mặt',
+    cash_refund: 'Hoàn tiền mặt',
+    cash_in: 'Thu bổ sung',
+    cash_out: 'Chi vặt',
+    safe_drop: 'Nộp két',
+    no_sale: 'Mở két (No-Sale)',
+    test_pulse: 'Thử xung két',
+  });
+
+  function formatDenomLabel(d) {
+    return d >= 1000 ? `${d / 1000}k` : String(d);
+  }
+
+  function renderDenomGrid(containerId, prefix) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    el.innerHTML = VND_DENOMS.map(
+      (d) => `
+      <label class="pos-denom-cell" title="${HV.vnd(d)}">
+        <span>${formatDenomLabel(d)}</span>
+        <input type="number" min="0" step="1" value="0" inputmode="numeric" data-denom-prefix="${esc(prefix)}" data-denom-val="${d}" aria-label="Số tờ ${HV.vnd(d)}">
+      </label>`
+    ).join('');
+  }
+
+  function readDenomCounts(containerId) {
+    const el = document.getElementById(containerId);
+    const counts = {};
+    let total = 0;
+    if (!el) return { counts, total };
+    el.querySelectorAll('input[data-denom-val]').forEach((inp) => {
+      const denom = Number(inp.getAttribute('data-denom-val')) || 0;
+      const qty = Math.max(0, Math.floor(Number(inp.value) || 0));
+      if (qty > 0) counts[String(denom)] = qty;
+      total += denom * qty;
+    });
+    return { counts, total };
+  }
+
+  function buildFormulaHtml(live, cur) {
+    const opening = Number(cur?.opening_cash ?? live?.opening_cash ?? 0);
+    const cashSales = Number(live?.cash_sales ?? live?.total_cash ?? cur?.total_cash ?? 0);
+    const cashIn = Number(live?.cash_in ?? 0);
+    const cashOut = Number(live?.cash_out ?? 0);
+    const safeDrop = Number(live?.safe_drop ?? 0);
+    const cashRefunds = Number(live?.cash_refunds ?? 0);
+    const expected = Number(
+      live?.expected_cash ?? (opening + cashSales + cashIn - cashOut - safeDrop - cashRefunds)
+    );
+    return `
+      <div class="pos-shift-formula-title">Công thức đối soát két tiền mặt</div>
+      <div class="pos-formula-rows">
+        <div class="pos-formula-row"><span>(+) Tiền đầu ca</span><strong>${esc(HV.vnd(opening))}</strong></div>
+        <div class="pos-formula-row is-plus"><span>(+) Thu tiền mặt</span><strong>+${esc(HV.vnd(cashSales))}</strong></div>
+        <div class="pos-formula-row is-plus"><span>(+) Thu bổ sung két</span><strong>+${esc(HV.vnd(cashIn))}</strong></div>
+        <div class="pos-formula-row is-minus"><span>(−) Chi vặt</span><strong>−${esc(HV.vnd(cashOut))}</strong></div>
+        <div class="pos-formula-row is-minus"><span>(−) Nộp két an toàn</span><strong>−${esc(HV.vnd(safeDrop))}</strong></div>
+        <div class="pos-formula-row is-minus"><span>(−) Hoàn tiền mặt</span><strong>−${esc(HV.vnd(cashRefunds))}</strong></div>
+        <div class="pos-formula-row is-total"><span>(=) Dự kiến tiền trong két</span><strong>${esc(HV.vnd(expected))}</strong></div>
+      </div>
+    `;
+  }
+
   async function openShiftModal() {
     if (!dom.dlgShift || !dom.shiftBody) return;
     dom.shiftBody.innerHTML = `<p class="hv-muted">Đang tải thông tin ca thu ngân…</p>`;
@@ -998,40 +1119,382 @@
       const res = await HV.get('/api/admin/shifts');
       const cur = res && (res.current || res.activeShift);
       const live = (res && res.liveSummary) || {};
+      state.currentShift = cur || null;
+      state.currentShiftLive = live || null;
+
       if (!cur) {
-        dom.shiftBody.innerHTML = `<div class="hv-empty" style="padding:20px;"><strong>Chưa có ca thu ngân đang mở</strong><p>Vào mục Quản trị → Hoá đơn &amp; Ca làm để mở ca mới.</p></div>`;
+        dom.shiftBody.innerHTML = `
+          <div class="hv-empty" style="padding:20px;">
+            <strong>Chưa có ca thu ngân đang mở</strong>
+            <p>Mở ca trực tiếp tại quầy POS để bắt đầu theo dõi dòng tiền mặt, thu/chi két và chốt Z-Report.</p>
+            <button type="button" class="hv-btn hv-btn-primary" id="btn-pos-open-shift-dlg" style="margin-top:8px;">Mở ca / Mở két tiền</button>
+          </div>
+        `;
+        document.getElementById('btn-pos-open-shift-dlg')?.addEventListener('click', openShiftOpenModal);
         return;
       }
-      const cash = Number(live.total_cash ?? cur.total_cash ?? 0);
+
       const transfer = Number(live.total_transfer ?? cur.total_transfer ?? 0);
       const card = Number(live.total_card ?? cur.total_card ?? 0);
       const opening = Number(cur.opening_cash ?? 0);
-      const expected = Number(live.expected_cash ?? opening + cash);
+      const cashSales = Number(live.cash_sales ?? live.total_cash ?? cur.total_cash ?? 0);
+      const cashIn = Number(live.cash_in ?? 0);
+      const cashOut = Number(live.cash_out ?? 0);
+      const safeDrop = Number(live.safe_drop ?? 0);
+      const cashRefunds = Number(live.cash_refunds ?? 0);
+      const expected = Number(
+        live.expected_cash ?? (opening + cashSales + cashIn - cashOut - safeDrop - cashRefunds)
+      );
       const invCount = Number(live.invoice_count ?? cur.invoice_count ?? 0);
+      const movements = Array.isArray(live.movements) ? live.movements : [];
+      const drawerEvents = Array.isArray(live.drawer_events) ? live.drawer_events : [];
+
+      const logRows = [
+        ...movements.map((m) => ({
+          ts: m.created_at,
+          kind: DRAWER_KIND_LABELS[m.kind] || m.kind,
+          detail: `${HV.vnd(m.amount)}${m.reason ? ' · ' + m.reason : ''}`,
+          who: m.staff_name || m.staff_code || '—',
+        })),
+        ...drawerEvents
+          .filter((ev) => !['cash_in', 'cash_out', 'safe_drop'].includes(ev.kind))
+          .map((ev) => ({
+            ts: ev.created_at,
+            kind: DRAWER_KIND_LABELS[ev.kind] || ev.kind,
+            detail: ev.reason || ev.escpos_hex || '—',
+            who: ev.staff_name || ev.staff_code || '—',
+          })),
+      ]
+        .sort((a, b) => Date.parse(b.ts || 0) - Date.parse(a.ts || 0))
+        .slice(0, 12);
+
       dom.shiftBody.innerHTML = `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div class="pos-shift-head-row">
           <div>
             <strong>${esc(cur.shift_label || 'Ca hiện tại')}</strong>
-            <div class="hv-muted" style="font-size:0.78rem;">Thu ngân: ${esc(cur.cashier_name || 'Thu ngân POS')} · Mở lúc ${esc(HV.formatDateTime(cur.opened_at))}</div>
+            <div class="hv-muted" style="font-size:0.76rem;">Thu ngân: ${esc(cur.cashier_name || '—')} · Mở lúc ${esc(HV.formatDateTime(cur.opened_at))}</div>
           </div>
           <span class="hv-badge hv-badge-occupied">Đang mở</span>
         </div>
-        <div class="pos-shift-grid">
-          <div class="pos-shift-kpi"><span>Tiền đầu ca</span><strong>${esc(HV.vnd(opening))}</strong></div>
+
+        <div class="pos-shift-grid-2x2">
+          <div class="pos-shift-kpi is-primary"><span>Dự kiến trong két</span><strong>${esc(HV.vnd(expected))}</strong></div>
           <div class="pos-shift-kpi"><span>Số hoá đơn đã thu</span><strong>${invCount}</strong></div>
-          <div class="pos-shift-kpi"><span>Thu Tiền mặt</span><strong>${esc(HV.vnd(cash))}</strong></div>
-          <div class="pos-shift-kpi"><span>Thu Chuyển khoản</span><strong>${esc(HV.vnd(transfer))}</strong></div>
-          <div class="pos-shift-kpi"><span>Thu Thẻ ngân hàng</span><strong>${esc(HV.vnd(card))}</strong></div>
-          <div class="pos-shift-kpi is-primary"><span>Dự kiến tiền trong két</span><strong>${esc(HV.vnd(expected))}</strong></div>
+          <div class="pos-shift-kpi"><span>Chuyển khoản / VietQR</span><strong>${esc(HV.vnd(transfer))}</strong></div>
+          <div class="pos-shift-kpi"><span>Thẻ ngân hàng</span><strong>${esc(HV.vnd(card))}</strong></div>
         </div>
-        <p class="hv-muted" style="font-size:0.78rem;">Để kiểm kê tiền mặt thực tế và in Z-Report chốt ca, nhấn <strong>Mở Quản trị để Chốt ca</strong>.</p>
+
+        <div class="pos-shift-formula">
+          ${buildFormulaHtml(live, cur)}
+        </div>
+
+        <div class="pos-shift-actions">
+          <button type="button" class="hv-btn hv-btn-outline" id="btn-pos-movement-dlg">Thu / Chi két</button>
+          <button type="button" class="hv-btn hv-btn-outline" id="btn-pos-drawer-dlg">Mở két (F9)</button>
+          <button type="button" class="hv-btn hv-btn-primary" id="btn-pos-close-shift-dlg">Đóng ca Z-Report</button>
+        </div>
+
+        <div class="pos-shift-mini-log">
+          <span class="hv-label">Lịch sử mở két &amp; thu chi trong ca</span>
+          ${
+            logRows.length === 0
+              ? '<div class="hv-muted" style="font-size:0.78rem;padding:8px 0;">Chưa có giao dịch két nào phát sinh trong ca.</div>'
+              : `<div class="hv-table-wrap pos-shift-mini-table">
+                  <table class="hv-table" style="font-size:0.74rem;">
+                    <thead><tr><th>Giờ</th><th>Loại</th><th>Chi tiết</th><th>NV</th></tr></thead>
+                    <tbody>
+                      ${logRows
+                        .map(
+                          (r) => `<tr>
+                            <td class="hv-num">${esc(HV.formatTime(r.ts))}</td>
+                            <td><strong>${esc(r.kind)}</strong></td>
+                            <td>${esc(r.detail)}</td>
+                            <td>${esc(r.who)}</td>
+                          </tr>`
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>`
+          }
+        </div>
       `;
+
+      document.getElementById('btn-pos-movement-dlg')?.addEventListener('click', openCashMovementModal);
+      document.getElementById('btn-pos-drawer-dlg')?.addEventListener('click', openNoSaleDrawerModal);
+      document.getElementById('btn-pos-close-shift-dlg')?.addEventListener('click', openShiftCloseModal);
     } catch (err) {
       if (err && err.status === 403) {
-        dom.shiftBody.innerHTML = `<div class="hv-empty" style="padding:20px;"><strong>Chức năng yêu cầu quyền Quản lý</strong><p>Tài khoản thu ngân chỉ xem được tổng quan khi được Quản lý cấp quyền. Liên hệ Quản lý để xem/chốt ca Z-Report.</p></div>`;
+        dom.shiftBody.innerHTML = `<div class="hv-empty" style="padding:20px;"><strong>Chức năng yêu cầu quyền Quản lý</strong><p>Tài khoản thu ngân hiện tại không có quyền xem báo cáo két tổng hợp. Liên hệ Quản lý để xem/chốt ca Z-Report.</p><button type="button" class="hv-btn hv-btn-outline" id="btn-pos-drawer-dlg-403" style="margin-top:8px;">Mở két No-Sale (cần PIN Quản lý)</button></div>`;
+        document.getElementById('btn-pos-drawer-dlg-403')?.addEventListener('click', openNoSaleDrawerModal);
         return;
       }
       dom.shiftBody.innerHTML = `<div class="hv-empty" style="padding:20px;"><strong>Chưa có dữ liệu ca thu ngân</strong><p>${esc(err.message || 'Vui lòng mở lại từ màn Quản trị.')}</p></div>`;
+    }
+  }
+
+  function openShiftOpenModal() {
+    closeDialog(dom.dlgShift);
+    const dlg = document.getElementById('dlg-shift-open');
+    if (!dlg) return;
+    renderDenomGrid('shopen-denom-grid', 'shopen');
+    document.getElementById('shopen-denom-total').textContent = '0đ';
+    document.getElementById('shopen-cash').value = '0';
+    document.getElementById('shopen-note').value = '';
+    openDialog(dlg);
+  }
+
+  async function submitShiftOpen() {
+    const label = (document.getElementById('shopen-label')?.value || '').trim() || 'Ca thu ngân';
+    const note = (document.getElementById('shopen-note')?.value || '').trim();
+    const { counts, total } = readDenomCounts('shopen-denom-grid');
+    const manualVal = Math.max(0, Math.round(Number(document.getElementById('shopen-cash')?.value) || 0));
+    const opening_cash = manualVal > 0 ? manualVal : total;
+    const btn = document.getElementById('btn-confirm-shift-open');
+    if (btn) btn.disabled = true;
+    try {
+      await HV.post('/api/admin/shifts/open', {
+        shift_label: label,
+        opening_cash,
+        denominations: Object.keys(counts).length ? counts : undefined,
+        note,
+      });
+      closeDialog(document.getElementById('dlg-shift-open'));
+      HV.toast(`Đã mở ${label} (đầu ca ${HV.vnd(opening_cash)})`, 'success');
+      openShiftModal();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể mở ca thu ngân', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function openCashMovementModal() {
+    const dlg = document.getElementById('dlg-cash-movement');
+    if (!dlg) return;
+    state.cmovKind = 'cash_in';
+    document.querySelectorAll('#cmov-kind-seg [data-cmov-kind]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-cmov-kind') === 'cash_in');
+    });
+    document.getElementById('cmov-amount').value = '';
+    document.getElementById('cmov-reason').value = '';
+    openDialog(dlg);
+  }
+
+  async function submitCashMovement() {
+    const kind = state.cmovKind || 'cash_in';
+    const amount = Math.round(Number(document.getElementById('cmov-amount')?.value) || 0);
+    const reason = (document.getElementById('cmov-reason')?.value || '').trim();
+    if (amount <= 0) {
+      HV.toast('Vui lòng nhập số tiền lớn hơn 0', 'warn');
+      return;
+    }
+    if (reason.length < 2) {
+      HV.toast('Vui lòng nhập lý do thu/chi két', 'warn');
+      return;
+    }
+    const needsOverride = kind === 'safe_drop' || (kind === 'cash_out' && amount > 200000);
+    const overrideLabel = `${DRAWER_KIND_LABELS[kind] || kind}: ${HV.vnd(amount)} — ${reason}`;
+    let overridePin = null;
+    if (needsOverride) {
+      overridePin = await ensureOverrideIfNeeded(overrideLabel);
+      if (overridePin === false) return;
+    }
+
+    const sendMov = async (pinToUse) => {
+      const payload = { kind, amount, reason };
+      if (pinToUse) payload.override_pin = pinToUse;
+      return HV.post('/api/admin/shifts/movement', payload);
+    };
+
+    const btn = document.getElementById('btn-confirm-cmov');
+    if (btn) btn.disabled = true;
+    try {
+      try {
+        await sendMov(overridePin);
+      } catch (err) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overridePin && HV.requestManagerOverride) {
+          const ov = await HV.requestManagerOverride(overrideLabel);
+          if (!ov || !ov.ok) return;
+          await sendMov(ov.pin);
+        } else {
+          throw err;
+        }
+      }
+      closeDialog(document.getElementById('dlg-cash-movement'));
+      HV.toast(`Đã ghi nhận ${DRAWER_KIND_LABELS[kind] || kind} ${HV.vnd(amount)}`, 'success');
+      openShiftModal();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể ghi nhận giao dịch két', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function openNoSaleDrawerModal() {
+    const dlg = document.getElementById('dlg-open-drawer');
+    if (!dlg) return;
+    document.getElementById('drw-reason').value = '';
+    const box = document.getElementById('drw-result-box');
+    if (box) { box.hidden = true; box.innerHTML = ''; }
+    openDialog(dlg);
+  }
+
+  async function submitNoSaleDrawer() {
+    const reason = (document.getElementById('drw-reason')?.value || '').trim();
+    if (reason.length < 2) {
+      HV.toast('Vui lòng nhập lý do mở két (bắt buộc)', 'warn');
+      return;
+    }
+    const overrideLabel = `Mở két không bán hàng (No-Sale) — ${reason}`;
+    const overridePin = await ensureOverrideIfNeeded(overrideLabel);
+    if (overridePin === false) return;
+
+    const sendPulse = async (pinToUse) => {
+      const payload = { kind: 'no_sale', reason };
+      if (pinToUse) payload.override_pin = pinToUse;
+      return HV.post('/api/admin/shifts/open-drawer', payload);
+    };
+
+    const btn = document.getElementById('btn-confirm-open-drawer');
+    if (btn) btn.disabled = true;
+    try {
+      let res;
+      try {
+        res = await sendPulse(overridePin);
+      } catch (err) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overridePin && HV.requestManagerOverride) {
+          const ov = await HV.requestManagerOverride(overrideLabel);
+          if (!ov || !ov.ok) return;
+          res = await sendPulse(ov.pin);
+        } else {
+          throw err;
+        }
+      }
+      const box = document.getElementById('drw-result-box');
+      const hwMode = res && res.hardware_mode === 'escpos_lan'
+        ? 'Máy in ESC/POS LAN (RJ11/RJ12)'
+        : 'Hộp tiền thủ công (chưa nối máy in LAN)';
+      const hex = (res && res.escpos_hex) || '1B 70 00 19 FA';
+      if (box) {
+        box.hidden = false;
+        box.innerHTML = `
+          <div><strong>Trạng thái:</strong> ${res && res.dispatched ? 'Đã gửi xung TCP mở két' : 'Chế độ mô phỏng / thủ công'}</div>
+          <div><strong>Phần cứng:</strong> ${esc(hwMode)}</div>
+          <div><strong>Mã xung ESC/POS:</strong> <code>${esc(hex)}</code></div>
+          ${res && res.message ? `<div>${esc(res.message)}</div>` : ''}
+        `;
+      }
+      HV.toast('Đã ghi nhận mở két No-Sale!', 'success');
+      if (dom.dlgShift && dom.dlgShift.open) openShiftModal();
+    } catch (err) {
+      HV.toast(err.message || 'Không thể mở két', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function updateCloseVarianceUi() {
+    const live = state.currentShiftLive || {};
+    const cur = state.currentShift || {};
+    const opening = Number(cur.opening_cash ?? 0);
+    const cashSales = Number(live.cash_sales ?? live.total_cash ?? cur.total_cash ?? 0);
+    const expected = Number(
+      live.expected_cash ?? (opening + cashSales + (Number(live.cash_in) || 0) - (Number(live.cash_out) || 0) - (Number(live.safe_drop) || 0) - (Number(live.cash_refunds) || 0))
+    );
+    const counted = Math.max(0, Math.round(Number(document.getElementById('shclose-cash')?.value) || 0));
+    const diff = counted - expected;
+    const abs = Math.abs(diff);
+    const box = document.getElementById('shclose-variance-box');
+    const val = document.getElementById('shclose-variance-val');
+    if (!box || !val) return;
+    box.classList.remove('is-ok', 'is-warn', 'is-bad');
+    if (diff === 0) {
+      box.classList.add('is-ok');
+      val.textContent = '0đ · Khớp két 100%';
+    } else if (abs <= 50000) {
+      box.classList.add('is-warn');
+      val.textContent = `${diff > 0 ? '+' : '−'}${HV.vnd(abs)} · Lệch nhẹ`;
+    } else {
+      box.classList.add('is-bad');
+      val.textContent = `${diff > 0 ? '+' : '−'}${HV.vnd(abs)} · Lệch lớn!`;
+    }
+  }
+
+  function openShiftCloseModal() {
+    if (!state.currentShift) {
+      HV.toast('Chưa có ca thu ngân nào đang mở', 'warn');
+      return;
+    }
+    const dlg = document.getElementById('dlg-shift-close');
+    if (!dlg) return;
+    const expBox = document.getElementById('shclose-expected-box');
+    if (expBox) expBox.innerHTML = buildFormulaHtml(state.currentShiftLive, state.currentShift);
+    renderDenomGrid('shclose-denom-grid', 'shclose');
+    const exp = Number(state.currentShiftLive?.expected_cash ?? state.currentShift?.opening_cash ?? 0);
+    document.getElementById('shclose-denom-total').textContent = '0đ';
+    document.getElementById('shclose-cash').value = String(exp);
+    document.getElementById('shclose-note').value = '';
+    updateCloseVarianceUi();
+    openDialog(dlg);
+  }
+
+  function printZReport80mm(shiftObj, liveObj, countedCash, variance) {
+    const rName = state.settings.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT';
+    const html = `
+      <div class="rcp-header">
+        <div class="rcp-brand">${esc(rName)}</div>
+        <div class="rcp-title">BÁO CÁO CHỐT CA (Z-REPORT)</div>
+        <div>${esc(shiftObj?.shift_label || 'Ca thu ngân')}</div>
+      </div>
+      <div class="rcp-meta">
+        <div>NV: ${esc(shiftObj?.cashier_name || '—')}</div>
+        <div>Đóng: ${esc(HV.formatDateTime(shiftObj?.closed_at || new Date().toISOString()))}</div>
+      </div>
+      <div class="rcp-totals">
+        <div class="rcp-row"><span>Tiền đầu ca:</span><span>${HV.vnd(shiftObj?.opening_cash || 0)}</span></div>
+        <div class="rcp-row"><span>Thu tiền mặt:</span><span>+${HV.vnd(liveObj?.cash_sales ?? liveObj?.total_cash ?? 0)}</span></div>
+        <div class="rcp-row"><span>Thu bổ sung:</span><span>+${HV.vnd(liveObj?.cash_in || 0)}</span></div>
+        <div class="rcp-row"><span>Chi vặt:</span><span>−${HV.vnd(liveObj?.cash_out || 0)}</span></div>
+        <div class="rcp-row"><span>Nộp két:</span><span>−${HV.vnd(liveObj?.safe_drop || 0)}</span></div>
+        <div class="rcp-row"><span>Hoàn mặt:</span><span>−${HV.vnd(liveObj?.cash_refunds || 0)}</span></div>
+        <div class="rcp-row is-grand"><span>Dự kiến két:</span><span>${HV.vnd(liveObj?.expected_cash || 0)}</span></div>
+        <div class="rcp-row"><span>Thực đếm:</span><span>${HV.vnd(countedCash)}</span></div>
+        <div class="rcp-row"><span>Chênh lệch:</span><span>${variance >= 0 ? '+' : '−'}${HV.vnd(Math.abs(variance))}</span></div>
+      </div>
+      <div class="rcp-footer">Chuyển khoản: ${HV.vnd(liveObj?.total_transfer || 0)} · Thẻ: ${HV.vnd(liveObj?.total_card || 0)}</div>
+    `;
+    if (dom.receiptPreview) dom.receiptPreview.innerHTML = html;
+    if (dom.printArea) dom.printArea.innerHTML = html;
+    openDialog(dom.dlgReceipt);
+  }
+
+  async function submitShiftClose() {
+    const { counts } = readDenomCounts('shclose-denom-grid');
+    const counted_cash = Math.max(0, Math.round(Number(document.getElementById('shclose-cash')?.value) || 0));
+    const note = (document.getElementById('shclose-note')?.value || '').trim();
+    const prevLive = state.currentShiftLive || {};
+    const prevExpected = Number(prevLive.expected_cash ?? 0);
+    const btn = document.getElementById('btn-confirm-shift-close');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await HV.post('/api/admin/shifts/close', {
+        counted_cash,
+        denominations: Object.keys(counts).length ? counts : undefined,
+        note,
+      });
+      closeDialog(document.getElementById('dlg-shift-close'));
+      closeDialog(dom.dlgShift);
+      const closedShift = (res && res.shift) || state.currentShift;
+      const variance = Number(res?.variance ?? (counted_cash - prevExpected));
+      printZReport80mm(closedShift, prevLive, counted_cash, variance);
+      state.currentShift = null;
+      state.currentShiftLive = null;
+      HV.toast('Đã chốt ca & tạo báo cáo Z-Report!', 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể chốt ca thu ngân', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -1540,7 +2003,11 @@
       }
       renderAll();
       loadPosBootstrap();
-      HV.toast('Thanh toán thành công!', 'success');
+      if (res && res.drawer && res.drawer.kick_recommended) {
+        HV.toast(`Thanh toán tiền mặt thành công! Mở két · ESC/POS ${res.drawer.escpos_hex || '1B 70 00 19 FA'}`, 'success', 4200);
+      } else {
+        HV.toast('Thanh toán thành công!', 'success');
+      }
     } catch (err) {
       if (err && err.code === 'UNSERVED_ITEMS') {
         dom.checkoutUnservedBox.hidden = false;
@@ -1714,6 +2181,21 @@
     }
   }
 
+  const INV_STATUS_META = Object.freeze({
+    paid: { label: 'Đã TT', cls: 'is-paid' },
+    adjusted: { label: 'Đã điều chỉnh', cls: 'is-adjusted' },
+    refunded: { label: 'Hoàn tiền', cls: 'is-refunded' },
+    voided: { label: 'Đã huỷ', cls: 'is-voided' },
+  });
+
+  const ADJ_KIND_LABELS = Object.freeze({
+    discount_adjust: 'Giảm giá bù / Sửa tổng',
+    method_change: 'Đổi PT thanh toán',
+    partial_refund: 'Hoàn tiền một phần',
+    full_refund: 'Hoàn tiền toàn bộ',
+    void_paid: 'Huỷ HĐ đã TT',
+  });
+
   async function openHistoryDialog() {
     openDialog(dom.dlgHistory);
     dom.historyList.innerHTML = '<div class="hv-empty">Đang tải danh sách hoá đơn…</div>';
@@ -1729,9 +2211,9 @@
           <thead>
             <tr>
               <th>Mã HĐ</th>
-              <th>Thời gian</th>
+              <th>Giờ</th>
               <th>Bàn</th>
-              <th>PTTT</th>
+              <th>PTTT / TT</th>
               <th class="is-right">Tổng thu</th>
               <th></th>
             </tr>
@@ -1739,20 +2221,33 @@
           <tbody>
             ${invoices
               .slice(0, 30)
-              .map(
-                (inv) => `
+              .map((inv) => {
+                const stKey = String(inv.status || 'paid').toLowerCase();
+                const stMeta = INV_STATUS_META[stKey] || INV_STATUS_META.paid;
+                const displayTotal = Number(inv.adjusted_total ?? inv.grand_total ?? 0);
+                const refunded = Number(inv.refunded_total || 0);
+                return `
               <tr>
                 <td><strong>${esc(inv.invoice_code)}</strong></td>
-                <td>${esc(HV.formatTime(inv.paid_at))}</td>
+                <td class="hv-num">${esc(HV.formatTime(inv.paid_at))}</td>
                 <td>${esc(inv.table_code === 'MV' ? 'Mang về' : 'Bàn ' + inv.table_code)}</td>
-                <td>${esc(HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method)}</td>
-                <td class="is-right">${HV.vnd(inv.grand_total)}</td>
+                <td>
+                  <div>${esc(HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method)}</div>
+                  <span class="pos-inv-status-pill ${stMeta.cls}">${esc(stMeta.label)}</span>
+                </td>
                 <td class="is-right">
-                  <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-reprint-inv="${inv.id}">Xem / In</button>
+                  <strong>${HV.vnd(displayTotal)}</strong>
+                  ${refunded > 0 ? `<div class="hv-muted" style="font-size:0.7rem;">Hoàn: ${HV.vnd(refunded)}</div>` : ''}
+                </td>
+                <td class="is-right">
+                  <div class="pos-hist-actions">
+                    <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-reprint-inv="${inv.id}">Xem / In</button>
+                    <button type="button" class="hv-btn hv-btn-sm hv-btn-danger" data-adjust-inv="${inv.id}">Điều chỉnh / Hoàn</button>
+                  </div>
                 </td>
               </tr>
-            `
-              )
+            `;
+              })
               .join('')}
           </tbody>
         </table>
@@ -1763,6 +2258,193 @@
         return;
       }
       dom.historyList.innerHTML = `<div class="hv-empty">${esc(err.message)}</div>`;
+    }
+  }
+
+  function syncAdjModeUi() {
+    const mode = state.adjMode || 'discount_adjust';
+    document.querySelectorAll('#invadj-mode-btns [data-adj-kind]').forEach((b) => {
+      b.classList.toggle('is-active', b.getAttribute('data-adj-kind') === mode);
+    });
+    const pDisc = document.getElementById('invadj-pane-discount');
+    const pMeth = document.getElementById('invadj-pane-method');
+    const pRef = document.getElementById('invadj-pane-refund');
+    const pVoid = document.getElementById('invadj-pane-void');
+    if (pDisc) pDisc.hidden = mode !== 'discount_adjust';
+    if (pMeth) pMeth.hidden = mode !== 'method_change';
+    if (pRef) pRef.hidden = mode !== 'partial_refund' && mode !== 'full_refund';
+    if (pVoid) pVoid.hidden = mode !== 'void_paid';
+  }
+
+  async function openInvoiceAdjustModal(invId) {
+    const dlg = document.getElementById('dlg-invoice-adjust');
+    if (!dlg) return;
+    try {
+      const [invRes, adjRes] = await Promise.all([
+        HV.get(`/api/invoices/${encodeURIComponent(invId)}`),
+        HV.get(`/api/admin/invoices/${encodeURIComponent(invId)}/adjustments`).catch(() => ({ adjustments: [] })),
+      ]);
+      const inv = (invRes && invRes.invoice) || invRes;
+      if (!inv || !inv.id) {
+        HV.toast('Không tìm thấy thông tin hoá đơn', 'error');
+        return;
+      }
+      state.adjInvoice = inv;
+      state.adjMode = 'discount_adjust';
+      const origTotal = Number(inv.grand_total || 0);
+      const curTotal = Number(inv.adjusted_total ?? origTotal);
+      const refunded = Number(inv.refunded_total || 0);
+      const refundable = Math.max(0, origTotal - refunded);
+
+      document.getElementById('invadj-summary').innerHTML = `
+        <div class="pos-shift-formula-title">Hoá đơn ${esc(inv.invoice_code)} · ${esc(inv.table_code === 'MV' ? 'Mang về' : 'Bàn ' + inv.table_code)}</div>
+        <div class="pos-formula-rows">
+          <div class="pos-formula-row"><span>Tổng gốc:</span><strong>${HV.vnd(origTotal)}</strong></div>
+          <div class="pos-formula-row"><span>Tổng sau điều chỉnh:</span><strong>${HV.vnd(curTotal)}</strong></div>
+          <div class="pos-formula-row"><span>Đã hoàn / Còn hoàn được:</span><strong>${HV.vnd(refunded)} / ${HV.vnd(refundable)}</strong></div>
+          <div class="pos-formula-row"><span>Phương thức hiện tại:</span><strong>${esc(HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method)}</strong></div>
+        </div>
+      `;
+      document.getElementById('invadj-new-method').value = inv.payment_method || 'cash';
+      document.getElementById('invadj-refund-amt').value = String(refundable);
+      document.getElementById('invadj-reason').value = '';
+      syncAdjModeUi();
+
+      const histEl = document.getElementById('invadj-history');
+      const adjList = Array.isArray(adjRes?.adjustments) ? adjRes.adjustments : Array.isArray(adjRes?.items) ? adjRes.items : [];
+      if (histEl) {
+        if (adjList.length === 0) {
+          histEl.hidden = true;
+          histEl.innerHTML = '';
+        } else {
+          histEl.hidden = false;
+          histEl.innerHTML = `
+            <span class="hv-label">Lịch sử điều chỉnh (${adjList.length})</span>
+            ${adjList
+              .map(
+                (a) => `<div class="pos-adj-hist-item">
+                  <strong>${esc(ADJ_KIND_LABELS[a.kind] || a.kind)}</strong> · ${esc(HV.formatDateTime(a.created_at))}
+                  <div>${HV.vnd(a.before_total)} → <strong>${HV.vnd(a.after_total)}</strong>${Number(a.refund_amount) > 0 ? ` · Hoàn ${HV.vnd(a.refund_amount)}` : ''}</div>
+                  <div class="hv-muted">Lý do: ${esc(a.reason || '—')} · NV: ${esc(a.actor_name || a.actor_code || '—')}${a.authorizer_name ? ' · Duyệt: ' + esc(a.authorizer_name) : ''}</div>
+                </div>`
+              )
+              .join('')}
+          `;
+        }
+      }
+      openDialog(dlg);
+    } catch (err) {
+      HV.toast(err.message || 'Không thể tải dữ liệu điều chỉnh hoá đơn', 'error');
+    }
+  }
+
+  function printCreditNote80mm(inv, adj) {
+    const rName = state.settings.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT';
+    const html = `
+      <div class="rcp-header">
+        <div class="rcp-brand">${esc(rName)}</div>
+        <div class="rcp-title">PHIẾU ĐIỀU CHỈNH / CREDIT NOTE</div>
+        <div>HĐ gốc: ${esc(inv?.invoice_code || '')}</div>
+      </div>
+      <div class="rcp-meta">
+        <div>Loại: ${esc(ADJ_KIND_LABELS[adj?.kind] || adj?.kind || '')}</div>
+        <div>Lúc: ${esc(HV.formatDateTime(adj?.created_at || new Date().toISOString()))}</div>
+        <div>Người lập: ${esc(adj?.actor_name || '—')}</div>
+        <div>Duyệt: ${esc(adj?.authorizer_name || adj?.actor_name || '—')}</div>
+      </div>
+      <div class="rcp-totals">
+        <div class="rcp-row"><span>Tổng trước sửa:</span><span>${HV.vnd(adj?.before_total ?? inv?.grand_total ?? 0)}</span></div>
+        <div class="rcp-row is-grand"><span>Tổng sau sửa:</span><span>${HV.vnd(adj?.after_total ?? 0)}</span></div>
+        ${Number(adj?.refund_amount) > 0 ? `<div class="rcp-row"><span>Số tiền hoàn (${esc(HV.PAYMENT_LABELS[adj.refund_method] || adj.refund_method || '')}):</span><span>${HV.vnd(adj.refund_amount)}</span></div>` : ''}
+        ${adj?.before_method && adj?.after_method && adj.before_method !== adj.after_method ? `<div class="rcp-row"><span>Đổi PTTT:</span><span>${esc(HV.PAYMENT_LABELS[adj.before_method] || adj.before_method)} → ${esc(HV.PAYMENT_LABELS[adj.after_method] || adj.after_method)}</span></div>` : ''}
+      </div>
+      <div class="rcp-footer">Lý do: ${esc(adj?.reason || '—')}</div>
+    `;
+    if (dom.receiptPreview) dom.receiptPreview.innerHTML = html;
+    if (dom.printArea) dom.printArea.innerHTML = html;
+    openDialog(dom.dlgReceipt);
+  }
+
+  async function submitInvoiceAdjust() {
+    const inv = state.adjInvoice;
+    if (!inv) return;
+    const kind = state.adjMode || 'discount_adjust';
+    const reason = (document.getElementById('invadj-reason')?.value || '').trim();
+    if (reason.length < 3) {
+      HV.toast('Lý do điều chỉnh phải có ít nhất 3 ký tự', 'warn');
+      return;
+    }
+
+    const basePayload = { kind, reason };
+    if (kind === 'discount_adjust') {
+      basePayload.discount_type = document.getElementById('invadj-disc-type')?.value || 'percent';
+      basePayload.discount_value = Number(document.getElementById('invadj-disc-val')?.value) || 0;
+    } else if (kind === 'method_change') {
+      basePayload.new_method = document.getElementById('invadj-new-method')?.value || 'cash';
+    } else if (kind === 'partial_refund' || kind === 'full_refund') {
+      const amt = Math.round(Number(document.getElementById('invadj-refund-amt')?.value) || 0);
+      if (kind === 'partial_refund' && amt <= 0) {
+        HV.toast('Số tiền hoàn phải lớn hơn 0', 'warn');
+        return;
+      }
+      basePayload.refund_amount = amt;
+      basePayload.refund_method = document.getElementById('invadj-refund-method')?.value || 'cash';
+    }
+
+    const overrideReason = `${ADJ_KIND_LABELS[kind] || kind} HĐ ${inv.invoice_code} — ${reason}`;
+    const overridePin = await ensureOverrideIfNeeded(overrideReason);
+    if (overridePin === false) return;
+
+    const sendAdj = async (pinToUse) => {
+      const payload = Object.assign({}, basePayload);
+      if (pinToUse) payload.override_pin = pinToUse;
+      return HV.post(`/api/admin/invoices/${encodeURIComponent(inv.id)}/adjust`, payload);
+    };
+
+    const btn = document.getElementById('btn-confirm-invadj');
+    if (btn) btn.disabled = true;
+    try {
+      let res;
+      try {
+        res = await sendAdj(overridePin);
+      } catch (err) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overridePin && HV.requestManagerOverride) {
+          const ov = await HV.requestManagerOverride(overrideReason);
+          if (!ov || !ov.ok) return;
+          res = await sendAdj(ov.pin);
+        } else {
+          throw err;
+        }
+      }
+      closeDialog(document.getElementById('dlg-invoice-adjust'));
+      closeDialog(dom.dlgHistory);
+      printCreditNote80mm(res?.invoice || inv, res?.adjustment || basePayload);
+      HV.toast('Đã điều chỉnh hoá đơn & lập Credit Note!', 'success');
+    } catch (err) {
+      HV.toast(err.message || 'Không thể điều chỉnh hoá đơn', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handlePosQrApproval(orderId, action) {
+    try {
+      const endpoint = action === 'approve'
+        ? `/api/orders/${encodeURIComponent(orderId)}/approve-qr`
+        : `/api/orders/${encodeURIComponent(orderId)}/reject-qr`;
+      const res = await HV.post(endpoint, {});
+      state.pendingApprovals = state.pendingApprovals.filter((o) => Number(o.id) !== Number(orderId));
+      if (res && res.order && res.order.status === 'open') {
+        upsertOpenOrder(res.order);
+      }
+      renderAll();
+      HV.toast(
+        action === 'approve' ? 'Đã duyệt đơn QR chuyển vào Bếp!' : 'Đã từ chối đơn QR nghi spam.',
+        action === 'approve' ? 'success' : 'info'
+      );
+    } catch (err) {
+      HV.toast(err.message || 'Không thể xử lý duyệt đơn QR', 'error');
+      await loadPosBootstrap();
     }
   }
 
@@ -1979,6 +2661,11 @@
       else HV.toast('Vui lòng chọn bàn có đơn mở để thanh toán', 'warn');
       return;
     }
+    if (e.key === 'F9') {
+      e.preventDefault();
+      openNoSaleDrawerModal();
+      return;
+    }
     if (!isTyping && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === '?') {
       e.preventDefault();
       togglePosShortcuts();
@@ -2183,10 +2870,94 @@
       } catch (err) {
         HV.toast(err.message || 'Không thể tải hoá đơn', 'error');
       }
+      return;
+    }
+
+    const adjBtn = e.target.closest('[data-adjust-inv]');
+    if (adjBtn) {
+      openInvoiceAdjustModal(adjBtn.getAttribute('data-adjust-inv'));
+      return;
+    }
+
+    const appQrBtn = e.target.closest('[data-approve-qr]');
+    if (appQrBtn) {
+      handlePosQrApproval(appQrBtn.getAttribute('data-approve-qr'), 'approve');
+      return;
+    }
+
+    const rejQrBtn = e.target.closest('[data-reject-qr]');
+    if (rejQrBtn) {
+      handlePosQrApproval(rejQrBtn.getAttribute('data-reject-qr'), 'reject');
     }
   });
 
+  /* ---------------- Wave-6 Cash Register & Invoice Adjust Listeners ---------------- */
+  document.getElementById('shopen-label-chips')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-shopen-lbl]');
+    if (b) document.getElementById('shopen-label').value = b.getAttribute('data-shopen-lbl') || '';
+  });
+  document.getElementById('shopen-denom-grid')?.addEventListener('input', () => {
+    const { total } = readDenomCounts('shopen-denom-grid');
+    document.getElementById('shopen-denom-total').textContent = HV.vnd(total);
+    document.getElementById('shopen-cash').value = String(total);
+  });
+  document.getElementById('btn-confirm-shift-open')?.addEventListener('click', submitShiftOpen);
+
+  document.getElementById('cmov-kind-seg')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cmov-kind]');
+    if (!b) return;
+    state.cmovKind = b.getAttribute('data-cmov-kind') || 'cash_in';
+    document.querySelectorAll('#cmov-kind-seg [data-cmov-kind]').forEach((el) => {
+      el.classList.toggle('is-active', el === b);
+    });
+  });
+  document.getElementById('cmov-quick-chips')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cmov-amt]');
+    if (b) document.getElementById('cmov-amount').value = b.getAttribute('data-cmov-amt') || '';
+  });
+  document.getElementById('btn-confirm-cmov')?.addEventListener('click', submitCashMovement);
+
+  document.getElementById('drw-reason-chips')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-drw-lbl]');
+    if (b) document.getElementById('drw-reason').value = b.getAttribute('data-drw-lbl') || '';
+  });
+  document.getElementById('btn-confirm-open-drawer')?.addEventListener('click', submitNoSaleDrawer);
+
+  document.getElementById('shclose-denom-grid')?.addEventListener('input', () => {
+    const { total } = readDenomCounts('shclose-denom-grid');
+    document.getElementById('shclose-denom-total').textContent = HV.vnd(total);
+    document.getElementById('shclose-cash').value = String(total);
+    updateCloseVarianceUi();
+  });
+  document.getElementById('shclose-cash')?.addEventListener('input', updateCloseVarianceUi);
+  document.getElementById('btn-confirm-shift-close')?.addEventListener('click', submitShiftClose);
+
+  document.getElementById('invadj-mode-btns')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-adj-kind]');
+    if (!b) return;
+    state.adjMode = b.getAttribute('data-adj-kind') || 'discount_adjust';
+    syncAdjModeUi();
+  });
+  document.getElementById('btn-invadj-full-refund')?.addEventListener('click', () => {
+    if (!state.adjInvoice) return;
+    const orig = Number(state.adjInvoice.grand_total || 0);
+    const refunded = Number(state.adjInvoice.refunded_total || 0);
+    document.getElementById('invadj-refund-amt').value = String(Math.max(0, orig - refunded));
+  });
+  document.getElementById('btn-confirm-invadj')?.addEventListener('click', submitInvoiceAdjust);
+
+  function posNotify(kind, title, body) {
+    if (HV.notifications && typeof HV.notifications.notify === 'function') {
+      HV.notifications.notify({ kind, title, body, toast: false });
+    } else {
+      HV.playChime(kind);
+    }
+  }
+
   /* ---------------- WebSocket Sync (Auth-Gated) ---------------- */
+  if (HV.notifications && typeof HV.notifications.mountAudioControls === 'function') {
+    HV.notifications.mountAudioControls(dom.soundBtn, { sampleKind: 'payment' });
+  }
   (async function bootPos() {
     if (HV.auth && typeof HV.auth.requireRole === 'function') {
       await HV.auth.requireRole(['cashier', 'manager']);
@@ -2221,9 +2992,24 @@
               .catch(() => {});
           }
         },
+        'qr:approval_needed'(payload) {
+          const ord = (payload && payload.order) || payload;
+          if (ord && ord.id) {
+            upsertPendingApproval(ord);
+            posNotify('approval', 'Cần duyệt đơn QR', `Bàn ${ord.table_code || '—'} đang chờ xác nhận`);
+            renderAlertsStrip();
+          } else {
+            loadPosBootstrap();
+          }
+        },
         'order:created'(payload) {
           if (payload && payload.order) {
-            upsertOpenOrder(payload.order);
+            if (orderNeedsQrApproval(payload.order)) {
+              upsertPendingApproval(payload.order);
+              posNotify('approval', 'Cần duyệt đơn QR', `Bàn ${payload.order.table_code || '—'} đang chờ xác nhận`);
+            } else {
+              upsertOpenOrder(payload.order);
+            }
             renderAll();
           } else {
             loadPosBootstrap();
@@ -2231,6 +3017,7 @@
         },
         'order:updated'(payload) {
           if (payload && payload.order) {
+            upsertPendingApproval(payload.order);
             upsertOpenOrder(payload.order);
             renderAll();
           } else {
@@ -2251,7 +3038,12 @@
             const idx = state.alerts.findIndex((x) => Number(x.id) === Number(al.id));
             if (idx >= 0) state.alerts[idx] = al;
             else state.alerts.push(al);
-            if (al.type === 'request_bill') HV.playChime('alert');
+            const isBill = al.type === 'request_bill';
+            posNotify(
+              isBill ? 'payment' : 'alert',
+              isBill ? 'Khách gọi thanh toán' : 'Khách gọi nhân viên',
+              `Bàn ${al.table_code || '—'}${al.message ? ' · ' + al.message : ''}`
+            );
             renderAlertsStrip();
           }
         },
@@ -2284,6 +3076,9 @@
         },
         'invoice:paid'(payload) {
           if (payload && payload.orderId) {
+            state.pendingApprovals = state.pendingApprovals.filter(
+              (o) => Number(o.id) !== Number(payload.orderId)
+            );
             if (payload.remainingOrder && payload.remainingOrder.status === 'open') {
               upsertOpenOrder(payload.remainingOrder);
             } else {
@@ -2294,6 +3089,16 @@
             renderAll();
           } else {
             loadPosBootstrap();
+          }
+        },
+        'shifts:updated'() {
+          if (dom.dlgShift && dom.dlgShift.open) {
+            openShiftModal();
+          }
+        },
+        'invoices:updated'() {
+          if (dom.dlgHistory && dom.dlgHistory.open) {
+            openHistoryDialog();
           }
         },
         'settings:updated'(payload) {

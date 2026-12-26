@@ -1,0 +1,44 @@
+# ==============================================================================
+# Hương Việt POS — Dual-Plane Caddyfile (Caddy v2)
+# ==============================================================================
+# Public storefront -> 127.0.0.1:8080 (Cloudflare Tunnel or automatic HTTPS)
+# Internal ops      -> 127.0.0.1:8081 (Tailscale / WireGuard / LAN ONLY)
+
+{
+	admin off
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+# 1. Public Storefront & QR Menu/Ordering
+order.huongviet.example {
+	encode gzip zstd
+
+	@blocked_internal {
+		path_regexp ^/(kitchen|bep|hall|pos|thanh-toan|admin|quan-tri|clock|cham-cong)(/|$)
+		path_regexp ^/(kitchen|hall|pos|admin|clock)\.(html|css|js)$
+		path_regexp ^/api/(auth|admin|staff|shifts|reports|invoices|drawer)(/|$)
+		path_regexp ^/api/orders/[^/]+/(approve-qr|reject-qr)$
+	}
+	respond @blocked_internal "Not Found" 404
+
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+
+# 2. Internal Ops Plane (KDS, Hall, POS, Admin, Time Clock)
+# Restrict via LAN / Tailscale / WireGuard CIDRs — never expose publicly!
+ops.huongviet.internal {
+	encode gzip zstd
+
+	@external not remote_ip 127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+	respond @external "Not Found" 404
+
+	reverse_proxy 127.0.0.1:8081 {
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

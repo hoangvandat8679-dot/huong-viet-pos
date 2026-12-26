@@ -8,6 +8,8 @@
    ========================================================================== */
 
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const SESSION_COOKIE_NAME = 'hv_session';
 const SCRYPT_KEYLEN = 64;
@@ -477,6 +479,124 @@ function hasRole(role, allowedRoles) {
   return false;
 }
 
+const DEFAULT_QR_SECRET_FILE = path.join(__dirname, '..', '..', 'data', '.qr_secret');
+let qrSecretFilePath = DEFAULT_QR_SECRET_FILE;
+let cachedFileSecretPath = null;
+let cachedFileSecretValue = null;
+let cachedMemorySecret = null;
+let lastQrSecretSource = 'file';
+
+/**
+ * Configures the file path used to persist the auto-generated QR HMAC secret (0o600).
+ * Pass null to keep the secret purely in memory (useful for ephemeral :memory: tests).
+ */
+function setQrSecretFile(filePath) {
+  const next = filePath === null ? null : String(filePath || '').trim() || DEFAULT_QR_SECRET_FILE;
+  if (next !== qrSecretFilePath) {
+    qrSecretFilePath = next;
+    cachedFileSecretPath = null;
+    cachedFileSecretValue = null;
+  }
+}
+
+/**
+ * Returns the active QR HMAC secret source ('env' | 'file' | 'memory').
+ */
+function getQrSecretSource() {
+  if (typeof process.env.HV_QR_SECRET === 'string' && process.env.HV_QR_SECRET.trim().length > 0) {
+    return 'env';
+  }
+  return lastQrSecretSource;
+}
+
+/**
+ * Returns the HMAC secret used to sign table QR tokens.
+ * Priority: HV_QR_SECRET env var -> persisted 0o600 secret file -> in-memory random 32B hex.
+ */
+function getQrSecret() {
+  const envSecret = process.env.HV_QR_SECRET;
+  if (typeof envSecret === 'string' && envSecret.trim().length > 0) {
+    lastQrSecretSource = 'env';
+    return envSecret.trim();
+  }
+
+  if (!qrSecretFilePath) {
+    if (!cachedMemorySecret) {
+      cachedMemorySecret = crypto.randomBytes(32).toString('hex');
+    }
+    lastQrSecretSource = 'memory';
+    return cachedMemorySecret;
+  }
+
+  if (cachedFileSecretPath === qrSecretFilePath && cachedFileSecretValue) {
+    lastQrSecretSource = 'file';
+    return cachedFileSecretValue;
+  }
+
+  try {
+    if (fs.existsSync(qrSecretFilePath)) {
+      const existing = fs.readFileSync(qrSecretFilePath, 'utf8').trim();
+      if (existing.length >= 32) {
+        cachedFileSecretPath = qrSecretFilePath;
+        cachedFileSecretValue = existing;
+        lastQrSecretSource = 'file';
+        return existing;
+      }
+    }
+  } catch (_) {}
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.mkdirSync(path.dirname(qrSecretFilePath), { recursive: true });
+    fs.writeFileSync(qrSecretFilePath, `${generated}\n`, { encoding: 'utf8', mode: 0o600 });
+    try {
+      fs.chmodSync(qrSecretFilePath, 0o600);
+    } catch (_) {}
+    cachedFileSecretPath = qrSecretFilePath;
+    cachedFileSecretValue = generated;
+    lastQrSecretSource = 'file';
+    return generated;
+  } catch (_) {
+    if (!cachedMemorySecret) {
+      cachedMemorySecret = generated;
+    }
+    lastQrSecretSource = 'memory';
+    return cachedMemorySecret;
+  }
+}
+
+/**
+ * Signs a table QR token using HMAC-SHA256 truncated to 16 base64url chars (96 bits).
+ */
+function signTableQrToken(tableCode, version = 1) {
+  const code = String(tableCode || '').trim().toUpperCase();
+  const ver = Math.max(1, Math.floor(Number(version) || 1));
+  const payload = `table:${code}:v${ver}`;
+  return crypto
+    .createHmac('sha256', getQrSecret())
+    .update(payload, 'utf8')
+    .digest('base64url')
+    .slice(0, 16);
+}
+
+/**
+ * Verifies a table QR token in constant time. Never throws on malformed input.
+ */
+function verifyTableQrToken(tableCode, token, version = 1) {
+  try {
+    if (typeof token !== 'string' || token.length !== 16) return false;
+    const code = String(tableCode || '').trim();
+    if (!code) return false;
+    const expected = signTableQrToken(code, version);
+    const a = Buffer.from(token, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || a.length !== 16) return false;
+    return crypto.timingSafeEqual(a, b);
+  } catch (_) {
+    return false;
+  }
+}
+
 module.exports = {
   SESSION_COOKIE_NAME,
   CONTENT_SECURITY_POLICY,
@@ -498,4 +618,9 @@ module.exports = {
   sanitizeSpreadsheetCell,
   normalizeRole,
   hasRole,
+  setQrSecretFile,
+  getQrSecret,
+  getQrSecretSource,
+  signTableQrToken,
+  verifyTableQrToken,
 };

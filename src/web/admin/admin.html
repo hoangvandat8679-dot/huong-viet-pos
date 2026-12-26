@@ -381,8 +381,10 @@
               </label>
               <div class="hv-chips" id="ledger-status-chips" role="group" aria-label="Lọc trạng thái hoá đơn">
                 <button type="button" class="hv-chip is-active" data-inv-status="all" aria-pressed="true">Tất cả</button>
-                <button type="button" class="hv-chip" data-inv-status="paid" aria-pressed="false">Đã thanh toán</button>
-                <button type="button" class="hv-chip" data-inv-status="cancelled" aria-pressed="false">Đã hủy</button>
+                <button type="button" class="hv-chip" data-inv-status="paid" aria-pressed="false">Đã TT</button>
+                <button type="button" class="hv-chip" data-inv-status="adjusted" aria-pressed="false">Đã điều chỉnh</button>
+                <button type="button" class="hv-chip" data-inv-status="refunded" aria-pressed="false">Hoàn tiền</button>
+                <button type="button" class="hv-chip" data-inv-status="voided" aria-pressed="false">Đã huỷ</button>
               </div>
               <select id="ledger-method-filter" class="hv-select hv-input-sm adm-compact-select" aria-label="Lọc phương thức thanh toán">
                 <option value="all">Mọi hình thức TT</option>
@@ -418,7 +420,7 @@
             <div class="adm-subpanel">
               <div class="adm-subpanel-head">
                 <h3>Lịch sử chốt ca thu ngân</h3>
-                <span class="adm-muted-sm">Đối chiếu tiền két dự kiến và thực tế đếm được</span>
+                <span class="adm-muted-sm">Đầu ca + Thu mặt + Thu thêm − Chi vặt − Nộp két − Hoàn mặt = Dự kiến két</span>
               </div>
               <div class="adm-table-wrap">
                 <table class="adm-data-table" aria-label="Lịch sử chốt ca">
@@ -427,8 +429,9 @@
                       <th>Ca / Thu ngân</th>
                       <th>Giờ mở – đóng</th>
                       <th class="is-num">Số HĐ</th>
-                      <th class="is-num">Tiền đầu ca</th>
-                      <th class="is-num">Tiền mặt</th>
+                      <th class="is-num">Đầu ca</th>
+                      <th class="is-num">Thu mặt</th>
+                      <th class="is-num">Thu/Chi/Nộp/Hoàn</th>
                       <th class="is-num">CK / Thẻ</th>
                       <th class="is-num">Dự kiến két</th>
                       <th class="is-num">Thực đếm</th>
@@ -439,10 +442,43 @@
                 </table>
               </div>
             </div>
+
+            <div class="adm-subpanel">
+              <div class="adm-subpanel-head">
+                <h3>Lịch sử mở két tiền (Drawer Events)</h3>
+                <button type="button" id="btn-refresh-drawer-events" class="hv-btn hv-btn-sm hv-btn-outline">Làm mới</button>
+              </div>
+              <div class="adm-table-wrap adm-table-compact">
+                <table class="adm-data-table" aria-label="Lịch sử mở két tiền">
+                  <thead>
+                    <tr>
+                      <th>Thời gian</th>
+                      <th>Loại sự kiện</th>
+                      <th>Người thao tác</th>
+                      <th>Người duyệt</th>
+                      <th>Chế độ / Hex</th>
+                      <th>Lý do</th>
+                    </tr>
+                  </thead>
+                  <tbody id="drawer-events-tbody"></tbody>
+                </table>
+              </div>
+            </div>
           </div>
 
           <!-- Sub-tab: Nhật ký & Bảo mật (Audit Trail & Anomaly Alerts) -->
           <div id="inv-pane-audit" class="adm-subpane" hidden>
+            <div id="audit-posture-card" class="adm-posture-panel">
+              <div class="adm-subpanel-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <h3>Tình trạng Cách ly mạng &amp; Cấu hình Bảo mật</h3>
+                  <span id="posture-mode-badge" class="adm-status-pill st-info">Đang kiểm tra…</span>
+                </div>
+                <button type="button" id="btn-refresh-posture" class="hv-btn hv-btn-sm hv-btn-outline">Làm mới</button>
+              </div>
+              <div id="audit-posture-grid" class="adm-health-grid"></div>
+            </div>
+
             <div id="audit-anomalies-card" class="adm-anomaly-panel">
               <div class="adm-subpanel-head">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -1059,6 +1095,9 @@
               </p>
             </div>
             <div class="adm-head-actions">
+              <button type="button" id="btn-rotate-all-qr" class="hv-btn hv-btn-outline">
+                Xoay tất cả QR
+              </button>
               <button type="button" id="btn-print-all-qr" class="hv-btn hv-btn-outline">
                 <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8" rx="1"/></svg>
                 In tất cả mã QR
@@ -1222,6 +1261,68 @@
                   <div class="adm-form-field">
                     <label for="set-bank-holder" class="hv-label">Tên chủ tài khoản</label>
                     <input type="text" id="set-bank-holder" class="hv-input" placeholder="CONG TY TNHH HUONG VIET">
+                  </div>
+                </div>
+              </div>
+
+              <div class="adm-subpanel">
+                <div class="adm-subpanel-head">
+                  <h3>Két tiền &amp; Máy in ESC/POS (RJ11/RJ12)</h3>
+                  <button type="button" id="btn-test-drawer-pulse" class="hv-btn hv-btn-sm hv-btn-outline">Kiểm tra xung mở két</button>
+                </div>
+                <div class="adm-form-row2">
+                  <div class="adm-form-field">
+                    <label for="set-drawer-mode" class="hv-label">Chế độ phần cứng két tiền</label>
+                    <select id="set-drawer-mode" class="hv-select">
+                      <option value="manual_box">Hộp tiền thủ công (Không tự bật)</option>
+                      <option value="escpos_lan">Máy in nhiệt LAN (TCP 9100 / RJ11)</option>
+                    </select>
+                  </div>
+                  <div class="adm-form-field">
+                    <label for="set-drawer-pin" class="hv-label">Chân DK RJ11/RJ12</label>
+                    <select id="set-drawer-pin" class="hv-select">
+                      <option value="0">Pin 2 (Mặc định m=0)</option>
+                      <option value="1">Pin 5 (m=1)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="adm-form-row2">
+                  <div class="adm-form-field">
+                    <label for="set-drawer-host" class="hv-label">IP máy in nhiệt LAN</label>
+                    <input type="text" id="set-drawer-host" class="hv-input hv-num" placeholder="192.168.1.200">
+                  </div>
+                  <div class="adm-form-field">
+                    <label for="set-drawer-port" class="hv-label">Cổng TCP (RAW)</label>
+                    <input type="number" id="set-drawer-port" class="hv-input hv-num" min="1" max="65535" value="9100">
+                  </div>
+                </div>
+                <div id="drawer-test-result" class="adm-inline-hint hv-num" hidden></div>
+              </div>
+
+              <div class="adm-subpanel">
+                <div class="adm-subpanel-head"><h3>Bảo mật Gọi món QR</h3></div>
+                <div class="adm-form-row2">
+                  <div class="adm-form-field">
+                    <label for="set-qr-mode" class="hv-label">Chế độ bảo vệ mã QR bàn</label>
+                    <select id="set-qr-mode" class="hv-select">
+                      <option value="signed">Bắt buộc QR ký HMAC (Khuyên dùng)</option>
+                      <option value="approval_queue">Hàng đợi duyệt đơn QR (Nhân viên duyệt)</option>
+                      <option value="open_demo">Mở demo LAN (Không khuyên dùng thực tế)</option>
+                    </select>
+                  </div>
+                  <div class="adm-form-field">
+                    <label for="set-qr-threshold" class="hv-label">Ngưỡng tổng tiền phải duyệt (VNĐ)</label>
+                    <input type="number" id="set-qr-threshold" class="hv-input hv-num" min="0" step="50000" value="1500000">
+                  </div>
+                </div>
+                <div class="adm-form-row2">
+                  <div class="adm-form-field">
+                    <label for="set-qr-max-items" class="hv-label">Tối đa số dòng món / lượt gọi QR</label>
+                    <input type="number" id="set-qr-max-items" class="hv-input hv-num" min="1" max="100" value="20">
+                  </div>
+                  <div class="adm-form-field">
+                    <label for="set-qr-max-qty" class="hv-label">Tối đa số lượng / mỗi món</label>
+                    <input type="number" id="set-qr-max-qty" class="hv-input hv-num" min="1" max="50" value="10">
                   </div>
                 </div>
               </div>
@@ -1971,6 +2072,85 @@
       <div class="adm-dialog-foot">
         <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-adm-promo">Huỷ</button>
         <button type="button" id="btn-submit-promo" class="hv-btn hv-btn-gold">Lưu voucher</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DIALOG 13: POST-PAYMENT INVOICE ADJUSTMENT -->
+  <dialog id="dlg-admin-invoice-adjust" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-inv-adj-title-adm">
+    <form id="form-admin-invoice-adjust" class="adm-dialog-box" autocomplete="off">
+      <div class="adm-dialog-head">
+        <h2 id="dlg-inv-adj-title-adm">Điều chỉnh / Hoàn hoá đơn đã thu</h2>
+        <button type="button" class="hv-icon-btn" data-close-dialog="dlg-admin-invoice-adjust" aria-label="Đóng">✕</button>
+      </div>
+      <div class="adm-dialog-body">
+        <input type="hidden" id="adm-inv-adj-id" value="">
+        <div id="adm-inv-adj-summary" class="adm-callout-teal"></div>
+
+        <div class="adm-form-field">
+          <label for="adm-inv-adj-kind" class="hv-label">Loại điều chỉnh</label>
+          <select id="adm-inv-adj-kind" class="hv-select">
+            <option value="discount_adjust">Áp mã giảm giá bù / Điều chỉnh tổng tiền</option>
+            <option value="method_change">Đổi phương thức thanh toán</option>
+            <option value="partial_refund">Hoàn tiền một phần</option>
+            <option value="full_refund">Hoàn tiền toàn bộ phần còn lại</option>
+            <option value="void_paid">Huỷ hoá đơn đã thanh toán</option>
+          </select>
+        </div>
+
+        <div id="adm-inv-adj-discount-wrap" class="adm-form-row2">
+          <div class="adm-form-field">
+            <label for="adm-inv-adj-disc-type" class="hv-label">Kiểu giảm bù</label>
+            <select id="adm-inv-adj-disc-type" class="hv-select">
+              <option value="amount">Giảm tiền mặt (VNĐ)</option>
+              <option value="percent">Giảm theo %</option>
+            </select>
+          </div>
+          <div class="adm-form-field">
+            <label for="adm-inv-adj-disc-val" class="hv-label">Giá trị giảm</label>
+            <input type="number" id="adm-inv-adj-disc-val" class="hv-input hv-num" min="0" step="1000" value="0">
+          </div>
+        </div>
+
+        <div id="adm-inv-adj-method-wrap" class="adm-form-field" hidden>
+          <label for="adm-inv-adj-new-method" class="hv-label">Phương thức thanh toán mới</label>
+          <select id="adm-inv-adj-new-method" class="hv-select">
+            <option value="cash">Tiền mặt</option>
+            <option value="transfer">Chuyển khoản / VietQR</option>
+            <option value="card">Thẻ</option>
+          </select>
+        </div>
+
+        <div id="adm-inv-adj-refund-wrap" class="adm-form-row2" hidden>
+          <div class="adm-form-field">
+            <label for="adm-inv-adj-refund-amt" class="hv-label">Số tiền hoàn (VNĐ)</label>
+            <input type="number" id="adm-inv-adj-refund-amt" class="hv-input hv-num" min="0" step="1000" value="0">
+          </div>
+          <div class="adm-form-field">
+            <label for="adm-inv-adj-refund-method" class="hv-label">Hoàn qua</label>
+            <select id="adm-inv-adj-refund-method" class="hv-select">
+              <option value="cash">Tiền mặt (rút két)</option>
+              <option value="transfer">Chuyển khoản</option>
+              <option value="card">Hoàn thẻ</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="adm-form-field">
+          <label for="adm-inv-adj-reason" class="hv-label">Lý do điều chỉnh (bắt buộc, lưu vết kiểm toán)</label>
+          <textarea id="adm-inv-adj-reason" class="hv-textarea" rows="2" required minlength="3" placeholder="Ví dụ: Khách quên áp mã HUONGVIET10 khi thanh toán…"></textarea>
+        </div>
+
+        <div class="adm-subpanel" style="margin-bottom:0;padding:10px 12px">
+          <div class="adm-subpanel-head" style="margin-bottom:6px">
+            <h3 style="font-size:0.84rem">Lịch sử điều chỉnh hoá đơn</h3>
+          </div>
+          <div id="adm-inv-adj-history" class="adm-muted-sm">Đang tải…</div>
+        </div>
+      </div>
+      <div class="adm-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-admin-invoice-adjust">Đóng</button>
+        <button type="button" id="btn-submit-adm-inv-adjust" class="hv-btn hv-btn-gold">Xác nhận điều chỉnh</button>
       </div>
     </form>
   </dialog>

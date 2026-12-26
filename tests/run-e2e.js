@@ -367,23 +367,23 @@ function parseCliArgs(argv) {
       }
     } else {
       throw new Error(
-        `Unknown CLI flag '${arg}'. Supported flags: --tier=1|2|3|4|5|all --filter=<substr> --audit-suite`
+        `Unknown CLI flag '${arg}'. Supported flags: --tier=1|2|3|4|5|6|all --filter=<substr> --audit-suite`
       );
     }
   }
 
   let selectedTiers;
   if (tierArg === 'all') {
-    selectedTiers = [1, 2, 3, 4, 5];
+    selectedTiers = [1, 2, 3, 4, 5, 6];
   } else {
     const parts = tierArg.split(',').map((s) => s.trim()).filter(Boolean);
     if (parts.length === 0) {
-      throw new Error(`Invalid --tier='${tierArg}'. Expected 1, 2, 3, 4, 5, or all.`);
+      throw new Error(`Invalid --tier='${tierArg}'. Expected 1, 2, 3, 4, 5, 6, or all.`);
     }
     selectedTiers = [];
     for (const p of parts) {
-      if (!['1', '2', '3', '4', '5'].includes(p)) {
-        throw new Error(`Invalid --tier='${tierArg}'. Expected 1, 2, 3, 4, 5, or all.`);
+      if (!['1', '2', '3', '4', '5', '6'].includes(p)) {
+        throw new Error(`Invalid --tier='${tierArg}'. Expected 1, 2, 3, 4, 5, 6, or all.`);
       }
       const num = Number(p);
       if (!selectedTiers.includes(num)) selectedTiers.push(num);
@@ -400,6 +400,7 @@ function loadTierModules() {
     { tier: 3, file: 'tier3.js', mod: require('./tier3.js') },
     { tier: 4, file: 'tier4.js', mod: require('./tier4.js') },
     { tier: 5, file: 'tier5-security.js', mod: require('./tier5-security.js') },
+    { tier: 6, file: 'tier6-pos-netsec.js', mod: require('./tier6-pos-netsec.js') },
   ];
 
   return modules.map(({ tier, file, mod }) => {
@@ -424,6 +425,7 @@ async function runAuditSuite() {
     'tier3.js',
     'tier4.js',
     'tier5-security.js',
+    'tier6-pos-netsec.js',
     path.join('vendor', 'jsqr.js'),
   ];
 
@@ -466,7 +468,7 @@ async function runAuditSuite() {
 
     for (const t of tm.tests) {
       assert.ok(
-        typeof t.id === 'string' && /^T[1-5]-[A-Z0-9-]+$/.test(t.id),
+        typeof t.id === 'string' && /^T[1-6]-[A-Z0-9-]+$/.test(t.id),
         `Invalid test ID '${t.id}' in ${tm.file}`
       );
       assert.ok(!seenIds.has(t.id), `Duplicate test ID '${t.id}' across test suite`);
@@ -503,7 +505,8 @@ async function runAuditSuite() {
   assert.ok(tierCounts[3] >= 12, `Tier 3 requires >= 12 tests, found ${tierCounts[3]}`);
   assert.ok(tierCounts[4] >= 6, `Tier 4 requires >= 6 scenarios, found ${tierCounts[4]}`);
   assert.ok(tierCounts[5] >= 10, `Tier 5 requires >= 10 security tests, found ${tierCounts[5]}`);
-  assert.ok(totalTests >= 148, `Suite requires >= 148 total tests, found ${totalTests}`);
+  assert.ok(tierCounts[6] >= 6, `Tier 6 requires >= 6 POS/netsec tests, found ${tierCounts[6]}`);
+  assert.ok(totalTests >= 154, `Suite requires >= 154 total tests, found ${totalTests}`);
 
   const t1ByFeature = {};
   const t2ByFeature = {};
@@ -520,7 +523,7 @@ async function runAuditSuite() {
     );
   }
   console.log(
-    `[PASS] Gate 2 — Registry thresholds: T1=${tierCounts[1]}, T2=${tierCounts[2]}, T3=${tierCounts[3]}, T4=${tierCounts[4]}, T5=${tierCounts[5]}, Total=${totalTests} (>= 148)`
+    `[PASS] Gate 2 — Registry thresholds: T1=${tierCounts[1]}, T2=${tierCounts[2]}, T3=${tierCounts[3]}, T4=${tierCounts[4]}, T5=${tierCounts[5]}, T6=${tierCounts[6]}, Total=${totalTests} (>= 154)`
   );
   console.log(`       Tier 1 per-feature: ${JSON.stringify(t1ByFeature)}`);
   console.log(`       Tier 2 per-feature: ${JSON.stringify(t2ByFeature)}`);
@@ -930,7 +933,7 @@ async function runLiveSuite({ selectedTiers, filter }) {
         const openedWs = [];
         const openedPages = [];
         const openedContexts = [];
-        const autoAuth = tm.tier !== 5;
+        const autoAuth = tm.tier !== 5 && tm.tier !== 6;
 
         const hasHeader = (hdrs, name) =>
           hdrs && Object.keys(hdrs).some((k) => k.toLowerCase() === name.toLowerCase());

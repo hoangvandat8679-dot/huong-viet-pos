@@ -1880,24 +1880,37 @@ $("#ov-send").onclick = async () => {
         note: itemNote || noteVal,
       };
     });
+    const qrTok = getActiveQrToken(table);
+    const orderBody = {
+      table_code: table,
+      source: "qr",
+      round_note: noteVal,
+      items: payloadItems,
+      _hp: "",
+    };
+    if (qrTok) orderBody.qr_token = qrTok;
     const resp = await apiJson("/api/orders", {
       method: "POST",
-      body: {
-        table_code: table,
-        source: "qr",
-        round_note: noteVal,
-        items: payloadItems,
-      },
+      body: orderBody,
     });
     activeOrder = resp.order || activeOrder;
     const roundNo = resp.roundNo || resp.round_no || activeOrder?.current_round || 1;
+    const isPendingApproval =
+      resp.status === "pending_approval" ||
+      resp.needs_approval === true ||
+      activeOrder?.status === "pending_approval" ||
+      (Array.isArray(resp.added_items) && resp.added_items.some((x) => x.status === "pending_approval"));
     orderCart.clear();
     $("#ov-note").value = "";
     sendingOrder = false;
     setCartDrawerTab("history");
     renderOrder();
     renderRounds();
-    toast(`Đã gửi bếp lượt ${roundNo} cho bàn ${table}`);
+    toast(
+      isPendingApproval
+        ? "Đơn đã gửi — nhân viên đang xác nhận cho bàn của bạn"
+        : `Đã gửi bếp lượt ${roundNo} cho bàn ${table}`
+    );
   } catch (err) {
     sendingOrder = false;
     if (err.status === 409 || err.code === "SOLD_OUT") {
@@ -1907,7 +1920,15 @@ $("#ov-send").onclick = async () => {
       showPicker();
     }
     renderOrder();
-    toast(err.message || "Không thể gửi đơn tới bếp");
+    let msg = err.message || "Không thể gửi đơn tới bếp";
+    if (err.code === "INVALID_QR_TOKEN") {
+      msg = "Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn.";
+    } else if (err.status === 429) {
+      msg = "Bạn thao tác quá nhanh — vui lòng đợi ít giây rồi thử lại.";
+    } else if (err.code === "ORDER_LIMIT_EXCEEDED") {
+      msg = err.message || "Đơn vượt quá giới hạn số món cho mỗi lượt gọi QR — vui lòng liên hệ nhân viên.";
+    }
+    toast(msg);
   }
 };
 
@@ -1927,9 +1948,12 @@ async function sendTableAlert(type, customMessage = "") {
   if (now < alertCooldown) return;
   alertCooldown = now + 200;
   try {
+    const qrTok = getActiveQrToken(table);
+    const alertBody = { table_code: table, type, message: cleanMsg, _hp: "" };
+    if (qrTok) alertBody.qr_token = qrTok;
     await apiJson("/api/alerts", {
       method: "POST",
-      body: { table_code: table, type, message: cleanMsg },
+      body: alertBody,
     });
     if (type === "call_waiter") {
       toast(cleanMsg ? `Đã báo phục vụ (Bàn ${table}): ${cleanMsg}` : `Đã báo nhân viên tới bàn ${table}`);
@@ -1937,7 +1961,13 @@ async function sendTableAlert(type, customMessage = "") {
       toast(`Yêu cầu thanh toán ${vnd(billTotal())} — nhân viên sẽ mang hoá đơn tới`);
     }
   } catch (err) {
-    toast(err.message || "Không thể gửi yêu cầu lúc này");
+    let msg = err.message || "Không thể gửi yêu cầu lúc này";
+    if (err.code === "INVALID_QR_TOKEN") {
+      msg = "Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn.";
+    } else if (err.status === 429) {
+      msg = "Bạn gửi yêu cầu quá nhanh — vui lòng đợi ít giây.";
+    }
+    toast(msg);
   }
 }
 
@@ -2105,9 +2135,39 @@ function readUrlBan() {
   return null;
 }
 
+function readUrlQrToken() {
+  if (location.hash && location.hash.includes("?")) {
+    const qIdx = location.hash.indexOf("?");
+    const hp = new URLSearchParams(location.hash.slice(qIdx));
+    const ht = hp.get("t") || hp.get("token");
+    if (ht && ht.trim()) return ht.trim();
+  }
+  if (location.search) {
+    const sp = new URLSearchParams(location.search);
+    const st = sp.get("t") || sp.get("token");
+    if (st && st.trim()) return st.trim();
+  }
+  return "";
+}
+
+function saveQrToken(code, tok) {
+  if (!code || !tok) return;
+  try { sessionStorage.setItem(`hv_qr_tok_${code}`, tok); } catch {}
+}
+
+function getActiveQrToken(code) {
+  const fromUrl = readUrlQrToken();
+  if (fromUrl) {
+    if (code) saveQrToken(code, fromUrl);
+    return fromUrl;
+  }
+  if (!code) return "";
+  try { return sessionStorage.getItem(`hv_qr_tok_${code}`) || ""; } catch { return ""; }
+}
+
 function isOrderRoute() {
   const p = location.pathname.replace(/\/+$/, "") || "/";
-  return p === "/order" || location.hash.startsWith("#goi-mon");
+  return p === "/order" || location.hash.startsWith("#goi-mon") || location.hash.startsWith("#order");
 }
 
 let returnY = 0;
@@ -2132,9 +2192,11 @@ async function route() {
     }
 
     const urlBan = readUrlBan();
+    const urlTok = readUrlQrToken();
     if (urlBan !== null) {
       const resolved = resolveTableCode(urlBan);
       if (resolved) {
+        if (urlTok) saveQrToken(resolved, urlTok);
         await selectTable(resolved, { announce: !wasOn });
       } else {
         // Explicit invalid/deleted ?ban= in QR URL -> try backend once (surfaces 404 cleanly) or open picker

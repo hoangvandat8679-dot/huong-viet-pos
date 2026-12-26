@@ -1,116 +1,72 @@
-# Kiến trúc Hệ thống — Hương Việt Full-Stack POS v2.1
+# Kiến trúc Hệ thống — Hương Việt Full-Stack POS v2.2
 
 ## 1. Triết lý thiết kế (Zero-Dependency Native Node.js 22)
 
-Hương Việt được xây dựng trên **100% API gốc của Node.js 22** — không `express`, không `socket.io`, không `sqlite3` native bindings, không `xlsx`, `bcrypt` hay `qrcode` từ npm:
+Hương Việt chạy **100% trên API gốc của Node.js 22** — không `express`, không `socket.io`, không `sqlite3` bindings, không `xlsx`, `bcrypt` hay `qrcode` từ npm:
 
 | Thành phần | Mô-đun / Chuẩn kỹ thuật | Tệp nguồn |
 | :--- | :--- | :--- |
-| HTTP, Static & Security Headers | `node:http`, `node:fs/promises`, ETag, realpath containment, CSP/HSTS | `server.js` |
-| Auth, Crypto & Defenses | `node:crypto` (`scryptSync`, `timingSafeEqual`, SHA-256), CSRF, CWE-1236, RBAC | `src/server/security.js` |
-| REST API Router | RBAC middleware, Override PIN, Time Clock, Anomaly Scan, post-commit WS | `src/server/api.js` |
-| Persistence Engine | `node:sqlite` (WAL mode, **20 bảng**, append-only triggers) + **JSON Fallback** | `src/server/db.js` |
-| Real-time WebSocket | **RFC 6455** nguyên bản + chặn CSWSH + kênh `staffOnly` | `src/server/ws.js` |
-| QR Matrix & PNG/SVG | **ISO/IEC 18004** UMD (Node & `window.HVQR`) | `src/server/qr.js` |
-| Excel Exporter | **ECMA-376 OpenXML `.xlsx`** 4 sheet tiếng Việt + chống formula injection | `src/server/xlsx.js` |
-| Modifiers & Allergens | Danh mục topping/tuỳ chọn & **8 nhãn dị ứng/khẩu phần** UMD | `src/server/modifiers.js` |
+| HTTP, Dual-Port & Security Headers | `node:http`, stealth `404`, ETag, realpath, CSP/HSTS, `/robots.txt` | `server.js` |
+| Network Isolation & CIDR Guard | IPv4/IPv6 CIDR parser, `classifyPath`, `getNetworkPosture` | `src/server/network.js` |
+| Cash Drawer & ESC/POS RJ11/RJ12 | `VND_DENOMINATIONS`, `sumDenominations`, `1B 70 00 19 FA`, SSRF-safe TCP | `src/server/drawer.js` |
+| Auth, Crypto & Defenses | `scryptSync`, `timingSafeEqual`, HMAC QR token, CSRF, `CWE-1236`, RBAC | `src/server/security.js` |
+| REST API Router | RBAC, Override PIN, Drawer Ledger, Invoice Adjust, QR Approval, Anomalies | `src/server/api.js` |
+| Persistence Engine | `node:sqlite` (WAL, **23 bảng**, append-only triggers) + **JSON Fallback** | `src/server/db.js` |
+| Real-time WebSocket | **RFC 6455**, chặn CSWSH, kênh `staffOnly` | `src/server/ws.js` |
+| QR & Excel `.xlsx` | ISO/IEC 18004 UMD (`&t=<hmac>`) · ECMA-376 OpenXML (chống `CWE-1236`) | `src/server/qr.js`, `xlsx.js` |
 
 ---
 
-## 2. Sơ đồ kiến trúc tổng thể
+## 2. Sơ đồ Cách ly 2 Mặt phẳng mạng & Luồng Két tiền ESC/POS
 
 ```mermaid
 flowchart LR
-  subgraph Clients["6 Màn hình đồng bộ thời gian thực (Zero CDN)"]
-    G["Thực khách<br/>/ · /order?ban=XX"]
-    C["Chấm công Kiosk<br/>/clock · /cham-cong"]
-    K["Bếp (KDS)<br/>/kitchen · /bep"]
-    H["Phục vụ (Hall)<br/>/hall"]
-    P["Thu ngân (POS)<br/>/pos · /thanh-toan"]
-    A["Quản trị (Admin)<br/>/admin · /quan-tri"]
+  subgraph Public["Public Storefront Plane (PORT=8080)"]
+    Guest["Thực khách (4G / Internet)"] --> CF["Cloudflare Tunnel / HTTPS Proxy"]
+    CF --> PubS["Public Listener :8080\n/ · /order · /api/menu · POST /api/orders\n(Route nội bộ → Stealth 404)"]
   end
 
-  subgraph Server["server.js (Node.js 22 · 0.0.0.0:8080)"]
-    SEC["Security Layer<br/>security.js · scrypt · RBAC<br/>HttpOnly Cookie · CSRF · CSP"]
-    API["REST API Router<br/>src/server/api.js"]
-    WS["WebSocket Hub (/ws)<br/>CSWSH Guard · staffOnly"]
-    QR["QR Generator<br/>ISO/IEC 18004"]
-    XLSX["Excel .xlsx<br/>CWE-1236 Safe"]
+  subgraph Internal["Internal Ops Plane (INTERNAL_PORT=8081)"]
+    Staff["POS / KDS / Hall / Admin / Clock"] --> VPN["Wi-Fi LAN / Tailscale / WireGuard"]
+    VPN --> IntS["Internal Listener :8081\n(CIDR allowlist + PIN/scrypt + RBAC)"]
   end
 
-  subgraph Storage["Persistence Layer (src/server/db.js)"]
-    DB[("SQLite WAL<br/>data/huong-viet.db<br/>20 bảng + Append-Only Triggers")]
-    JF[("JSON Fallback<br/>data/*.json")]
-  end
+  PubS & IntS --> Core["Node.js 22 Core\nsecurity.js · api.js · ws.js (staffOnly)"]
+  Core --> DB[("SQLite WAL (23 bảng)\ndata/huong-viet.db\n+ data/.qr_secret (0600)")]
+  Core -. "TCP 9100 (IP nội bộ, chống SSRF)" .-> Prn["Máy in nhiệt LAN"]
+  Prn -- "Cáp RJ11 / RJ12 (DK port)\nESC/POS: 1B 70 00 19 FA" --> Box["Két tiền tự bật"]
+```
 
-  G & C & K & H & P & A <-->|"HTTP + Security Headers"| SEC
-  SEC --> API
-  G & K & H & P & A <-->|"ws://.../ws"| WS
-  API --> QR
-  API --> XLSX
-  API -->|"Atomic TX"| DB
-  DB -.->|"Tự động dự phòng"| JF
-  API -.->|"Post-commit broadcast"| WS
+**Sơ đồ phần cứng két tiền:**
+- **Chế độ `escpos_lan`**: POS gửi lệnh `POST /api/admin/shifts/open-drawer` (hoặc thanh toán `cash`) → `drawer.js` tạo xung **ESC/POS `1B 70 00 19 FA`** (`ESC p m t1 t2`, `m=0` Pin 2 / `m=1` Pin 5, `t1*2ms` = 50ms bật, `t2*2ms` = 500ms nghỉ) → TCP `9100` (chỉ IP literal RFC1918/loopback) tới **máy in nhiệt** → cổng **DK RJ11/RJ12** kích mở két. *(Thanh toán `card`/`transfer` KHÔNG kích mở két!)*
+- **Chế độ `manual_box`**: Trả trung thực `{ dispatched: false, hardware_mode: 'manual_box', escpos_hex: '1B 70 00 19 FA' }`, ghi log `drawer_events` và dùng bộ đếm **9 mệnh giá VNĐ** (`500k`..`1k`) khi mở/đóng ca.
+
+---
+
+## 3. Cơ sở dữ liệu (23 bảng — SQLite WAL & JSON Parity)
+
+Các nhóm bảng (`src/server/db.js`, tự migration an toàn `PRAGMA table_info` + `ALTER TABLE`):
+- **Cấu hình & Mặt bằng (2):** `settings` (thêm `qr_security_mode`, `qr_max_items`, `qr_max_qty_per_line`, `qr_approval_threshold`, `drawer_mode`, `drawer_printer_host`, `drawer_printer_port`, `drawer_pin`), `tables` (thêm **`qr_token_version`**).
+- **Thực đơn & ATTP (3):** `menu_items` (`allergens`), `modifier_overrides`, `dish_recipes` (12 món BOM).
+- **Vận hành & Gọi món (4):** `reservations`, `orders`, `order_items` (`source`, `allergens`, status thêm **`pending_approval`**), `service_alerts`.
+- **Tài chính, Ca làm & Két tiền (6):** `invoices` (thêm `status`, `adjusted_total`, `refunded_total`), `invoice_items`, **`invoice_adjustments`** (`discount_adjust`, `method_change`, `partial_refund`, `full_refund`, `void_paid`), `shifts` (thêm `opening_denominations_json`, `closing_denominations_json`), **`cash_movements`** (`cash_in`, `cash_out`, `safe_drop`), **`drawer_events`** (`open_shift`, `close_shift`, `cash_sale`, `cash_refund`, `cash_in`, `cash_out`, `safe_drop`, `no_sale`, `test_pulse`).
+- **Kho nguyên liệu (2):** `ingredients`, `inventory_logs`.
+- **Nhân sự, CRM & KM (3):** `staff` (`staff_code`, `pin_hash`, `pin_salt`, `must_change_pin`, `failed_attempts`, `locked_until`), `customers`, `promotions`.
+- **Bảo mật, Phiên & Chấm công (3):** `staff_sessions` (SHA-256 `token_hash`), `attendance_logs` (`clock_in/break/clock_out`, `worked_minutes`, `overtime_minutes`), `audit_logs` (triggers **`BEFORE UPDATE`/`BEFORE DELETE` append-only**).
+
+**Công thức két tiền thương mại (`computeShiftLiveSummary`):**
+```text
+expected_cash = opening_cash + total_cash + cash_in - cash_out - safe_drop - cash_refunds
+variance      = counted_cash - expected_cash
 ```
 
 ---
 
-## 3. Cấu trúc cơ sở dữ liệu (20 bảng — SQLite WAL & JSON Parity)
+## 4. Âm báo & Thông báo Đa kênh (`src/web/shared/client.js`)
 
-Tất cả bảng được định nghĩa trong `src/server/db.js` kèm migration an toàn (`PRAGMA table_info` + `ALTER TABLE`):
-
-| Nhóm | Bảng | Vai trò chính |
-| :--- | :--- | :--- |
-| **Cấu hình & Mặt bằng** | `settings` | Thông tin quán, `qr_base_url`, thuế VAT, phí phục vụ, `wifi_pass` (ẩn khỏi API công khai) |
-| | `tables` | 24 bàn ăn mặc định (`code`, `name`, `zone`, `seats`, `status`) |
-| **Thực đơn & ATTP** | `menu_items` | 34 món ăn Việt Nam `.webp`, `price`, `cost_price`, `available`, `active`, `allergens` |
-| | `modifier_overrides` | Ghi đè trạng thái/giá tuỳ chọn & topping |
-| | `dish_recipes` | **Công thức định lượng (BOM)**: `(dish_id, ingredient_id, qty_per_portion)` (12 món seed) |
-| **Vận hành & Gọi món** | `reservations` | Đặt bàn trước, gán bàn, đặt món trước & check-in |
-| | `orders` | Đơn tại bàn (`dine_in`) & mang về (`takeaway`), tổng tiền nguyên `VNĐ` |
-| | `order_items` | Từng dòng món theo lượt (`round_no`), trạng thái KDS, `source` (`qr`/`pos`/`reservation`), `allergens` |
-| | `service_alerts` | Yêu cầu gọi nhân viên & yêu cầu tính tiền |
-| **Tài chính & Hóa đơn** | `invoices` | Hóa đơn đã thanh toán (`cash`/`transfer`/`card`), `business_date` (UTC+7) |
-| | `invoice_items` | Snapshot bất biến từng dòng món đã chốt |
-| | `shifts` | Ca thu ngân & Z-Report — gắn chặt `staff_id`, `staff_code`, `cashier_name` từ phiên |
-| **Kho nguyên liệu** | `ingredients` | Tồn kho, ngưỡng cảnh báo sắp hết, đơn giá vốn |
-| | `inventory_logs` | Lịch sử nhập/xuất/hao hụt — tự trừ `reason: 'usage'` theo BOM khi checkout |
-| **Nhân sự, CRM & KM** | `staff` | Tài khoản `NV01`–`NV08`, `pin_hash`, `pin_salt` (`scryptSync`), `must_change_pin`, `failed_attempts`, `locked_until` |
-| | `customers` | Khách hàng thân thiết, tích điểm thành viên |
-| | `promotions` | Mã khuyến mãi (`percent`/`amount`) |
-| **Xác thực, Chấm công & Kiểm toán** | **`staff_sessions`** | **Phiên đăng nhập**: chỉ lưu SHA-256 `token_hash`, TTL 12 giờ, thu hồi (`revoked_at`) |
-| | **`attendance_logs`** | **Bảng chấm công (`Chấm công`)**: `clock_in`, `break_start`, `break_end`, `clock_out`, `worked_minutes`, `overtime_minutes` (`>480p`), `ip_address`, `adjusted_by_name`, `note` |
-| | **`audit_logs`** | **Nhật ký kiểm toán bất biến**: `actor_id/code/name/role`, `authorizer_id/name` (Override), `ip_address`, **SQLite triggers chặn `UPDATE` & `DELETE`** |
-
----
-
-## 4. Các luồng bảo mật & vận hành cốt lõi
-
-1. **Đăng nhập PIN & Phiên làm việc (`HttpOnly` Cookie)**:
-   - Màn hình `/kitchen`, `/hall`, `/pos`, `/admin` gọi `HV.auth.requireRole(...)` qua `GET /api/auth/me` (không dùng `localStorage` để giữ danh tính).
-   - Nếu chưa đăng nhập → hiện màn che **Daylight Slate PIN Login Gate (`#hv-auth-gate`)**; đăng nhập sai 5 lần liên tiếp → khóa 5 phút (`423`) + `auth.lockout`.
-2. **Order-to-Cash & Manager Override**:
-   - Khách quét QR `/order?ban=05` → `POST /api/orders` bị máy chủ ép `source='qr'`, `order_type='dine_in'`, `instant_serve=false`.
-   - `kitchen` xử lý nấu/ra món → `hall` phục vụ → `cashier` thu tiền (`checkout`) tự động trừ kho BOM.
-   - Khi `cashier` hủy đơn, hủy món hoặc giảm giá `> 20%`, giao diện tự gọi `HV.requestManagerOverride()` để nhập PIN Quản lý; backend kiểm tra `override_pin` và ghi kép `actor` + `authorizer` vào `audit_logs`.
-3. **Employee Time Clock (`/clock`)**:
-   - Nhập `staff_code` + PIN riêng trực tiếp vào `POST /api/clock/punch` (chống chấm hộ người thiếu PIN), tính công bằng **giờ máy chủ UTC**, chặn trạng thái sai (`409`), tự trừ thời gian nghỉ giữa ca và tính tăng ca `> 8 giờ`.
-   - Quản lý theo dõi nhân sự đang trong ca và điều chỉnh công (bắt buộc nhập lý do `note`) tại `/admin → Nhân viên & Chấm công`.
-4. **Phân kênh WebSocket (`/ws`)**:
-   - `verifyUpgrade(req)` đọc cookie `hv_session` và tra `db.getSessionByTokenHash(hashToken(token))`.
-   - Sự kiện công khai (`menu:updated`, `tables:updated`, `modifiers:updated`, `promotions:updated`, `settings:updated`) gửi mọi kết nối; sự kiện vận hành/nhạy cảm (`order:*`, `alert:*`, `shift:*`, `inventory:*`, `audit:*`, `staff:*`, `attendance:*`, `security:*`) chỉ gửi cho `ws.isStaff === true`.
-
----
-
-## 5. Bảo toàn tuyến URL sạch & Đóng gói ngoại tuyến
-
-`server.js` ánh xạ các đường dẫn sạch sang cấu trúc `src/web/<screen>/`:
-- `/`, `/order` → `src/web/storefront/index.html`
-- `/clock`, `/cham-cong` → `src/web/clock/clock.html` *(private header `noindex`)*
-- `/kitchen`, `/bep` → `src/web/kitchen/kitchen.html` *(private)*
-- `/hall` → `src/web/hall/hall.html` *(private)*
-- `/pos`, `/thanh-toan` → `src/web/pos/pos.html` *(private)*
-- `/admin`, `/quan-tri` → `src/web/admin/admin.html` *(private)*
-- `/images/*` → `public/images/*` *(kiểm soát `realpath`)*
-
-`npm run build:landing` (`build.py`) vẫn đóng gói riêng storefront cùng 38 ảnh `.webp` thành một tệp HTML độc lập. Toàn bộ 6 tệp HTML trong `src/web/` tuân thủ **0 `<button type="submit">`** và cân bằng CSS (kiểm tra bởi `npm run check`).
+`HV.notifications` tích hợp 100% cục bộ (không cần dịch vụ ngoài):
+- **7 mẫu âm Web Audio riêng biệt** (`order`, `alert`, `ready`, `payment`, `approval`, `warn`, `security`).
+- **iOS/Safari Auto-Unlock Banner** (`#hv-audio-unlock-banner`) xuất hiện tự động khi `AudioContext.state === 'suspended'`.
+- **Browser `Notification`** + **nhấp nháy `document.title`** khi tab bị ẩn (`document.hidden`).
+- **Rung di động** (`navigator.vibrate`) & **Giọng đọc tiếng Việt tùy chọn** (`speechSynthesis`, `lang: 'vi-VN'`).
+- **Lưu ý trung thực:** gửi cảnh báo ra ngoài trình duyệt qua **Zalo OA / Telegram / SMS** cần API key bên thứ ba và không nằm trong lõi zero-dependency này.

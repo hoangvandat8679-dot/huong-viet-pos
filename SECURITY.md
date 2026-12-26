@@ -1,98 +1,83 @@
-# Chính sách & Kiến trúc Bảo mật (Security Policy) — Hương Việt v2.1
+# Chính sách & Kiến trúc Bảo mật (Security Policy) — Hương Việt v2.2
 
 ## Phiên bản được hỗ trợ
 
 | Phiên bản | Trạng thái hỗ trợ |
 | :--- | :--- |
-| `2.1.x` (`main`) | Được hỗ trợ cập nhật bảo mật tích cực (Auth PIN/RBAC + Time Clock + Hardening) |
-| `2.0.x` | Ngừng hỗ trợ (không có xác thực nội bộ — vui lòng nâng cấp ngay) |
-| `1.x` | Ngừng hỗ trợ |
+| `2.2.x` (`main`) | Được hỗ trợ tích cực (Auth PIN/RBAC + Time Clock + Cash Drawer + QR HMAC + Dual-Port Isolation) |
+| `2.1.x` | Khuyến nghị nâng cấp lên `2.2` để bật QR HMAC, Cash Drawer Ledger & tách mạng Public/Internal |
+| `<= 2.0.x` | Ngừng hỗ trợ |
 
 ---
 
-## 1. Các lớp bảo vệ đã triển khai (`v2.1`)
+## 1. Các lớp bảo vệ đã triển khai (`v2.1` + `v2.2`)
 
-1. **Xác thực PIN & Phiên làm việc (`src/server/security.js`, `src/server/db.js`)**:
-   - Mã PIN (`4–8` chữ số ASCII) được băm bằng **`crypto.scryptSync`** (`N=16384, r=8, p=1`, salt ngẫu nhiên 16 byte/tài khoản) và kiểm tra thời gian hằng số qua **`crypto.timingSafeEqual`**.
-   - Từ chối mã PIN lặp/tầm thường khi đổi PIN (`000000`, `111111`...); buộc cờ `must_change_pin = 1` trên toàn bộ tài khoản mẫu và khi quản lý đặt lại PIN.
-   - Token phiên sinh từ **`crypto.randomBytes(32)`** (`base64url`); cơ sở dữ liệu (`staff_sessions`) **chỉ lưu băm SHA-256** (`token_hash`). Cookie `hv_session` đặt **`HttpOnly; SameSite=Lax; Path=/`** (tự động gắn `; Secure` trên HTTPS).
-   - **Không bao giờ tin tưởng `localStorage` cho danh tính**: mọi màn hình vận hành đều xác thực từ máy chủ qua `GET /api/auth/me`.
-2. **Chống Brute-Force & Khóa tài khoản tạm thời**:
-   - Giới hạn tốc độ theo IP và theo tài khoản (`createRateLimiter` trượt theo cửa sổ) kết hợp đếm lỗi lưu DB (`failed_attempts`, `locked_until`).
-   - Sau **5 lần nhập sai PIN liên tiếp**, tài khoản bị khóa **5 phút (`HTTP 423 Locked` + `Retry-After`)** và ghi sự kiện **`auth.lockout`** vào `audit_logs`.
-3. **Phân quyền RBAC chặt chẽ & Phê duyệt Quản lý (Manager Override)**:
-   - Khách vãng lai chỉ truy cập route công khai (`/api/menu`, `/api/tables`, `/api/qr`, `/api/health` rút gọn, `/api/clock/punch` có PIN cá nhân, `/api/orders` bị ép giới hạn `source='qr'`, `order_type='dine_in'`, `instant_serve=false`).
-   - Nhân viên `kitchen`/`chef` không thể thanh toán hoặc truy cập `/api/admin/*`. `cashier` không thể truy cập `/api/admin/staff`, `/api/admin/settings`, `/api/admin/backup`, `/api/admin/attendance`, `/api/admin/audit-logs`, `/api/admin/security/anomalies`.
-   - **`order.cancel`, `order.void_item`, và giảm giá `> 20%`** do `cashier` thực hiện bắt buộc phải kèm **`override_pin`** hợp lệ của `manager` (nếu thiếu trả về **`403 MANAGER_OVERRIDE_REQUIRED`**); `audit_logs` ghi đồng thời cả **người thao tác (`actor_code`, `actor_name`)** và **quản lý duyệt (`authorizer_id`, `authorizer_name`)**.
-4. **Chống mạo danh (Anti-Impersonation) & Nhật ký bất biến (`audit_logs`)**:
-   - Mọi bản ghi `shifts` và `audit_logs` đều lấy danh tính **trực tiếp từ phiên máy chủ `req.auth.staff`**; các trường `cashier_name`, `actor`, `actor_name` do trình duyệt gửi lên đều bị bỏ qua.
-   - Bảng `audit_logs` trong SQLite có **trigger `BEFORE UPDATE` & `BEFORE DELETE`** gọi `RAISE(ABORT, 'audit_logs is append-only')` để ngăn chỉnh sửa/xóa dấu vết trực tiếp ở tầng dữ liệu.
-5. **Chống CSRF, CSWSH (WebSocket) & Lộ lọt dữ liệu**:
-   - Mọi thao tác ghi (`POST`/`PUT`/`PATCH`/`DELETE`) dùng cookie bắt buộc vượt qua `isSafeSameOrigin(req)` — sai `Origin` trả `403 CSRF_REJECTED`.
-   - Bắt tay WebSocket (`/ws`) chặn kết nối khác nguồn gốc (CSWSH `403`), đồng thời phân loại `staffOnly` để chỉ phát sự kiện nhạy cảm (`order:*`, `alert:*`, `inventory:*`, `shift:*`, `audit:*`, `staff:*`, `attendance:*`, `security:*`) tới kết nối nhân viên đã xác thực.
-   - `GET /api/admin/backup`, `GET /api/admin/staff` và mọi phản hồi API **loại bỏ hoàn toàn `pin_hash`, `pin_salt` và `staff_sessions`**. `GET /api/settings` và `/api/bootstrap` ẩn `wifi_pass` đối với khách chưa đăng nhập.
-6. **Chống Formula Injection Excel (`CWE-1236`), XSS, SQLi & Path Traversal**:
-   - `src/server/xlsx.js` bọc mọi ô chuỗi `inlineStr` qua `sanitizeSpreadsheetCell()` (tiền tố `'` trước `=`, `+`, `-`, `@`, `\t`, `\r`, giữ nguyên số âm hợp lệ) trước khi `escapeXml()`.
-   - Xuất CSV bảng chấm công trên `/admin` cũng trung hòa tiền tố công thức tương tự.
-   - Toàn bộ SQLite query dùng prepared statements tham số hóa; UI mã hóa HTML toàn diện chống XSS; `GET /images/*` kiểm tra `fs.realpath()` nằm bên trong `public/images/`; chặn truy cập trực tiếp `src/`, `data/`, `docs/`, `scripts/`, `tests/`, `*.db`.
-7. **HTTP Security Headers**:
-   - `X-Content-Type-Options: nosniff`
-   - `X-Frame-Options: SAMEORIGIN`
-   - `Referrer-Policy: strict-origin-when-cross-origin`
-   - `Permissions-Policy: camera=(), microphone=(), geolocation=()`
-   - `X-Robots-Tag: noindex, nofollow` & `Cache-Control: no-store` trên API và trang nội bộ (`/admin`, `/pos`, `/kitchen`, `/hall`, `/clock`)
-   - `Content-Security-Policy`: `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' ws: wss:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'`
-   - `Strict-Transport-Security` tự động bật trên HTTPS (hoặc sau proxy khi `TRUST_PROXY=1` và `x-forwarded-proto: https`).
-8. **Chấm công chống chấm hộ (`Chấm công` — `/clock`) & Phát hiện bất thường (`GET /api/admin/security/anomalies`)**:
-   - Mỗi lần `clock_in` / `break_start` / `break_end` / `clock_out` bắt buộc xác thực **`staff_code` + PIN riêng** trực tiếp tại máy chủ, dùng **giờ máy chủ UTC**, lưu IP nguồn, chặn double `clock_in` (`409`) và điều chỉnh công thủ công bắt buộc có lý do (`note`).
-   - Bộ quét bất thường xác định (`deterministic`) tại `/api/admin/security/anomalies` cảnh báo: tài khoản còn dùng PIN demo (`must_change_pin`), sự kiện khóa PIN (`auth.lockout`), tỷ lệ hủy đơn/hủy món cao, chênh lệch két tiền `> 50.000đ`, và ca chấm công mở quá `12 giờ`.
+1. **Cách ly mạng Dual-Port & Stealth `404` (`src/server/network.js`, `server.js`, `deploy/`)**:
+   - Chế độ **`SPLIT_INTERNAL_SERVER=1`** tách riêng **Public Storefront Plane (`PORT=8080`)** (chỉ `/`, `/order`, `GET /api/menu`, `POST /api/orders|alerts|reservations`, `/robots.txt`, `/ws` public) và **Internal Ops Plane (`INTERNAL_PORT=8081`, mặc định bind `127.0.0.1`)**.
+   - Mọi route nội bộ (`/admin`, `/pos`, `/kitchen`, `/hall`, `/clock`, `/api/admin/*`, `/api/auth/*`, `/api/shifts/*`, `/api/drawer/*`) truy cập qua cổng Public **trả về stealth `404 Not Found`** (không trả `401`/`403` để chống dò đường dẫn!).
+   - **`/robots.txt`** chỉ trả `User-agent: *\nAllow: /\n` — tuyệt đối không liệt kê `Disallow: /admin`.
+   - Mặt phẳng nội bộ áp allowlist **`INTERNAL_ALLOWED_CIDRS`** (mặc định: loopback, RFC1918 LAN, Tailscale CGNAT `100.64.0.0/10`, IPv6 ULA `fc00::/7`); IP ngoài dải cũng nhận **stealth `404`** (kể cả nâng cấp WebSocket).
+2. **Xác thực PIN `scrypt` & Phiên làm việc (`src/server/security.js`, `src/server/db.js`)**:
+   - PIN (`4–8` chữ số) băm bằng **`crypto.scryptSync`** (`N=16384, r=8, p=1`, salt 16 byte), kiểm tra **`crypto.timingSafeEqual`**, cấm số lặp khi đổi PIN, bắt buộc cờ `must_change_pin = 1` cho tài khoản demo/reset.
+   - Token `randomBytes(32)` (`base64url`); DB (`staff_sessions`) chỉ lưu băm **SHA-256** (`token_hash`). Cookie `hv_session`: **`HttpOnly; SameSite=Lax; Path=/`** (tự bật `; Secure` trên HTTPS). Không lưu danh tính trong `localStorage`.
+   - Khóa tạm **5 phút (`423` + `Retry-After` + `auth.lockout`)** sau **5 lần nhập sai PIN liên tiếp**.
+3. **RBAC, Manager Override & Chống mạo danh**:
+   - `order.cancel`, `order.void_item`, giảm giá `>20%`, **`safe_drop`**, **`cash_out > 200.000đ`**, **`no_sale` mở két**, và **điều chỉnh hoá đơn sau thanh toán (`POST /api/admin/invoices/:id/adjust`)** do `cashier` thực hiện đều bắt buộc **`override_pin` Quản lý** (`403 MANAGER_OVERRIDE_REQUIRED`), ghi kép `actor` + `authorizer` trong `audit_logs`.
+   - Bảng `audit_logs` trong SQLite có **append-only triggers** (`BEFORE UPDATE` / `BEFORE DELETE` gọi `RAISE(ABORT, 'audit_logs is append-only')`).
+4. **Chống đơn ảo QR & Ký HMAC-SHA256 (`qr_security_mode`)**:
+   - Mỗi bàn mang `qr_token_version` và chữ ký **`signTableQrToken(code, version)`** (HMAC-SHA256 16 ký tự `base64url`, khoá `HV_QR_SECRET` hoặc `data/.qr_secret` mode `0o600`, so sánh **`timingSafeEqual`**).
+   - **3 chế độ:** `signed` (mặc định — chặn thiếu/sai/token cũ bằng `403 INVALID_QR_TOKEN`), `approval_queue` (giữ đơn ở `pending_approval` chờ nhân viên `approve-qr`/`reject-qr`), `open_demo` (cảnh báo trong `security/anomalies`).
+   - Hỗ trợ **xoay mã QR từng bàn (`rotate-qr`)** và **xoay toàn bộ (`rotate-all-qr`)** để vô hiệu hoá ngay lập tức ảnh QR bị lộ lên mạng.
+   - Bẫy **honeypot** (`website` / `_hp` → `400 BOT_DETECTED`), rate limit theo IP & bàn, giới hạn số dòng/số lượng (`qr_max_items`, `qr_max_qty_per_line` → `400 ORDER_LIMIT_EXCEEDED`), và tự đưa đơn `>= qr_approval_threshold` hoặc `>= 12 phần` vào hàng đợi duyệt.
+5. **Két tiền (`drawer.js`) chống SSRF & Điều chỉnh hoá đơn bất biến**:
+   - `sendTcpKickPulse()` **chỉ cho phép IP literal private/loopback** (cấm tên miền DNS, IP public và `169.254.169.254`) để triệt tiêu nguy cơ SSRF.
+   - Hoá đơn đã thanh toán **không bị ghi đè im lặng**: mọi sửa đổi (`discount_adjust`, `method_change`, `partial_refund`, `full_refund`, `void_paid`) bắt buộc lý do `>= 3` ký tự + Manager Override PIN, tạo bản ghi **`invoice_adjustments`** liên kết, ghi `drawer_events` (`cash_refund`) nếu hoàn mặt và cập nhật đúng công thức két tiền.
+6. **Chống CSRF, CSWSH, Formula Injection (`CWE-1236`), XSS, SQLi & Path Traversal**:
+   - Kiểm tra `Origin`/`Referer` cho cookie mutations (`403 CSRF_REJECTED`) và WebSocket upgrade (`403`); kênh WS **`staffOnly`** cô lập sự kiện vận hành.
+   - `src/server/xlsx.js` và xuất CSV chấm công trung hòa tiền tố `=`, `+`, `-`, `@`, `\t`, `\r` (`CWE-1236`).
+   - Backup JSON loại bỏ `pin_hash`, `pin_salt`, `staff_sessions`; `/api/settings/public` & `/api/tables/public` không lộ `wifi_pass`, `qr_token`, `drawer_printer_host`.
+   - Security Headers đầy đủ: `nosniff`, `SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy`, `CSP`, `X-Robots-Tag: noindex, nofollow`, `HSTS` (trên HTTPS).
+7. **Phát hiện bất thường bảo mật (`GET /api/admin/security/anomalies`) & Tư thế bảo mật (`GET /api/admin/security/posture`)**:
+   - Cảnh báo: PIN mặc định chưa đổi, khóa PIN (`auth.lockout`), hủy đơn/món cao, chênh lệch két `>50.000đ`, ca mở `>12h`, **`FREQUENT_NO_SALE`** (`>=3`/24h), **`HIGH_INVOICE_ADJUSTMENTS`** (`>=2`/24h), **`QR_BLOCKED_BURST`**, **`OPEN_QR_MODE_WARNING`**.
 
 ---
 
 ## 2. Ma trận Phân quyền (Auth / RBAC Matrix)
 
-| Vai trò | Phạm vi cho phép | Bị chặn / Yêu cầu bổ sung |
+| Vai trò | Phạm vi cho phép | Kiểm soát / Bị chặn |
 | :--- | :--- | :--- |
-| **Khách (`guest`)** | `/`, `/order`, `/clock` (gửi công bằng PIN cá nhân), `GET /api/menu`, `/api/tables`, `/api/qr`, `/api/settings` (ẩn `wifi_pass`), `/api/health` (rút gọn), `POST /api/orders` (ép `source='qr'`, `dine_in`, `instant_serve=false`), `POST /api/alerts`, `POST /api/reservations` | Mọi API vận hành/admin → **`401 AUTH_REQUIRED`**; WS không nhận sự kiện nội bộ |
-| **Phục vụ (`hall`)** | `/hall`, đọc `bootstrap`/`orders`/`alerts`, chuyển món `ready_for_hall → served`, xử lý cảnh báo, tự đổi PIN | Checkout & `/api/admin/*` → **`403 FORBIDDEN`** |
-| **Bếp (`kitchen` / `chef`)** | `/kitchen`, đọc `bootstrap`/`orders`, chuyển món `pending → cooking → ready_for_hall`, `bump`, tự đổi PIN | Checkout & `/api/admin/*` → **`403 FORBIDDEN`** |
-| **Thu ngân (`cashier`)** | `/pos`, `/hall`, tạo/sửa đơn tại bàn & mang về, chuyển/gộp/tách bill, thanh toán (`checkout`), quản lý đặt bàn, mở/đóng ca Z-Report, khuyến mãi | `order.cancel`, `order.void_item`, giảm giá `>20%` **cần `override_pin` Quản lý** (`403 MANAGER_OVERRIDE_REQUIRED`); `/api/admin/staff`, `settings`, `backup`, `attendance`, `audit-logs`, `security/anomalies` → **`403 FORBIDDEN`** |
-| **Quản lý (`manager` / `admin`)** | Toàn quyền 9 mô-đun `/admin`, duyệt Override PIN, đặt lại PIN nhân viên, điều chỉnh bảng chấm công (bắt buộc lý do), xem `audit_logs` & `security/anomalies`, xuất `.xlsx` & tải backup JSON | Không được sửa/xóa trực tiếp `audit_logs` (trigger append-only) |
+| **Khách (`guest`)** | `/`, `/order`, `/clock` (PIN riêng), `GET /api/menu`, `tables/public`, `settings/public`, `qr/*`, `health` rút gọn, `POST /api/orders` (HMAC + honeypot + clamp QR), `alerts`, `reservations` | Toàn bộ API/màn hình nội bộ → **stealth `404`** (trên Public Dual-Port) hoặc **`401 AUTH_REQUIRED`** |
+| **Phục vụ (`hall`)** | `/hall`, xác nhận mang món, xử lý cảnh báo, **duyệt/từ chối đơn QR (`approve-qr`/`reject-qr`)**, tự đổi PIN | Checkout & `/api/admin/*` → **`403 FORBIDDEN`** |
+| **Bếp (`kitchen`/`chef`)** | `/kitchen`, nấu/ra món, tự đổi PIN | Checkout & `/api/admin/*` → **`403 FORBIDDEN`** |
+| **Thu ngân (`cashier`)** | `/pos`, `/hall`, tạo/sửa/gộp/tách/checkout, mở/đóng ca đếm mệnh giá, `cash_in`, `cash_out <= 200k`, duyệt đơn QR | `order.cancel`, `order.void_item`, giảm `>20%`, `safe_drop`, `cash_out > 200k`, `no_sale`, **`invoice adjust`** cần **`override_pin` Quản lý** (`403 MANAGER_OVERRIDE_REQUIRED`); chặn `/api/admin/{staff,settings,backup,attendance,audit-logs,security}` |
+| **Quản lý (`manager`/`admin`)** | Toàn quyền 9 mô-đun `/admin`, xoay QR, điều chỉnh công (bắt buộc lý do), `test_pulse` két ESC/POS, xem `audit_logs`, `anomalies`, `posture`, xuất `.xlsx` & backup JSON | Không thể sửa/xóa trực tiếp `audit_logs` (append-only triggers) |
 
 ---
 
-## 3. Rủi ro còn lại (Honest Residual Limits) & Định hướng nâng cấp
+## 3. Rủi ro còn lại (Honest Residual Limits)
 
-Hệ thống sử dụng PIN số để tối ưu tốc độ chạm trong giờ cao điểm nhà hàng; các giới hạn thực tế được công bố minh bạch:
-- **Chia sẻ PIN / Nhìn trộm (Shoulder-Surfing & Voluntary Buddy-Punching)**: dù xác thực `staff_code + PIN` ngăn người không biết PIN chấm hộ, nhân viên vẫn có thể tự đưa PIN cho đồng nghiệp. *Lộ trình (`v2.2+`)*: chụp ảnh webcam ẩn danh khi chấm công, **thẻ từ NFC/RFID / Access Card** (mô hình Toast/Square), **WebAuthn/Passkeys** và **geofencing Wi-Fi/BSSID**.
-- **Tài khoản `manager` chỉ dùng 1 lớp PIN**: khi mở qua Internet nên bổ sung **MFA / TOTP** hoặc cổng **Cloudflare Access / VPN / SSO** phía trước `/admin`.
-- **Phát hiện gian lận hiện dùng luật xác định (deterministic rules)**: chưa chạy mô hình ML (Isolation Forest / LSTM Autoencoder) như các tham chiếu trên Hugging Face.
-- **Lớp lưu trữ SQLite chưa mã hóa ổ đĩa ở tầng ứng dụng**: nên bật mã hóa đĩa (LUKS/FileVault/cloud disk encryption) và phân quyền tệp `chmod 600 data/huong-viet.db`.
-
----
-
-## 4. Nguồn tham chiếu Bảo mật thực tiễn
-
-- **GitHub (`Raktim94/orderrestro` & `ahmedali5530/restaurant-pos` / POSR)**: Học hỏi mô hình **Auth Session Gateway** (không gửi credential DB xuống trình duyệt), kỷ luật phân tách màn hình/quyền, vá XSS/auth alerts và giữ dấu vết kiểm toán (audit trail) khi sửa đơn hoặc ca làm.
-- **Hacker News (thảo luận thực chiến về POS, PIN, session & insider risk)**: Lưu ý thực tế về rủi ro nhìn trộm mã PIN/mật khẩu tại quầy, nguy cơ thiết bị nội bộ phơi thẳng ra Internet không xác thực, yêu cầu **scrypt/salted hash**, cookie **`HttpOnly; SameSite`**, chống giả mạo nguồn và phòng vệ rủi ro nội bộ (*insider threat*).
-- **Toast & Square POS**: Mô hình **Personal Passcode / Access Code** riêng cho từng nhân viên, nút **Timeclock** tách biệt (Vào ca / Nghỉ / Tan ca), **Manager Override** bắt buộc cho thao tác rủi ro (hủy đơn, giảm giá sâu), điều chỉnh công có lý do kiểm toán và định hướng **Access/Swipe Card** chống lộ PIN.
-- **Hugging Face (Fraud & Anomaly Detection)**: Tham chiếu định hướng ML tương lai như [`alirezaaminzadeh/attendance-anomaly-detector`](https://huggingface.co/alirezaaminzadeh/attendance-anomaly-detector) (mô hình lai Isolation Forest + LSTM Autoencoder cho gian lận chấm công) và các tập dữ liệu phát hiện giao dịch bất thường (`CiferAI/cifer-fraud-detection-k1-a`) làm cơ sở nâng cấp bộ phát hiện bất thường hiện tại.
+- **Chia sẻ PIN / Nhìn trộm**: xác thực `staff_code + PIN` chặn chấm hộ/mở két trái phép từ người ngoài, nhưng không ngăn việc nhân viên tự đưa PIN cho nhau → lộ trình: webcam chụp nhanh, thẻ từ NFC/RFID (Toast/Square), WebAuthn/Passkeys, geofencing Wi-Fi.
+- **MFA cho tài khoản Quản lý qua Internet**: cần kết hợp **Cloudflare Access / Tailscale / WireGuard** (đã có mẫu `deploy/`) hoặc bổ sung TOTP.
+- **Cảnh báo đa kênh ngoài trình duyệt**: Web Audio, iOS unlock banner, Browser Notification, Vibration & `vi-VN` TTS chạy 100% cục bộ không cần API key; **gửi tin nhắn Zalo OA / Telegram / SMS đòi hỏi API key bên thứ 3** (ngoài phạm vi zero-dependency mặc định).
+- **Phát hiện gian lận hiện dùng luật xác định** (ML *Isolation Forest / LSTM Autoencoder* là lộ trình).
 
 ---
 
-## 5. Checklist trước khi chạy Production (Cảnh báo Demo PIN)
+## 4. Nghiên cứu ngành & Cơ sở tham chiếu (`v2.2`)
 
-> [!CAUTION]
-> **KHÔNG** giữ nguyên mã PIN mẫu (`NV01`–`NV08`: `123456`..`890123`) khi vận hành thực tế hoặc mở ra mạng ngoài!
+- **GitHub Advisory (`GHSA-828g-2rq8-f3hv` / `CVE-2025-68044`)**: Lỗ hổng vượt quyền qua khoá do người dùng kiểm soát (*Authorization Bypass Through User-Controlled Key*) trên phần mềm đặt bàn nhà hàng → bài học không bao giờ tin `table_code`, `cashier_name`, `role` hay `source` từ client nếu thiếu xác thực phía server / HMAC token.
+- **Cash Drawer & Immutable Refunds (`finalpos.com`, Toast & Square POS)**: Mô hình mở ca (*opening float*), nộp két (*cash drops*), đếm mù/đếm mệnh giá đối soát cuối ca; hoàn tiền/điều chỉnh **tạo bản ghi liên kết riêng chứ không sửa/xoá đơn gốc**, gắn lý do và quản lý duyệt.
+- **Kinh nghiệm QR giả / spam thực tế & cộng đồng bảo mật (Schneier on Security — tag QR codes / rủi ro QR công khai)**: Mã QR tĩnh dễ đoán URL có thể bị chụp lại hoặc spam đơn ảo hàng loạt từ xa → áp dụng **HMAC token ký theo phiên bản**, nút **xoay QR**, honeypot, giới hạn số lượng và hàng đợi duyệt đơn (`approval_queue`).
+- **Hacker News (Zero-Trust self-hosting)**: Thực hành chuẩn cho hệ thống nội bộ nhà hàng là **không mở cổng router**, chạy **Public Storefront qua Cloudflare Tunnel** và **Internal Ops qua Tailscale / WireGuard / LAN** (cung cấp sẵn trong `deploy/docker-compose.yml`, `deploy/nginx.conf`, `deploy/Caddyfile`).
+- **Hugging Face (Fraud & Anomaly Detection)**: Tham chiếu định hướng ML tương lai [`alirezaaminzadeh/attendance-anomaly-detector`](https://huggingface.co/alirezaaminzadeh/attendance-anomaly-detector) (*Isolation Forest + LSTM Autoencoder*) và bộ dữ liệu giao dịch bất thường (`CiferAI/cifer-fraud-detection-k1-a`).
 
-- [ ] **Đổi toàn bộ mã PIN demo** cho `NV01`–`NV08` (đảm bảo thẻ cảnh báo `PIN mặc định` trong `/admin → Nhân viên & Chấm công` biến mất hoàn toàn).
-- [ ] Đặt biến môi trường **`HV_DEMO_HINTS=0`** để tắt hẳn endpoint `/api/auth/demo-hints` và ẩn chip gợi ý đăng nhập.
-- [ ] Chỉ bật **`TRUST_PROXY=1`** khi server đứng sau Reverse Proxy tin cậy (Nginx / Caddy / Cloudflare Tunnel); không bật khi phơi thẳng cổng.
-- [ ] Bật **HTTPS/TLS** bắt buộc để cookie `hv_session` gắn cờ `Secure` và kích hoạt `HSTS`.
-- [ ] Giữ cổng `8080` sau tường lửa / chỉ lắng nghe `127.0.0.1` nếu dùng proxy.
-- [ ] Rà soát **`/admin → Hóa đơn & Ca làm → Nhật ký & Bảo mật`** hằng tuần (khóa PIN, hủy đơn/món, chênh lệch két, ca quá 12h).
-- [ ] Sao lưu định kỳ qua `GET /api/admin/backup` (dữ liệu đã tự động loại bỏ `pin_hash`, `pin_salt`, `staff_sessions`).
+---
 
-## Báo cáo lỗ hổng bảo mật
+## 5. Checklist Production (Cảnh báo Demo PIN)
 
-Vui lòng không mở Issue công khai cho lỗ hổng bảo mật nghiêm trọng. Hãy gửi báo cáo trực tiếp qua GitHub Security Advisories của kho lưu trữ riêng tư kèm theo mô tả, bước tái hiện (PoC) và commit đang chạy.
+- [ ] Đổi toàn bộ mã PIN demo (`NV01`–`NV08`).
+- [ ] Đặt **`HV_DEMO_HINTS=0`** và cố định **`HV_QR_SECRET`** (64 hex chars).
+- [ ] Bật **`SPLIT_INTERNAL_SERVER=1`**, **`INTERNAL_HOST=127.0.0.1`** (hoặc IP Tailscale), **`TRUST_PROXY=1`** chỉ sau proxy tin cậy.
+- [ ] Dùng `qr_security_mode = signed` hoặc `approval_queue` (tuyệt đối không để `open_demo` trên Internet).
+- [ ] Kiểm tra từ 4G bên ngoài: `/admin`, `/pos`, `/api/admin/staff` trả **`404 Not Found`**; `/robots.txt` không lộ đường dẫn nội bộ.
+- [ ] Tải sao lưu định kỳ `GET /api/admin/backup` qua cổng nội bộ `8081`.

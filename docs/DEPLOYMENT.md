@@ -1,102 +1,69 @@
-# Hướng dẫn Triển khai & Bảo mật (Deployment Guide) — Hương Việt v2.1
+# Hướng dẫn Triển khai & Tách Mạng Bảo mật (Deployment Guide) — Hương Việt v2.2
 
-## 1. Triển khai tại quán trên mạng LAN Wi-Fi
+Hướng dẫn triển khai theo mô hình **Zero Open Router Ports**: **không mở cổng port-forwarding** trên modem/router nhà hàng. Các tệp cấu hình mẫu đặt tại **`deploy/`** ([`deploy/README.md`](../deploy/README.md)).
 
-### Yêu cầu tối thiểu
-- Máy chủ mini PC / laptop chạy Linux, macOS hoặc Windows.
-- **Node.js `>= 22.5.0`** (không cần `npm install`, không cần cài DB rời).
-- Router Wi-Fi ổn định, gán IP tĩnh cho máy chủ (ví dụ `192.168.1.15`).
+---
 
-### Khởi chạy nhanh
-```bash
-git clone https://github.com/hoangvandat8679-dot/huong-viet-pos.git
-cd huong-viet-pos
-cp .env.example .env   # tham khảo biến môi trường
-PORT=8080 HOST=0.0.0.0 npm start
-```
+## 1. Bảng cấu hình Tách Mạng Public / Internal (`deploy/`)
 
-- Trang khách / QR: `http://192.168.1.15:8080/` (`/order?ban=01`)
-- Kiosk Chấm công: `http://192.168.1.15:8080/clock` (`/cham-cong`)
-- Màn hình Bếp: `http://192.168.1.15:8080/kitchen` (`/bep`)
-- Màn hình Phục vụ: `http://192.168.1.15:8080/hall`
-- Thu ngân POS: `http://192.168.1.15:8080/pos` (`/thanh-toan`)
-- Quản trị Admin: `http://192.168.1.15:8080/admin` (`/quan-tri`)
+| Tệp cấu hình | Vai trò | Điểm chính |
+| :--- | :--- | :--- |
+| **`deploy/docker-compose.yml`** | Triển khai container + tuỳ chọn `cloudflared` profile | Bind loopback Dual-Port (`:8080` Public, `:8081` Internal), `read_only` rootfs, `HV_DEMO_HINTS=0`, volume bền vững `/app/data` |
+| **`deploy/nginx.conf`** | Reverse Proxy Nginx | Chặn sẵn route nội bộ trên domain công khai bằng **stealth `404`**, proxy WebSocket `/ws`, truyền `X-Forwarded-For`/`X-Forwarded-Proto` |
+| **`deploy/Caddyfile`** | Reverse Proxy Caddy v2 | Tự cấp HTTPS TLS, stealth `404` cho route nội bộ trên mặt phẳng Public |
+| **`deploy/README.md`** | Hướng dẫn chi tiết tiếng Việt | Tách **Cloudflare Tunnel (`:8080`)** vs **Tailscale / WireGuard / LAN (`:8081`)**, tạo `HV_QR_SECRET`, kết nối máy in ESC/POS |
 
-### Biến môi trường bảo mật quan trọng
-| Biến | Mặc định | Khuyến nghị Production |
+### Biến môi trường cốt lõi
+
+| Biến | Mặc định | Production khuyến nghị |
 | :--- | :---: | :--- |
-| `HOST` | `0.0.0.0` | `127.0.0.1` nếu đứng sau Reverse Proxy (Nginx/Caddy) |
-| `PORT` | `8080` | `8080` |
-| `HV_DB_PATH` | `./data/huong-viet.db` | Đường dẫn ổ đĩa bền vững, quyền `chmod 600` |
-| `HV_DEMO_HINTS` | `1` (bật khi demo) | **`0`** (tắt hoàn toàn gợi ý tài khoản demo) |
-| `TRUST_PROXY` | `0` | **`1`** chỉ khi chạy sau Reverse Proxy tin cậy để đọc `x-forwarded-for` và `x-forwarded-proto` |
+| `SPLIT_INTERNAL_SERVER` | `0` | **`1`** (tách riêng cổng Public và Internal) |
+| `PORT` | `8080` | `8080` (Public Storefront & QR — chỉ trỏ qua Cloudflare Tunnel/proxy) |
+| `INTERNAL_PORT` | `8081` | `8081` (Internal Ops: POS, KDS, Hall, Admin, Clock) |
+| `INTERNAL_HOST` | `127.0.0.1` | `127.0.0.1` (hoặc IP Tailscale/WireGuard) |
+| `INTERNAL_ALLOWED_CIDRS` | loopback + RFC1918 + `100.64.0.0/10` + `fc00::/7` | Giữ mặc định hoặc siết chặt theo subnet LAN / Tailnet |
+| `TRUST_PROXY` | `0` | **`1`** chỉ khi chạy sau Reverse Proxy tin cậy |
+| `HV_DEMO_HINTS` | `1` | **`0`** (tắt hoàn toàn gợi ý mã PIN demo) |
+| `HV_QR_SECRET` | tự sinh `data/.qr_secret` (`0600`) | 64 ký tự hex ngẫu nhiên cố định qua env |
+| `HV_DB_PATH` | `./data/huong-viet.db` | Volume bền vững, quyền `chmod 600` |
 
 ---
 
-## 2. Chạy nền bằng `systemd` (Linux)
+## 2. Sơ đồ vận hành thực tế (Cloudflare Tunnel + Tailscale)
 
-```ini
-# /etc/systemd/system/huong-viet.service
-[Unit]
-Description=Huong Viet Restaurant POS v2.1
-After=network.target
+```text
+Thực khách (4G / Internet)  --> Cloudflare Tunnel (HTTPS)     --> :8080 (Public Storefront + QR HMAC)
+Nhân viên (POS/KDS/Admin)   --> Tailscale / WireGuard / LAN   --> :8081 (Internal Ops + CIDR + PIN/RBAC)
+Máy chủ Hương Việt          --> TCP 9100 (IP nội bộ RFC1918)  --> Máy in nhiệt --> Cáp RJ11/RJ12 --> Két tiền
+```
 
-[Service]
-Type=simple
-User=pos
-WorkingDirectory=/opt/huong-viet-pos
-Environment=NODE_ENV=production
-Environment=HOST=127.0.0.1
-Environment=PORT=8080
-Environment=HV_DEMO_HINTS=0
-Environment=TRUST_PROXY=1
-Environment=HV_DB_PATH=/opt/huong-viet-pos/data/huong-viet.db
-ExecStart=/usr/bin/node --no-warnings server.js
-Restart=always
-RestartSec=3
+> Tuyệt đối **KHÔNG** tạo route Cloudflare Tunnel trỏ về cổng `8081`. Mọi yêu cầu `/admin`, `/pos`, `/kitchen`, `/hall`, `/clock`, `/api/admin/*`, `/api/auth/*` trên cổng `8080` đều trả **`404 Not Found`**.
 
-[Install]
-WantedBy=multi-user.target
+---
+
+## 3. Khởi chạy nhanh & Docker Compose
+
+```bash
+# Sinh HV_QR_SECRET (64 hex chars)
+export HV_QR_SECRET="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
+
+# Chạy trực tiếp Node 22 (Dual-Port)
+SPLIT_INTERNAL_SERVER=1 PORT=8080 INTERNAL_PORT=8081 INTERNAL_HOST=127.0.0.1 \
+  HV_DEMO_HINTS=0 HV_QR_SECRET="$HV_QR_SECRET" npm start
+
+# Hoặc chạy Docker Compose + Cloudflare Tunnel
+cd deploy && CLOUDFLARE_TUNNEL_TOKEN="eyJ..." docker compose --profile tunnel up -d
 ```
 
 ---
 
-## 3. Docker & Cloud Run
+## 4. Kết nối két tiền ESC/POS & Checklist Go-Live
 
-```dockerfile
-FROM node:22-alpine
-WORKDIR /app
-COPY server.js package.json build.py ./
-COPY src ./src
-COPY public ./public
-COPY scripts ./scripts
-RUN mkdir -p /app/data && chown -R node:node /app/data
-USER node
-ENV HOST=0.0.0.0 PORT=8080 HV_DEMO_HINTS=0 HV_DB_PATH=/app/data/huong-viet.db
-EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://127.0.0.1:8080/api/health || exit 1
-CMD ["node", "--no-warnings", "server.js"]
-```
-
-> Gắn volume bền vững cho `/app/data` để giữ SQLite, lịch sử phiên và nhật ký `audit_logs`.
-
----
-
-## 4. Sao lưu & Khôi phục
-
-- **Health check công khai:** `GET /api/health` trả `{ ok: true, status: "healthy", service: "huong-viet-pos", version: "2.0.0" }` (không lộ số đơn/bàn/kho cho người chưa đăng nhập). Đăng nhập `manager` để xem thêm `storage`, `uptimeSec`, `counts`.
-- **Sao lưu JSON an toàn:** Vào `/admin → Cài đặt Quán → Sao lưu & Hệ thống → Tải bản sao lưu (.json)` (`GET /api/admin/backup`, yêu cầu quyền `manager`; tự động loại bỏ `pin_hash`, `pin_salt`, `staff_sessions`).
-- **Sao lưu nhị phân SQLite:** dừng tiến trình hoặc dùng SQLite backup API, lưu `data/huong-viet.db` vào nơi mã hóa ngoài máy chủ.
-
----
-
-## 5. Checklist trước khi vận hành thực tế (Production & Demo-PIN Warning)
-
-- [ ] **Đổi toàn bộ mã PIN demo (`NV01`–`NV08`: `123456`..`890123`)** ngay lần đăng nhập đầu tiên.
-- [ ] Đặt **`HV_DEMO_HINTS=0`** để tắt endpoint `/api/auth/demo-hints` và ẩn chip gợi ý nhanh.
-- [ ] Bật **HTTPS/TLS** (Nginx / Caddy / Cloudflare Tunnel) để trình duyệt gửi cookie `hv_session` với cờ **`Secure`** và nhận `HSTS`.
-- [ ] Chỉ đặt **`TRUST_PROXY=1`** khi chắc chắn mọi lưu lượng đi qua proxy tin cậy (ngăn giả mạo `X-Forwarded-For`).
-- [ ] Đặt thêm cổng **VPN / Cloudflare Access / MFA** trước `/admin` nếu quản lý từ xa qua Internet.
-- [ ] Phân quyền tệp dữ liệu `chmod 600 data/huong-viet.db` và bật mã hóa ổ đĩa ở tầng hệ điều hành.
-- [ ] Kiểm tra định kỳ `/admin → Hóa đơn & Ca làm → Nhật ký & Bảo mật` (cảnh báo bất thường `auth.lockout`, hủy đơn/món cao, chênh két `>50k`, ca mở `>12h`).
-- [ ] Thử khôi phục bản sao lưu tối thiểu 1 lần/tháng.
+1. Cấp IP tĩnh nội bộ (RFC1918, vd `192.168.1.200:9100`) cho máy in bill có cổng **DK RJ11/RJ12**.
+2. Vào **Admin → Cài đặt → Két tiền**, chọn **`escpos_lan`**, nhập IP/cổng/chân DK (`Pin 2` / `Pin 5`), nhấn **Kiểm tra xung mở két** (`1B 70 00 19 FA`).
+3. Checklist trước khi mở quán:
+   - [ ] Đổi toàn bộ mã PIN demo (`NV01`–`NV08`).
+   - [ ] Đặt `HV_DEMO_HINTS=0` và cố định `HV_QR_SECRET`.
+   - [ ] Đặt `qr_security_mode = signed` (hoặc `approval_queue` nếu đông khách lạ); không để `open_demo` ngoài Internet.
+   - [ ] Kiểm chứng từ mạng 4G: `/admin`, `/pos`, `/api/admin/staff` trả **`404 Not Found`**; `/robots.txt` chỉ có `Allow: /`.
+   - [ ] Đặt lịch sao lưu định kỳ `GET /api/admin/backup` qua cổng nội bộ `8081` và test khôi phục hằng tháng.

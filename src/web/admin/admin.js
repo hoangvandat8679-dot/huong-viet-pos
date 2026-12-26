@@ -312,9 +312,11 @@
     if ($('inv-pane-ledger')) $('inv-pane-ledger').hidden = state.invSubtab !== 'ledger';
     if ($('inv-pane-shifts')) $('inv-pane-shifts').hidden = state.invSubtab !== 'shifts';
     if ($('inv-pane-audit')) $('inv-pane-audit').hidden = state.invSubtab !== 'audit';
+    if (state.invSubtab === 'shifts') loadDrawerEvents({ silent: true });
     if (state.invSubtab === 'audit') {
       loadAuditLogs({ silent: true });
       loadAnomalies({ silent: true });
+      loadSecurityPosture({ silent: true });
     }
   }
 
@@ -729,12 +731,41 @@
     renderLedgerInvoices();
   }
 
+  const INV_STATUS_META = {
+    paid: { label: 'Đã TT', cls: 'st-paid' },
+    adjusted: { label: 'Đã điều chỉnh', cls: 'st-warn' },
+    refunded: { label: 'Hoàn tiền', cls: 'st-info' },
+    voided: { label: 'Đã huỷ', cls: 'st-cancelled' },
+    cancelled: { label: 'Đã huỷ', cls: 'st-cancelled' },
+  };
+
+  const INV_ADJ_KIND_LABELS = {
+    discount_adjust: 'Giảm giá bù',
+    method_change: 'Đổi PT thanh toán',
+    partial_refund: 'Hoàn một phần',
+    full_refund: 'Hoàn toàn bộ',
+    void_paid: 'Huỷ HĐ đã TT',
+  };
+
+  const DRAWER_KIND_LABELS = {
+    open_shift: 'Mở ca',
+    close_shift: 'Chốt ca',
+    cash_sale: 'Thu tiền mặt',
+    cash_refund: 'Hoàn tiền mặt',
+    cash_in: 'Thu bổ sung',
+    cash_out: 'Chi vặt',
+    safe_drop: 'Nộp két an toàn',
+    no_sale: 'Mở két (No-Sale)',
+    test_pulse: 'Test xung ESC/POS',
+  };
+
   function renderLedgerInvoices() {
     const tbody = $('ledger-tbody');
     if (!tbody) return;
     const qFold = HV.fold(state.ledgerSearch);
     const list = state.ledgerInvoices.filter((inv) => {
-      const status = String(inv.status || 'paid').toLowerCase();
+      const rawStatus = String(inv.status || 'paid').toLowerCase();
+      const status = rawStatus === 'cancelled' ? 'voided' : rawStatus;
       if (state.ledgerStatus !== 'all' && status !== state.ledgerStatus) return false;
       if (state.ledgerMethod !== 'all' && String(inv.payment_method || '') !== state.ledgerMethod) return false;
       if (qFold) {
@@ -753,9 +784,16 @@
     tbody.innerHTML = list
       .map((inv) => {
         const status = String(inv.status || 'paid').toLowerCase();
-        const isCancelled = status === 'cancelled' || status === 'voided';
+        const stMeta = INV_STATUS_META[status] || INV_STATUS_META.paid;
         const tbl = inv.table_code ? `Bàn ${inv.table_code}${inv.zone ? ` · ${inv.zone}` : ''}` : 'Mang về';
         const pmLabel = HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method || 'Tiền mặt';
+        const orig = num(inv.grand_total);
+        const adj = inv.adjusted_total !== null && inv.adjusted_total !== undefined ? num(inv.adjusted_total) : orig;
+        const refunded = num(inv.refunded_total);
+        const totalHtml =
+          adj !== orig || refunded > 0
+            ? `<strong>${esc(HV.vnd(adj))}</strong><div class="adm-muted-sm">Gốc: ${esc(HV.vnd(orig))}${refunded > 0 ? ` · Hoàn: ${esc(HV.vnd(refunded))}` : ''}</div>`
+            : `<strong>${esc(HV.vnd(orig))}</strong>`;
         return `
           <tr data-invoice-id="${inv.id}">
             <td><strong class="hv-num">${esc(inv.invoice_code)}</strong></td>
@@ -763,15 +801,110 @@
             <td>${esc(tbl)}</td>
             <td>${esc(inv.cashier_name || 'Thu ngân')}</td>
             <td>${esc(pmLabel)}</td>
-            <td><span class="adm-status-pill ${isCancelled ? 'st-cancelled' : 'st-paid'}">${isCancelled ? 'Đã hủy' : 'Đã thanh toán'}</span></td>
-            <td class="is-num hv-num"><strong>${esc(HV.vnd(inv.grand_total))}</strong></td>
+            <td><span class="adm-status-pill ${stMeta.cls}">${esc(stMeta.label)}</span></td>
+            <td class="is-num hv-num">${totalHtml}</td>
             <td class="is-end">
-              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="view-invoice" data-id="${inv.id}">Xem / In 80mm</button>
+              <div class="adm-row-actions">
+                <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="adjust-invoice" data-id="${inv.id}">Điều chỉnh</button>
+                <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="view-invoice" data-id="${inv.id}">Xem / In</button>
+              </div>
             </td>
           </tr>
         `;
       })
       .join('');
+  }
+
+  function syncAdminInvoiceAdjustFields() {
+    const kind = $('adm-inv-adj-kind')?.value || 'discount_adjust';
+    if ($('adm-inv-adj-discount-wrap')) $('adm-inv-adj-discount-wrap').hidden = kind !== 'discount_adjust';
+    if ($('adm-inv-adj-method-wrap')) $('adm-inv-adj-method-wrap').hidden = kind !== 'method_change';
+    if ($('adm-inv-adj-refund-wrap')) $('adm-inv-adj-refund-wrap').hidden = !['partial_refund', 'full_refund', 'void_paid'].includes(kind);
+    if ($('adm-inv-adj-refund-amt')) $('adm-inv-adj-refund-amt').disabled = kind === 'full_refund' || kind === 'void_paid';
+  }
+
+  async function openAdminInvoiceAdjustDialog(invoiceId) {
+    const inv = state.ledgerInvoices.find((x) => String(x.id) === String(invoiceId));
+    if (!inv) return;
+    $('adm-inv-adj-id').value = String(inv.id);
+    const curTotal = inv.adjusted_total !== null && inv.adjusted_total !== undefined ? num(inv.adjusted_total) : num(inv.grand_total);
+    const refunded = num(inv.refunded_total);
+    const remaining = Math.max(0, num(inv.grand_total) - refunded);
+    if ($('adm-inv-adj-summary')) {
+      $('adm-inv-adj-summary').innerHTML =
+        `<strong>${esc(inv.invoice_code)}</strong> · Hình thức: <b>${esc(HV.PAYMENT_LABELS[inv.payment_method] || inv.payment_method)}</b><br>` +
+        `Tổng gốc: <b class="hv-num">${esc(HV.vnd(inv.grand_total))}</b> · Hiện hành: <b class="hv-num">${esc(HV.vnd(curTotal))}</b> · Có thể hoàn: <b class="hv-num">${esc(HV.vnd(remaining))}</b>`;
+    }
+    if ($('adm-inv-adj-kind')) $('adm-inv-adj-kind').value = 'discount_adjust';
+    if ($('adm-inv-adj-disc-val')) $('adm-inv-adj-disc-val').value = '0';
+    if ($('adm-inv-adj-new-method')) $('adm-inv-adj-new-method').value = inv.payment_method || 'cash';
+    if ($('adm-inv-adj-refund-amt')) $('adm-inv-adj-refund-amt').value = String(remaining);
+    if ($('adm-inv-adj-refund-method')) $('adm-inv-adj-refund-method').value = inv.payment_method || 'cash';
+    if ($('adm-inv-adj-reason')) $('adm-inv-adj-reason').value = '';
+    syncAdminInvoiceAdjustFields();
+
+    const histEl = $('adm-inv-adj-history');
+    if (histEl) histEl.innerHTML = 'Đang tải lịch sử điều chỉnh…';
+    openDialog($('dlg-admin-invoice-adjust'));
+
+    try {
+      const res = await HV.get(`/api/admin/invoices/${encodeURIComponent(inv.id)}/adjustments`);
+      const items = Array.isArray(res.adjustments) ? res.adjustments : Array.isArray(res.items) ? res.items : [];
+      if (!histEl) return;
+      if (!items.length) {
+        histEl.innerHTML = 'Chưa có điều chỉnh nào cho hoá đơn này.';
+      } else {
+        histEl.innerHTML = items
+          .map(
+            (a) => `
+            <div class="adm-adj-hist-row">
+              <div><strong>${esc(INV_ADJ_KIND_LABELS[a.kind] || a.kind)}</strong> · <span class="hv-num">${esc(HV.formatDateTime(a.created_at))}</span></div>
+              <div class="hv-num">${esc(HV.vnd(a.before_total))} → <strong>${esc(HV.vnd(a.after_total))}</strong>${num(a.refund_amount) > 0 ? ` · Hoàn: ${esc(HV.vnd(a.refund_amount))}` : ''}${a.before_method && a.after_method && a.before_method !== a.after_method ? ` · ${esc(a.before_method)}→${esc(a.after_method)}` : ''}</div>
+              <div>Lý do: ${esc(a.reason || '—')} · Bởi: ${esc(a.actor_name || a.actor_code || '—')}${a.authorizer_name ? ` (Duyệt: ${esc(a.authorizer_name)})` : ''}</div>
+            </div>
+          `
+          )
+          .join('');
+      }
+    } catch (_) {
+      if (histEl) histEl.innerHTML = 'Không thể tải lịch sử điều chỉnh.';
+    }
+  }
+
+  async function submitAdminInvoiceAdjust() {
+    const id = $('adm-inv-adj-id')?.value.trim();
+    const kind = $('adm-inv-adj-kind')?.value || 'discount_adjust';
+    const reason = ($('adm-inv-adj-reason')?.value || '').trim();
+    if (!id) return;
+    if (reason.length < 3) {
+      HV.toast('Vui lòng nhập lý do điều chỉnh (tối thiểu 3 ký tự)', 'error');
+      return;
+    }
+    const payload = { kind, reason };
+    if (kind === 'discount_adjust') {
+      payload.discount_type = $('adm-inv-adj-disc-type')?.value || 'amount';
+      payload.discount_value = Math.max(0, num($('adm-inv-adj-disc-val')?.value));
+    } else if (kind === 'method_change') {
+      payload.new_method = $('adm-inv-adj-new-method')?.value || 'cash';
+    } else if (kind === 'partial_refund') {
+      payload.refund_amount = Math.max(0, num($('adm-inv-adj-refund-amt')?.value));
+      payload.refund_method = $('adm-inv-adj-refund-method')?.value || 'cash';
+    } else {
+      payload.refund_method = $('adm-inv-adj-refund-method')?.value || 'cash';
+    }
+    try {
+      await HV.post(`/api/admin/invoices/${encodeURIComponent(id)}/adjust`, payload);
+      closeDialog($('dlg-admin-invoice-adjust'));
+      HV.toast('Đã ghi nhận điều chỉnh hoá đơn và lưu vết kiểm toán', 'success');
+      await Promise.all([
+        loadLedgerInvoices({ silent: true }),
+        loadShifts({ silent: true }),
+        loadDrawerEvents({ silent: true }),
+        loadAuditLogs({ silent: true }),
+      ]);
+    } catch (err) {
+      HV.toast(err.message || 'Không thể điều chỉnh hoá đơn', 'error');
+    }
   }
 
   async function loadShifts(opts = {}) {
@@ -783,9 +916,41 @@
         liveSummary: res.liveSummary || null,
       };
       renderShifts();
+      loadDrawerEvents({ silent: true });
       updateSidebarBadges();
     } catch (err) {
       if (!opts.silent) HV.toast(err.message || 'Không thể tải dữ liệu ca thu ngân', 'error');
+    }
+  }
+
+  async function loadDrawerEvents(opts = {}) {
+    const tbody = $('drawer-events-tbody');
+    if (!tbody) return;
+    try {
+      const res = await HV.get('/api/admin/drawer/events');
+      const items = Array.isArray(res.events) ? res.events : Array.isArray(res.items) ? res.items : [];
+      if (!items.length) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:18px;" class="hv-muted">Chưa có sự kiện mở két tiền nào.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = items
+        .slice(0, 40)
+        .map((ev) => {
+          const isWarn = ev.kind === 'no_sale' || ev.kind === 'cash_refund';
+          return `
+            <tr>
+              <td class="hv-num" style="font-size:0.78rem;white-space:nowrap">${esc(HV.formatDateTime(ev.created_at))}</td>
+              <td><span class="adm-status-pill ${isWarn ? 'st-warn' : 'st-info'}">${esc(DRAWER_KIND_LABELS[ev.kind] || ev.kind)}</span></td>
+              <td>${esc(ev.staff_code ? `${ev.staff_code} · ${ev.staff_name || ''}` : ev.staff_name || '—')}</td>
+              <td>${ev.authorizer_name ? esc(ev.authorizer_name) : '<span class="adm-muted-sm">—</span>'}</td>
+              <td class="hv-num" style="font-size:0.75rem">${esc(ev.hardware_mode || 'manual_box')}${ev.escpos_hex ? `<div class="adm-muted-sm"><code>${esc(ev.escpos_hex)}</code></div>` : ''}</td>
+              <td style="font-size:0.8rem">${esc(ev.reason || '—')}</td>
+            </tr>
+          `;
+        })
+        .join('');
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải lịch sử mở két', 'error');
     }
   }
 
@@ -799,10 +964,14 @@
       if (cur) {
         const opening = num(cur.opening_cash);
         const cashSales = num(live.total_cash ?? cur.total_cash);
+        const cashIn = num(live.cash_in ?? cur.cash_in);
+        const cashOut = num(live.cash_out ?? cur.cash_out);
+        const safeDrop = num(live.safe_drop ?? cur.safe_drop);
+        const cashRefunds = num(live.cash_refunds ?? cur.cash_refunds);
         const transferSales = num(live.total_transfer ?? cur.total_transfer);
         const cardSales = num(live.total_card ?? cur.total_card);
         const invCount = num(live.invoice_count ?? cur.invoice_count);
-        const expectedCash = num(live.expected_cash ?? (opening + cashSales));
+        const expectedCash = num(live.expected_cash ?? (opening + cashSales + cashIn - cashOut - safeDrop - cashRefunds));
         hero.classList.remove('is-closed');
         hero.innerHTML = `
           <div class="adm-shift-hero-head">
@@ -814,11 +983,15 @@
             <button type="button" id="btn-open-close-shift" class="hv-btn hv-btn-gold">Chốt ca &amp; Đối soát</button>
           </div>
           <div class="adm-shift-metrics">
-            <div class="adm-shift-metric"><span>Tiền đầu ca</span><strong class="hv-num">${esc(HV.vnd(opening))}</strong></div>
-            <div class="adm-shift-metric"><span>Thu Tiền mặt</span><strong class="hv-num">${esc(HV.vnd(cashSales))}</strong></div>
-            <div class="adm-shift-metric"><span>Chuyển khoản / QR</span><strong class="hv-num">${esc(HV.vnd(transferSales))}</strong></div>
-            <div class="adm-shift-metric"><span>Thanh toán Thẻ</span><strong class="hv-num">${esc(HV.vnd(cardSales))}</strong></div>
-            <div class="adm-shift-metric is-total"><span>Tổng dự kiến két</span><strong class="hv-num">${esc(HV.vnd(expectedCash))}</strong></div>
+            <div class="adm-shift-metric"><span>Đầu ca</span><strong class="hv-num">${esc(HV.vnd(opening))}</strong></div>
+            <div class="adm-shift-metric"><span>Thu mặt</span><strong class="hv-num">${esc(HV.vnd(cashSales))}</strong></div>
+            <div class="adm-shift-metric"><span>Thu thêm (+)</span><strong class="hv-num" style="color:var(--hv-green-text)">+${esc(HV.vnd(cashIn))}</strong></div>
+            <div class="adm-shift-metric"><span>Chi vặt (−)</span><strong class="hv-num" style="color:var(--hv-danger-text)">−${esc(HV.vnd(cashOut))}</strong></div>
+            <div class="adm-shift-metric"><span>Nộp két (−)</span><strong class="hv-num">−${esc(HV.vnd(safeDrop))}</strong></div>
+            <div class="adm-shift-metric"><span>Hoàn mặt (−)</span><strong class="hv-num" style="color:var(--hv-danger-text)">−${esc(HV.vnd(cashRefunds))}</strong></div>
+            <div class="adm-shift-metric"><span>CK / QR</span><strong class="hv-num">${esc(HV.vnd(transferSales))}</strong></div>
+            <div class="adm-shift-metric"><span>Thẻ</span><strong class="hv-num">${esc(HV.vnd(cardSales))}</strong></div>
+            <div class="adm-shift-metric is-total"><span>Dự kiến két</span><strong class="hv-num">${esc(HV.vnd(expectedCash))}</strong></div>
           </div>
         `;
       } else {
@@ -839,13 +1012,14 @@
     if (tbody) {
       const hist = state.shiftsData?.history || [];
       if (hist.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:24px;" class="hv-muted">Chưa có lịch sử ca thu ngân nào.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:24px;" class="hv-muted">Chưa có lịch sử ca thu ngân nào.</td></tr>`;
       } else {
         tbody.innerHTML = hist
           .map((s) => {
             const variance = num(s.variance);
             const vClass = variance === 0 ? 'st-ok' : variance > 0 ? 'st-info' : 'st-danger';
             const nonCash = num(s.total_transfer) + num(s.total_card);
+            const moveParts = `+${formatCompactVnd(s.cash_in || 0)} / −${formatCompactVnd(num(s.cash_out) + num(s.safe_drop) + num(s.cash_refunds))}`;
             return `
               <tr>
                 <td>
@@ -856,6 +1030,7 @@
                 <td class="is-num hv-num">${num(s.invoice_count)}</td>
                 <td class="is-num hv-num">${esc(HV.vnd(s.opening_cash || 0))}</td>
                 <td class="is-num hv-num">${esc(HV.vnd(s.total_cash || 0))}</td>
+                <td class="is-num hv-num" style="font-size:0.76rem">${esc(moveParts)}</td>
                 <td class="is-num hv-num">${esc(HV.vnd(nonCash))}</td>
                 <td class="is-num hv-num"><strong>${esc(HV.vnd(s.expected_cash || 0))}</strong></td>
                 <td class="is-num hv-num">${esc(HV.vnd(s.counted_cash || 0))}</td>
@@ -2361,8 +2536,53 @@
     return /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(urlStr || '').trim());
   }
 
-  function buildTableQrUrl(tableCode) {
-    return `${getEffectiveBaseUrl()}/order?ban=${encodeURIComponent(String(tableCode))}`;
+  function buildTableQrUrl(tableOrCode) {
+    if (tableOrCode && typeof tableOrCode === 'object') {
+      if (tableOrCode.qr_url && /^https?:\/\//i.test(String(tableOrCode.qr_url))) {
+        return String(tableOrCode.qr_url);
+      }
+      const base = `${getEffectiveBaseUrl()}/order?ban=${encodeURIComponent(String(tableOrCode.code))}`;
+      return tableOrCode.qr_token ? `${base}&t=${encodeURIComponent(String(tableOrCode.qr_token))}` : base;
+    }
+    return `${getEffectiveBaseUrl()}/order?ban=${encodeURIComponent(String(tableOrCode))}`;
+  }
+
+  async function rotateTableQr(table) {
+    if (!table) return;
+    try {
+      const res = await HV.post(`/api/admin/tables/${encodeURIComponent(table.id)}/rotate-qr`, {});
+      if (res.table) {
+        const idx = state.tables.findIndex((t) => Number(t.id) === Number(table.id));
+        if (idx >= 0) state.tables[idx] = res.table;
+      } else {
+        await refreshTables();
+      }
+      renderTablesGrid();
+      if (state.lastPrintJob === 'batch_qr') populatePrintQrSheet(state.tables, false);
+      HV.toast(`Đã xoay mã QR mới cho Bàn ${table.code} — mã cũ đã vô hiệu`, 'success');
+    } catch (err) {
+      HV.toast(err.message || `Không thể xoay QR cho Bàn ${table.code}`, 'error');
+    }
+  }
+
+  function promptRotateAllQr() {
+    openConfirmDialog({
+      title: 'Xoay tất cả mã QR bàn?',
+      entityName: `Toàn bộ ${state.tables.length} bàn`,
+      message: 'Tất cả mã QR cũ đã in hoặc bị chụp lộ lên mạng sẽ NGỪNG hoạt động ngay lập tức. Sau khi xoay, bạn cần in lại bảng mã QR mới cho từng bàn.',
+      onConfirm: async () => {
+        try {
+          const res = await HV.post('/api/admin/tables/rotate-all-qr', {});
+          if (Array.isArray(res.tables)) state.tables = res.tables;
+          else await refreshTables();
+          renderTablesGrid();
+          populatePrintQrSheet(state.tables, false);
+          HV.toast('Đã xoay mới toàn bộ mã QR bàn', 'success');
+        } catch (err) {
+          HV.toast(err.message || 'Không thể xoay tất cả mã QR', 'error');
+        }
+      },
+    });
   }
 
   function renderNetworkConfig() {
@@ -2452,23 +2672,24 @@
         const customName = t.name && t.name.trim() && t.name.trim() !== `Bàn ${codeStr}` ? t.name.trim() : '';
         const statusKey = t.status || 'empty';
         const statusLabel = HV.TABLE_STATUS_LABELS[statusKey] || 'Trống';
-        const qrUrl = buildTableQrUrl(codeStr);
+        const qrVer = Math.max(1, num(t.qr_token_version, 1));
+        const qrUrl = buildTableQrUrl(t);
         const svgMarkup = QR.toSVG(qrUrl, { ecc: 'Q', margin: 4, size: 196, dark: '#000000', light: '#ffffff' });
         return `
           <article class="adm-qr-card hv-card" data-code="${esc(codeStr)}" data-table-id="${t.id}">
             <div class="adm-qr-card-top">
               <div class="adm-qr-title-group">
-                <span class="adm-qr-code-tag">Bàn ${esc(codeStr)}</span>
+                <span class="adm-qr-code-tag">Bàn ${esc(codeStr)}<span class="adm-qr-ver-badge">v${qrVer}</span></span>
                 ${customName ? `<strong class="adm-qr-custom-name">${esc(customName)}</strong>` : ''}
               </div>
               <span class="adm-status-pill st-${esc(statusKey)}">${esc(statusLabel)}</span>
             </div>
-            <div class="adm-qr-meta">${esc(t.zone)} · <span class="hv-num">${num(t.seats, 4)}</span> ghế</div>
+            <div class="adm-qr-meta">${esc(t.zone)} · <span class="hv-num">${num(t.seats, 4)}</span> ghế${t.qr_token ? ' · <b>HMAC</b>' : ''}</div>
             <div class="adm-qr-svg-box">${svgMarkup}</div>
             <code class="adm-qr-url">${esc(qrUrl)}</code>
             <div class="adm-qr-actions">
               <button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-act="download-png" data-id="${t.id}">Tải ảnh QR</button>
-              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="print-one" data-id="${t.id}">In QR</button>
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="rotate-qr" data-id="${t.id}">Xoay QR</button>
               <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-table" data-id="${t.id}">Sửa</button>
               <button type="button" class="adm-more-btn" data-act="more-table" data-id="${t.id}" aria-label="Tuỳ chọn khác cho Bàn ${esc(codeStr)}">${icon('more', 16) || '⋯'}</button>
             </div>
@@ -2489,7 +2710,7 @@
       .map((t) => {
         const codeStr = String(t.code);
         const customName = t.name && t.name.trim() && t.name.trim() !== `Bàn ${codeStr}` ? ` · ${t.name.trim()}` : '';
-        const qrUrl = buildTableQrUrl(codeStr);
+        const qrUrl = buildTableQrUrl(t);
         const svgMarkup = QR.toSVG(qrUrl, { ecc: 'Q', margin: 4, size: svgPx, dark: '#000000', light: '#ffffff' });
         return `
           <article class="print-qr-card" data-code="${esc(codeStr)}">
@@ -2515,7 +2736,7 @@
   function downloadTableQrPng(table) {
     if (!table) return;
     const codeStr = String(table.code);
-    const qrUrl = buildTableQrUrl(codeStr);
+    const qrUrl = buildTableQrUrl(table);
     const matrixObj = QR.encode(qrUrl, { ecc: 'Q' });
     const restName = (state.storeSettings?.store_name || state.settings?.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT').toUpperCase();
     const W = 600, H = 720;
@@ -2696,6 +2917,15 @@
     if ($('set-bank-bin')) $('set-bank-bin').value = s.bank_bin || BANK_BINS[$('set-bank-name')?.value || 'VCB']?.bin || '970436';
     if ($('set-bank-account')) $('set-bank-account').value = s.bank_account || '0123456789';
     if ($('set-bank-holder')) $('set-bank-holder').value = s.bank_holder || 'NHA HANG HUONG VIET';
+    // Wave-6: Drawer & QR Security settings
+    if ($('set-drawer-mode')) $('set-drawer-mode').value = s.drawer_mode === 'escpos_lan' ? 'escpos_lan' : 'manual_box';
+    if ($('set-drawer-pin')) $('set-drawer-pin').value = String(Number(s.drawer_pin) === 1 ? 1 : 0);
+    if ($('set-drawer-host')) $('set-drawer-host').value = s.drawer_printer_host || '';
+    if ($('set-drawer-port')) $('set-drawer-port').value = String(num(s.drawer_printer_port, 9100));
+    if ($('set-qr-mode')) $('set-qr-mode').value = ['signed', 'approval_queue', 'open_demo'].includes(s.qr_security_mode) ? s.qr_security_mode : 'signed';
+    if ($('set-qr-threshold')) $('set-qr-threshold').value = String(num(s.qr_approval_threshold, 1500000));
+    if ($('set-qr-max-items')) $('set-qr-max-items').value = String(num(s.qr_max_items, 20));
+    if ($('set-qr-max-qty')) $('set-qr-max-qty').value = String(num(s.qr_max_qty_per_line, 10));
     renderVietQrPreview();
   }
 
@@ -2713,14 +2943,48 @@
       bank_bin: $('set-bank-bin')?.value.trim() || '970436',
       bank_account: $('set-bank-account')?.value.trim() || '',
       bank_holder: $('set-bank-holder')?.value.trim().toUpperCase() || '',
+      drawer_mode: $('set-drawer-mode')?.value || 'manual_box',
+      drawer_pin: Number($('set-drawer-pin')?.value) === 1 ? 1 : 0,
+      drawer_printer_host: $('set-drawer-host')?.value.trim() || '',
+      drawer_printer_port: num($('set-drawer-port')?.value, 9100),
+      qr_security_mode: $('set-qr-mode')?.value || 'signed',
+      qr_approval_threshold: num($('set-qr-threshold')?.value, 1500000),
+      qr_max_items: num($('set-qr-max-items')?.value, 20),
+      qr_max_qty_per_line: num($('set-qr-max-qty')?.value, 10),
     };
     try {
       const res = await HV.patch('/api/admin/settings', payload);
       state.storeSettings = res.settings || payload;
       renderVietQrPreview();
-      HV.toast('Đã lưu cài đặt quán & cấu hình VietQR', 'success');
+      HV.toast('Đã lưu cài đặt quán, két tiền & bảo mật QR', 'success');
+      loadSecurityPosture({ silent: true });
     } catch (err) {
       HV.toast(err.message || 'Không thể lưu cài đặt quán', 'error');
+    }
+  }
+
+  async function testDrawerPulse() {
+    const out = $('drawer-test-result');
+    try {
+      const res = await HV.post('/api/admin/shifts/open-drawer', {
+        kind: 'test_pulse',
+        reason: 'Kiểm tra xung mở két từ Cài đặt Quán',
+      });
+      const hex = res.escpos_hex || '1B 70 00 19 FA';
+      if (out) {
+        out.hidden = false;
+        out.textContent = res.dispatched
+          ? `Đã gửi xung ESC/POS (${hex}) tới máy in LAN.`
+          : `Chế độ ${res.hardware_mode === 'escpos_lan' ? 'ESC/POS LAN' : 'Hộp tiền thủ công'} — Mã xung: ${hex} (${res.message || 'chưa gửi ra phần cứng'})`;
+      }
+      HV.toast(res.dispatched ? 'Đã phát xung mở két' : `Đã tạo lệnh test ESC/POS (${hex})`, 'info');
+      loadDrawerEvents({ silent: true });
+    } catch (err) {
+      if (out) {
+        out.hidden = false;
+        out.textContent = err.message || 'Không thể gửi lệnh kiểm tra két tiền';
+      }
+      HV.toast(err.message || 'Không thể kiểm tra xung mở két', 'error');
     }
   }
 
@@ -2946,6 +3210,11 @@
     });
     $('ledger-method-filter')?.addEventListener('change', (e) => { state.ledgerMethod = e.target.value; renderLedgerInvoices(); });
     $('ledger-tbody')?.addEventListener('click', (e) => {
+      const adjBtn = e.target.closest('button[data-act="adjust-invoice"]');
+      if (adjBtn) {
+        openAdminInvoiceAdjustDialog(adjBtn.getAttribute('data-id'));
+        return;
+      }
       const btn = e.target.closest('button[data-act="view-invoice"]');
       const tr = e.target.closest('tr[data-invoice-id]');
       const id = btn?.getAttribute('data-id') || tr?.getAttribute('data-invoice-id');
@@ -3288,6 +3557,7 @@
     $('btn-tbl-delete-inside')?.addEventListener('click', () => {
       const t = state.editingTable; closeDialog($('dlg-table')); if (t) promptDeleteTable(t);
     });
+    $('btn-rotate-all-qr')?.addEventListener('click', promptRotateAllQr);
     $('btn-print-all-qr')?.addEventListener('click', () => {
       state.lastPrintJob = 'batch_qr'; populatePrintQrSheet(state.tables, false); window.print();
     });
@@ -3309,9 +3579,11 @@
       const act = btn.dataset.act;
       if (act === 'download-png') downloadTableQrPng(table);
       else if (act === 'print-one') { state.lastPrintJob = 'single_qr'; populatePrintQrSheet([table], true); window.print(); }
+      else if (act === 'rotate-qr') rotateTableQr(table);
       else if (act === 'edit-table') openTableDialog(table);
       else if (act === 'more-table') {
         openMoreMenu(btn, [
+          { label: 'Xoay mã QR bàn này', icon: icon('refresh'), onClick: () => rotateTableQr(table) },
           { label: 'Sửa thông tin bàn', icon: icon('edit'), onClick: () => openTableDialog(table) },
           { label: 'In mã QR bàn này', icon: icon('printer'), onClick: () => { state.lastPrintJob = 'single_qr'; populatePrintQrSheet([table], true); window.print(); } },
           { label: 'Xoá bàn…', danger: true, icon: icon('trash'), onClick: () => promptDeleteTable(table) },
@@ -3329,15 +3601,21 @@
       $(id)?.addEventListener('input', renderVietQrPreview);
     }
     $('btn-save-settings')?.addEventListener('click', saveStoreSettings);
+    $('btn-test-drawer-pulse')?.addEventListener('click', testDrawerPulse);
     $('btn-refresh-health')?.addEventListener('click', () => loadHealth({ silent: false }));
     $('btn-download-backup')?.addEventListener('click', downloadBackupJson);
 
-    // Wave-4/5: Audit Logs & Security Anomalies listeners
+    // Wave-4/5/6: Audit Logs, Security Posture & Anomalies listeners
     $('btn-refresh-audit')?.addEventListener('click', () => {
       loadAuditLogs({ silent: false });
       loadAnomalies({ silent: true });
+      loadSecurityPosture({ silent: true });
     });
     $('btn-refresh-anomalies')?.addEventListener('click', () => loadAnomalies({ silent: false }));
+    $('btn-refresh-posture')?.addEventListener('click', () => loadSecurityPosture({ silent: false }));
+    $('btn-refresh-drawer-events')?.addEventListener('click', () => loadDrawerEvents({ silent: false }));
+    $('adm-inv-adj-kind')?.addEventListener('change', syncAdminInvoiceAdjustFields);
+    $('btn-submit-adm-inv-adjust')?.addEventListener('click', submitAdminInvoiceAdjust);
     $('audit-search')?.addEventListener('input', (e) => { state.auditSearch = e.target.value; renderAuditLogs(); });
     $('audit-action-chips')?.addEventListener('click', (e) => {
       const chip = e.target.closest('[data-audit-cat]');
@@ -3426,8 +3704,74 @@
     'recipe.update': { label: 'Cập nhật BOM', cat: 'stock', cls: 'st-ok' },
     'shift.open': { label: 'Mở ca', cat: 'shift', cls: 'st-ok' },
     'shift.close': { label: 'Chốt ca', cat: 'shift', cls: 'st-warn' },
+    'shift.movement': { label: 'Thu/Chi két', cat: 'shift', cls: 'st-info' },
+    'drawer.open': { label: 'Mở két', cat: 'shift', cls: 'st-warn' },
+    'drawer.no_sale': { label: 'No-Sale két', cat: 'shift', cls: 'st-danger' },
+    'invoice.adjust': { label: 'Điều chỉnh HĐ', cat: 'order', cls: 'st-warn' },
+    'table.rotate_qr': { label: 'Xoay QR bàn', cat: 'settings', cls: 'st-info' },
+    'table.rotate_all_qr': { label: 'Xoay tất cả QR', cat: 'settings', cls: 'st-warn' },
+    'qr.blocked': { label: 'Chặn QR sai', cat: 'auth', cls: 'st-danger' },
+    'qr.approve': { label: 'Duyệt đơn QR', cat: 'order', cls: 'st-ok' },
+    'qr.reject': { label: 'Từ chối QR', cat: 'order', cls: 'st-warn' },
     'settings.update': { label: 'Đổi cài đặt', cat: 'settings', cls: 'st-info' },
   };
+
+  async function loadSecurityPosture(opts = {}) {
+    try {
+      const res = await HV.get('/api/admin/security/posture');
+      renderSecurityPosture(res.posture || res);
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải cấu hình bảo mật mạng', 'error');
+    }
+  }
+
+  function renderSecurityPosture(p = {}) {
+    const grid = $('audit-posture-grid');
+    const badge = $('posture-mode-badge');
+    const split = Boolean(p.split_enabled ?? p.network?.split_enabled);
+    const net = p.network || p;
+    const qrMode = p.qr_security_mode || p.qr?.mode || state.storeSettings?.qr_security_mode || 'signed';
+    const drawerMode = p.drawer_mode || p.drawer?.mode || state.storeSettings?.drawer_mode || 'manual_box';
+    const cidrs = Array.isArray(net.internal_allowed_cidrs) ? net.internal_allowed_cidrs : [];
+    const trustProxy = Boolean(net.trust_proxy);
+    const demoHints = Boolean(net.demo_hints_enabled ?? p.demo_hints_enabled);
+    const defaultPinCount = num(p.default_pin_count ?? p.defaultPinCount ?? p.default_pins_count);
+    const anomalyCount = num(p.anomaly_count ?? p.anomalyCount ?? state.anomalies.length);
+
+    if (badge) {
+      badge.className = `adm-status-pill ${split ? 'st-ok' : 'st-info'}`;
+      badge.textContent = split ? 'Dual-Port Isolated (Public/Internal)' : 'Single-Port Mode';
+    }
+    if (!grid) return;
+    const qrLabels = { signed: 'Ký HMAC-SHA256', approval_queue: 'Hàng đợi duyệt đơn', open_demo: 'Mở demo LAN (Rủi ro)' };
+    const drawerLabels = { manual_box: 'Hộp tiền thủ công', escpos_lan: 'ESC/POS LAN TCP 9100' };
+    grid.innerHTML = `
+      <div class="adm-health-item">
+        <span>Chế độ cách ly mạng</span>
+        <strong>${split ? `Dual-Port (:${num(net.public_port, 8080)} / :${num(net.internal_port, 8081)})` : 'Single-Port'}</strong>
+      </div>
+      <div class="adm-health-item">
+        <span>Bảo mật QR bàn</span>
+        <strong><span class="adm-status-pill ${qrMode === 'open_demo' ? 'st-danger' : 'st-ok'}">${esc(qrLabels[qrMode] || qrMode)}</span></strong>
+      </div>
+      <div class="adm-health-item">
+        <span>Internal CIDR Guard</span>
+        <strong class="hv-num">${cidrs.length ? `${cidrs.length} dải (${esc(cidrs.slice(0, 2).join(', '))}${cidrs.length > 2 ? '…' : ''})` : 'Không giới hạn'}</strong>
+      </div>
+      <div class="adm-health-item">
+        <span>TRUST_PROXY</span>
+        <strong><span class="adm-status-pill ${trustProxy ? 'st-warn' : 'st-empty'}">${trustProxy ? 'Bật (Reverse Proxy)' : 'Tắt (Direct IP)'}</span></strong>
+      </div>
+      <div class="adm-health-item">
+        <span>Demo PIN Hints</span>
+        <strong><span class="adm-status-pill ${demoHints ? 'st-warn' : 'st-ok'}">${demoHints ? `Bật (${defaultPinCount} PIN mặc định)` : 'Đã tắt'}</span></strong>
+      </div>
+      <div class="adm-health-item">
+        <span>Két tiền / Cảnh báo</span>
+        <strong>${esc(drawerLabels[drawerMode] || drawerMode)} · ${anomalyCount} cảnh báo</strong>
+      </div>
+    `;
+  }
 
   async function loadAnomalies(opts = {}) {
     try {
@@ -3791,6 +4135,15 @@
     ws.on('reservation:updated', () => loadReservations({ silent: true }));
     ws.on('invoice:paid', () => {
       refreshTables().catch(() => {});
+      loadRevenueReport({ silent: true });
+      loadShifts({ silent: true });
+      if (state.activeTab === 'invoices') loadLedgerInvoices({ silent: true });
+    });
+    ws.on('shifts:updated', () => {
+      loadShifts({ silent: true });
+      if (state.activeTab === 'invoices' && state.invSubtab === 'shifts') loadDrawerEvents({ silent: true });
+    });
+    ws.on('invoices:updated', () => {
       loadRevenueReport({ silent: true });
       loadShifts({ silent: true });
       if (state.activeTab === 'invoices') loadLedgerInvoices({ silent: true });

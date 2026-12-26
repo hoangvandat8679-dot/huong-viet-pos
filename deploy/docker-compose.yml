@@ -1,0 +1,66 @@
+# ==============================================================================
+# Hương Việt POS — Dual-Plane Docker Compose
+# ==============================================================================
+# Zero open router ports: bind host ports strictly to 127.0.0.1 and expose:
+#   - Public Storefront (8080) via Cloudflare Tunnel (cloudflared)
+#   - Internal Ops Plane (8081) via Tailscale / WireGuard / restaurant LAN
+
+services:
+  huong-viet:
+    image: node:22-alpine
+    container_name: huong-viet-pos
+    working_dir: /app
+    command: ["node", "--no-warnings", "server.js"]
+    restart: unless-stopped
+    volumes:
+      - ../:/app:ro
+      - hv-data:/app/data
+    environment:
+      NODE_ENV: production
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      SPLIT_INTERNAL_SERVER: "1"
+      INTERNAL_HOST: "0.0.0.0"
+      INTERNAL_PORT: "8081"
+      INTERNAL_ALLOWED_CIDRS: "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fc00::/7"
+      TRUST_PROXY: "1"
+      HV_DEMO_HINTS: "0"
+      HV_DB_PATH: "/app/data/huong-viet.db"
+      # Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+      HV_QR_SECRET: "${HV_QR_SECRET:?Set HV_QR_SECRET in .env before starting}"
+    ports:
+      # Bind strictly to loopback — reverse proxy / tunnel handles ingress
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  # Optional Cloudflare Tunnel sidecar for Public Storefront ONLY (port 8080)
+  # Start with: docker compose --profile tunnel up -d
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: huong-viet-tunnel
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:-}"
+    depends_on:
+      huong-viet:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  hv-data:

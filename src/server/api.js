@@ -258,6 +258,17 @@ function formatStoreSettings(raw = {}) {
     bank_name: String(s.bank_name ?? ''),
     bank_account: String(s.bank_account ?? ''),
     bank_holder: String(s.bank_holder ?? ''),
+    // Wave-6 QR security & cash drawer hardware settings
+    qr_security_mode: ['signed', 'approval_queue', 'open_demo'].includes(String(s.qr_security_mode || 'signed'))
+      ? String(s.qr_security_mode || 'signed')
+      : 'signed',
+    qr_max_items: Math.max(1, Math.min(200, Math.round(Number(s.qr_max_items) || 20))),
+    qr_max_qty_per_line: Math.max(1, Math.min(99, Math.round(Number(s.qr_max_qty_per_line) || 10))),
+    qr_approval_threshold: Math.max(0, Math.round(Number(s.qr_approval_threshold) || 1500000)),
+    drawer_mode: s.drawer_mode === 'escpos_lan' ? 'escpos_lan' : 'manual_box',
+    drawer_printer_host: String(s.drawer_printer_host ?? ''),
+    drawer_printer_port: Math.max(1, Math.min(65535, Math.round(Number(s.drawer_printer_port) || 9100))),
+    drawer_pin: Number(s.drawer_pin) === 1 ? 1 : 0,
   };
 }
 
@@ -823,6 +834,9 @@ function createApiHandler(options = {}) {
   const wsHub = options.wsHub || { broadcast() { return 0; } };
   const qr = options.qr || require('./qr');
   const xlsx = options.xlsx || require('./xlsx');
+  const sec = options.security || security;
+  const drawerMod = options.drawer || (() => { try { return require('./drawer'); } catch (_) { return null; } })();
+  const networkMod = options.network || (() => { try { return require('./network'); } catch (_) { return null; } })();
   const getPort =
     typeof options.getPort === 'function'
       ? options.getPort
@@ -833,7 +847,46 @@ function createApiHandler(options = {}) {
   const clockIpLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 40, lockMs: 2 * 60 * 1000 });
   const overrideLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 8, lockMs: 5 * 60 * 1000 });
   const publicPostLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 40, lockMs: 60 * 1000 });
+  const qrTableLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 20, lockMs: 60 * 1000 });
   const SESSION_TTL_SEC = 12 * 3600;
+
+  function signQr(code, version = 1) {
+    if (sec && typeof sec.signTableQrToken === 'function') {
+      return sec.signTableQrToken(String(code || '').trim(), Number(version) || 1);
+    }
+    return '';
+  }
+
+  function verifyQr(code, token, version = 1) {
+    if (sec && typeof sec.verifyTableQrToken === 'function') {
+      return sec.verifyTableQrToken(String(code || '').trim(), String(token || '').trim(), Number(version) || 1);
+    }
+    return true;
+  }
+
+  function attachTableQr(table, effectiveBaseUrl = '') {
+    if (!table) return table;
+    const ver = Math.max(1, Math.round(Number(table.qr_token_version) || 1));
+    const qr_token = signQr(table.code, ver);
+    const base = String(effectiveBaseUrl || '').replace(/\/+$/, '');
+    const qr_url = `${base}/order?ban=${encodeURIComponent(table.code)}&t=${encodeURIComponent(qr_token)}`;
+    return { ...table, qr_token_version: ver, qr_token, qr_url };
+  }
+
+  function attachTablesQr(tables, req) {
+    const settings = db.getSettings();
+    const net = buildNetworkInfo({ settings, port: getPort(), req });
+    return (tables || []).map((t) => attachTableQr(t, net.effectiveQrBaseUrl));
+  }
+
+  function checkHoneypot(body, req, entityCode = '') {
+    const hp1 = String(body && body.website !== undefined ? body.website : '').trim();
+    const hp2 = String(body && body._hp !== undefined ? body._hp : '').trim();
+    if (hp1 || hp2) {
+      auditForReq(req, { action: 'qr.blocked', entity_type: 'table', entity_id: String(entityCode), detail: 'Chặn yêu cầu nghi vấn bot (honeypot)' });
+      throw new ApiError(400, 'BOT_DETECTED', 'Yêu cầu không hợp lệ');
+    }
+  }
 
   function resolveAuth(req) {
     const ip = getClientIp(req);
@@ -944,7 +997,9 @@ function createApiHandler(options = {}) {
         pathname === '/api/health' ||
         pathname === '/api/menu' ||
         pathname === '/api/tables' ||
+        pathname === '/api/tables/public' ||
         pathname === '/api/settings' ||
+        pathname === '/api/settings/public' ||
         pathname === '/api/qr' ||
         pathname === '/api/promotions' ||
         pathname === '/api/bootstrap' ||
@@ -995,6 +1050,11 @@ function createApiHandler(options = {}) {
       requireRoles(req, ['hall', 'manager']);
       return;
     }
+    // QR approval queue (hall / cashier / manager)
+    if (/^\/api\/orders\/[^/]+\/(approve-qr|reject-qr)$/.test(pathname) && method === 'POST') {
+      requireRoles(req, ['hall', 'cashier', 'manager']);
+      return;
+    }
     // Order item status updates (kitchen/hall/cashier/manager)
     if (/^\/api\/order-items\/[^/]+$/.test(pathname) && method === 'PATCH') {
       requireRoles(req, ['kitchen', 'chef', 'hall', 'cashier', 'manager']);
@@ -1014,12 +1074,27 @@ function createApiHandler(options = {}) {
       requireRoles(req, ['kitchen', 'chef', 'hall', 'cashier', 'manager']);
       return;
     }
-    // Shifts (cashier + manager)
+    // Shifts & drawer (cashier + manager)
     if (pathname === '/api/admin/shifts' && method === 'GET') {
       requireRoles(req, ['cashier', 'manager']);
       return;
     }
-    if ((pathname === '/api/admin/shifts/open' || pathname === '/api/admin/shifts/close') && method === 'POST') {
+    if (
+      (pathname === '/api/admin/shifts/open' ||
+        pathname === '/api/admin/shifts/close' ||
+        pathname === '/api/admin/shifts/movement' ||
+        pathname === '/api/admin/shifts/open-drawer') &&
+      method === 'POST'
+    ) {
+      requireRoles(req, ['cashier', 'manager']);
+      return;
+    }
+    if (pathname === '/api/admin/drawer/events' && method === 'GET') {
+      requireRoles(req, ['cashier', 'manager']);
+      return;
+    }
+    // Post-payment invoice adjustments (cashier w/ manager override, or manager)
+    if (/^\/api\/admin\/invoices\/[^/]+\/(adjust|adjustments)$/.test(pathname)) {
       requireRoles(req, ['cashier', 'manager']);
       return;
     }
@@ -1475,9 +1550,11 @@ function createApiHandler(options = {}) {
         return true;
       }
 
-      // GET /api/admin/security/anomalies
-      if (method === 'GET' && pathname === '/api/admin/security/anomalies') {
+      function computeSecurityAnomalies() {
         const anomalies = [];
+        const nowMs = Date.now();
+        const dayAgoMs = nowMs - 24 * 3600 * 1000;
+        const settings = formatStoreSettings(db.getSettings());
         const allStaff = db.listStaff().items;
         const defaultPinCount = allStaff.filter((s) => s.active === 1 && s.must_change_pin === 1).length;
         if (defaultPinCount > 0) {
@@ -1489,7 +1566,16 @@ function createApiHandler(options = {}) {
             detail: 'Yêu cầu nhân viên đổi mã PIN riêng ngay trước khi vận hành chính thức.',
           });
         }
-        const logs = db.listAuditLogs({ limit: 200 });
+        if (settings.qr_security_mode === 'open_demo') {
+          anomalies.push({
+            id: 'open-qr-warning',
+            severity: 'high',
+            code: 'OPEN_QR_MODE_WARNING',
+            title: 'Đang bật chế độ gọi món QR mở (open_demo)',
+            detail: 'Khách hoặc người lạ ngoài quán có thể đoán số bàn để gửi đơn. Nên bật "signed" hoặc "approval_queue".',
+          });
+        }
+        const logs = db.listAuditLogs({ limit: 300 });
         const lockouts = logs.filter((l) => l.action === 'auth.lockout');
         if (lockouts.length > 0) {
           anomalies.push({
@@ -1498,6 +1584,16 @@ function createApiHandler(options = {}) {
             code: 'PIN_LOCKOUT_EVENTS',
             title: `Phát hiện ${lockouts.length} lượt khóa tài khoản do sai PIN`,
             detail: `Gần nhất: ${lockouts[0].actor || lockouts[0].entity_id} (${lockouts[0].ip_address || 'LAN'}).`,
+          });
+        }
+        const qrBlocked = logs.filter((l) => l.action === 'qr.blocked' && Date.parse(l.created_at) >= dayAgoMs);
+        if (qrBlocked.length >= 3) {
+          anomalies.push({
+            id: 'qr-blocked-burst',
+            severity: 'high',
+            code: 'QR_BLOCKED_BURST',
+            title: `Phát hiện ${qrBlocked.length} lượt gửi đơn QR sai mã/nghi spam trong 24h`,
+            detail: `Gần nhất: ${qrBlocked[0].detail || qrBlocked[0].ip_address}.`,
           });
         }
         const voids = logs.filter((l) => l.action === 'order.void_item' || l.action === 'order.cancel');
@@ -1509,6 +1605,34 @@ function createApiHandler(options = {}) {
             title: `Tần suất hủy món/đơn cao (${voids.length} lượt gần đây)`,
             detail: 'Kiểm tra lại lý do hủy và người duyệt Quản lý trong Nhật ký bất biến.',
           });
+        }
+        if (typeof db.listDrawerEvents === 'function') {
+          const noSales = db.listDrawerEvents({ limit: 200 }).filter(
+            (ev) => ev.kind === 'no_sale' && Date.parse(ev.created_at) >= dayAgoMs
+          );
+          if (noSales.length >= 3) {
+            anomalies.push({
+              id: 'frequent-no-sale',
+              severity: 'medium',
+              code: 'FREQUENT_NO_SALE',
+              title: `Mở két không bán hàng (No-Sale) ${noSales.length} lần trong 24h`,
+              detail: 'Kiểm tra lại camera quầy thu ngân và lý do mở két thủ công.',
+            });
+          }
+        }
+        if (typeof db.listInvoiceAdjustments === 'function') {
+          const recentAdj = db.listInvoiceAdjustments({ limit: 200 }).filter(
+            (a) => (a.kind === 'partial_refund' || a.kind === 'full_refund' || a.kind === 'void_paid') && Date.parse(a.created_at) >= dayAgoMs
+          );
+          if (recentAdj.length >= 2) {
+            anomalies.push({
+              id: 'high-invoice-adjustments',
+              severity: 'high',
+              code: 'HIGH_INVOICE_ADJUSTMENTS',
+              title: `Phát hiện ${recentAdj.length} lượt hoàn tiền/huỷ hoá đơn đã TT trong 24h`,
+              detail: 'Đối soát chứng từ Credit Note và người duyệt trong Sổ Hoá đơn.',
+            });
+          }
         }
         const closedShifts = db.listShifts().history;
         const bigVar = closedShifts.find((sh) => Math.abs(Number(sh.variance) || 0) > 50000);
@@ -1532,7 +1656,52 @@ function createApiHandler(options = {}) {
             detail: over12h.map((a) => `${a.staff_code} · ${a.staff_name}`).join(', '),
           });
         }
+        return { anomalies, defaultPinCount, settings };
+      }
+
+      // GET /api/admin/security/anomalies
+      if (method === 'GET' && pathname === '/api/admin/security/anomalies') {
+        const { anomalies } = computeSecurityAnomalies();
         sendJson(res, 200, { ok: true, items: anomalies, checkedAt: new Date().toISOString() });
+        return true;
+      }
+
+      // GET /api/admin/security/posture
+      if (method === 'GET' && pathname === '/api/admin/security/posture') {
+        const { anomalies, defaultPinCount, settings } = computeSecurityAnomalies();
+        const netPosture = networkMod && typeof networkMod.getNetworkPosture === 'function'
+          ? networkMod.getNetworkPosture(process.env, { port: getPort() })
+          : {
+              split_enabled: process.env.SPLIT_INTERNAL_SERVER === '1',
+              internal_host: process.env.INTERNAL_HOST || '127.0.0.1',
+              internal_port: Number(process.env.INTERNAL_PORT) || 0,
+              public_port: getPort(),
+              internal_allowed_cidrs: [],
+              trust_proxy: process.env.TRUST_PROXY === '1',
+              demo_hints_enabled: process.env.HV_DEMO_HINTS !== '0',
+              qr_secret_source: sec && typeof sec.getQrSecretSource === 'function' ? sec.getQrSecretSource() : 'memory',
+            };
+        sendJson(res, 200, {
+          ok: true,
+          network: netPosture,
+          qr: {
+            mode: settings.qr_security_mode,
+            max_items: settings.qr_max_items,
+            max_qty_per_line: settings.qr_max_qty_per_line,
+            approval_threshold: settings.qr_approval_threshold,
+            secret_source: netPosture.qr_secret_source || 'auto',
+          },
+          drawer: {
+            mode: settings.drawer_mode,
+            printer_host: settings.drawer_printer_host,
+            printer_port: settings.drawer_printer_port,
+            pin: settings.drawer_pin,
+          },
+          defaultPinCount,
+          anomalyCount: anomalies.length,
+          highSeverityCount: anomalies.filter((a) => a.severity === 'high').length,
+          checkedAt: new Date().toISOString(),
+        });
         return true;
       }
 
@@ -1546,7 +1715,7 @@ function createApiHandler(options = {}) {
         const rawSettings = db.getSettings();
         const safeSettings = auth.authenticated
           ? rawSettings
-          : { ...rawSettings, wifi_pass: '' };
+          : { ...rawSettings, wifi_pass: '', drawer_printer_host: '' };
         const networkRaw = buildNetworkInfo({ settings: rawSettings, port: getPort(), req });
         const network = auth.authenticated
           ? networkRaw
@@ -1556,6 +1725,10 @@ function createApiHandler(options = {}) {
           auth.staff &&
           hasRole(auth.staff.role, ['manager']) &&
           url.searchParams.get('include_inactive_menu') === '1';
+        const rawTables = db.getTablesWithSummary();
+        const tables = auth.authenticated && auth.staff && hasRole(auth.staff.role, ['cashier', 'manager'])
+          ? rawTables.map((t) => attachTableQr(t, networkRaw.effectiveQrBaseUrl))
+          : rawTables.map(({ qr_token_version: _qv, ...rest }) => rest);
         sendJson(res, 200, {
           ok: true,
           serverTime: clock.iso,
@@ -1563,7 +1736,7 @@ function createApiHandler(options = {}) {
           settings: safeSettings,
           network,
           menu: db.listMenuItems({ includeInactive }),
-          tables: db.getTablesWithSummary(),
+          tables,
         });
         return true;
       }
@@ -1678,11 +1851,12 @@ function createApiHandler(options = {}) {
         return true;
       }
 
-      // GET /api/settings (public) & GET /api/admin/settings
-      if (method === 'GET' && (pathname === '/api/settings' || pathname === '/api/admin/settings')) {
+      // GET /api/settings (public), GET /api/settings/public & GET /api/admin/settings
+      if (method === 'GET' && (pathname === '/api/settings' || pathname === '/api/settings/public' || pathname === '/api/admin/settings')) {
         const settings = formatStoreSettings(db.getSettings());
-        if (!auth.authenticated || !auth.staff) {
+        if (pathname === '/api/settings/public' || !auth.authenticated || !auth.staff) {
           settings.wifi_pass = '';
+          settings.drawer_printer_host = '';
         }
         sendJson(res, 200, { ok: true, settings });
         return true;
@@ -1729,6 +1903,48 @@ function createApiHandler(options = {}) {
             throw new ApiError(400, 'INVALID_RATE', 'Phí phục vụ phải nằm trong khoảng 0% đến 100%');
           }
           patch.default_service_rate = String(s);
+        }
+
+        if (body.qr_security_mode !== undefined) {
+          const qm = String(body.qr_security_mode).trim();
+          if (!['signed', 'approval_queue', 'open_demo'].includes(qm)) {
+            throw new ApiError(400, 'INVALID_QR_MODE', 'Chế độ bảo mật QR không hợp lệ');
+          }
+          patch.qr_security_mode = qm;
+        }
+        if (body.qr_max_items !== undefined) {
+          const n = Math.round(toFiniteNumber(body.qr_max_items));
+          if (!Number.isFinite(n) || n < 1 || n > 200) throw new ApiError(400, 'INVALID_QR_LIMIT', 'Số dòng tối đa mỗi đơn QR phải từ 1 đến 200');
+          patch.qr_max_items = String(n);
+        }
+        if (body.qr_max_qty_per_line !== undefined) {
+          const n = Math.round(toFiniteNumber(body.qr_max_qty_per_line));
+          if (!Number.isFinite(n) || n < 1 || n > 99) throw new ApiError(400, 'INVALID_QR_LIMIT', 'Số lượng tối đa mỗi món QR phải từ 1 đến 99');
+          patch.qr_max_qty_per_line = String(n);
+        }
+        if (body.qr_approval_threshold !== undefined) {
+          const n = Math.round(toFiniteNumber(body.qr_approval_threshold));
+          if (!Number.isFinite(n) || n < 0) throw new ApiError(400, 'INVALID_QR_THRESHOLD', 'Ngưỡng duyệt đơn QR phải >= 0');
+          patch.qr_approval_threshold = String(n);
+        }
+        if (body.drawer_mode !== undefined) {
+          const dm = String(body.drawer_mode).trim();
+          if (!['manual_box', 'escpos_lan'].includes(dm)) {
+            throw new ApiError(400, 'INVALID_DRAWER_MODE', 'Chế độ két tiền không hợp lệ');
+          }
+          patch.drawer_mode = dm;
+        }
+        if (body.drawer_printer_host !== undefined) {
+          patch.drawer_printer_host = String(body.drawer_printer_host ?? '').trim().slice(0, 128);
+        }
+        if (body.drawer_printer_port !== undefined) {
+          const p = Math.round(toFiniteNumber(body.drawer_printer_port));
+          if (!Number.isFinite(p) || p < 1 || p > 65535) throw new ApiError(400, 'INVALID_PORT', 'Cổng máy in phải từ 1 đến 65535');
+          patch.drawer_printer_port = String(p);
+        }
+        if (body.drawer_pin !== undefined) {
+          const dp = Number(body.drawer_pin) === 1 ? '1' : '0';
+          patch.drawer_pin = dp;
         }
 
         for (const k of ['wifi_name', 'wifi_pass', 'receipt_footer', 'bank_bin', 'bank_name', 'bank_account', 'bank_holder', 'timezone']) {
@@ -1834,11 +2050,80 @@ function createApiHandler(options = {}) {
          GROUP B: TABLES, TABLE SESSION & ADMIN TABLE CRUD (#5 - #9)
          ==================================================================== */
 
-      // #5 GET /api/tables
+      // #5 GET /api/tables & GET /api/tables/public
+      if (method === 'GET' && pathname === '/api/tables/public') {
+        const publicTables = db.getTablesWithSummary().map((t) => ({
+          id: t.id,
+          code: t.code,
+          name: t.name,
+          zone: t.zone,
+          seats: t.seats,
+          status: t.status,
+          guest_count: t.guest_count,
+          sort_order: t.sort_order,
+        }));
+        sendJson(res, 200, { ok: true, tables: publicTables });
+        return true;
+      }
+
       if (method === 'GET' && pathname === '/api/tables') {
+        const rawTables = db.getTablesWithSummary();
+        const isStaffQrViewer = auth.authenticated && auth.staff && hasRole(auth.staff.role, ['cashier', 'manager']);
+        const tables = isStaffQrViewer
+          ? attachTablesQr(rawTables, req)
+          : rawTables.map(({ qr_token_version: _qv, ...rest }) => rest);
+        sendJson(res, 200, { ok: true, tables });
+        return true;
+      }
+
+      // POST /api/admin/tables/rotate-all-qr
+      if (method === 'POST' && pathname === '/api/admin/tables/rotate-all-qr') {
+        requireRoles(req, ['manager']);
+        const nowIso = new Date().toISOString();
+        const result = db.tx(() => {
+          const rot = db.rotateAllTablesQrVersion(nowIso);
+          auditForReq(req, {
+            action: 'table.rotate_all_qr',
+            entity_type: 'table',
+            entity_id: 'all',
+            detail: `Xoay mã QR HMAC cho toàn bộ ${rot.updatedCount} bàn (vô hiệu hóa ảnh QR cũ)`,
+          }, nowIso);
+          return rot;
+        });
+        const tables = attachTablesQr(result.tables, req);
+        broadcastEvents([{ type: 'tables:updated', payload: { action: 'rotated_all', tables } }]);
+        sendJson(res, 200, { ok: true, updatedCount: result.updatedCount, tables });
+        return true;
+      }
+
+      // POST /api/admin/tables/:id/rotate-qr
+      m = /^\/api\/admin\/tables\/([^/]+)\/rotate-qr$/.exec(pathname);
+      if (method === 'POST' && m) {
+        requireRoles(req, ['manager']);
+        const tableId = parseEntityId(m[1], 'TABLE_NOT_FOUND', 'Không tìm thấy bàn');
+        const nowIso = new Date().toISOString();
+        const updated = db.tx(() => {
+          const t = db.rotateTableQrVersion(tableId, nowIso);
+          if (!t) throw new ApiError(404, 'TABLE_NOT_FOUND', 'Không tìm thấy bàn');
+          auditForReq(req, {
+            action: 'table.rotate_qr',
+            entity_type: 'table',
+            entity_id: String(t.id),
+            detail: `Xoay mã QR bàn ${t.name} lên phiên bản v${t.qr_token_version}`,
+          }, nowIso);
+          return t;
+        });
+        const settings = db.getSettings();
+        const net = buildNetworkInfo({ settings, port: getPort(), req });
+        const tableWithQr = attachTableQr(updated, net.effectiveQrBaseUrl);
+        const allTables = attachTablesQr(db.getTablesWithSummary(), req);
+        broadcastEvents([{ type: 'tables:updated', payload: { action: 'rotated', table: tableWithQr, tables: allTables } }]);
         sendJson(res, 200, {
           ok: true,
-          tables: db.getTablesWithSummary(),
+          table: tableWithQr,
+          qr_token: tableWithQr.qr_token,
+          qr_url: tableWithQr.qr_url,
+          qr_token_version: tableWithQr.qr_token_version,
         });
         return true;
       }
@@ -1931,7 +2216,8 @@ function createApiHandler(options = {}) {
           },
         ]);
 
-        sendJson(res, 201, { ok: true, table: summary });
+        const net = buildNetworkInfo({ settings: db.getSettings(), port: getPort(), req });
+        sendJson(res, 201, { ok: true, table: attachTableQr(summary, net.effectiveQrBaseUrl) });
         return true;
       }
 
@@ -2013,7 +2299,8 @@ function createApiHandler(options = {}) {
           }
           broadcastEvents(events);
 
-          sendJson(res, 200, { ok: true, table: summary });
+          const net = buildNetworkInfo({ settings: db.getSettings(), port: getPort(), req });
+          sendJson(res, 200, { ok: true, table: attachTableQr(summary, net.effectiveQrBaseUrl) });
           return true;
         }
 
@@ -2414,12 +2701,31 @@ function createApiHandler(options = {}) {
       if (method === 'POST' && pathname === '/api/orders') {
         const body = await readJsonBody(req);
         const isPosCaller = auth.authenticated && auth.staff && hasRole(auth.staff.role, ['cashier', 'manager']);
+        const w6Settings = formatStoreSettings(db.getSettings());
         if (!isPosCaller) {
+          checkHoneypot(body, req, String(body.table_code || ''));
           const chk = publicPostLimiter.check(`orders:${auth.ip}`);
           if (!chk.allowed) {
             throw new ApiError(429, 'RATE_LIMITED', `Quá nhiều lượt gửi đơn. Thử lại sau ${chk.retryAfterSec}s.`, { retryAfterSec: chk.retryAfterSec }, { 'Retry-After': String(chk.retryAfterSec) });
           }
           publicPostLimiter.recordFailure(`orders:${auth.ip}`);
+          const tblCodeRaw = String(body.table_code || '').trim();
+          if (tblCodeRaw) {
+            const tChk = qrTableLimiter.check(`qr_tbl:${tblCodeRaw}`);
+            if (!tChk.allowed) {
+              auditForReq(req, { action: 'qr.blocked', entity_type: 'table', entity_id: tblCodeRaw, detail: 'Vượt giới hạn tốc độ gọi món QR theo bàn' });
+              throw new ApiError(429, 'RATE_LIMITED', `Bàn ${tblCodeRaw} gửi đơn quá nhanh, vui lòng thử lại sau ${tChk.retryAfterSec}s.`, { retryAfterSec: tChk.retryAfterSec }, { 'Retry-After': String(tChk.retryAfterSec) });
+            }
+            qrTableLimiter.recordFailure(`qr_tbl:${tblCodeRaw}`);
+            const tblCheck = db.findTableByCode(tblCodeRaw);
+            if (tblCheck && w6Settings.qr_security_mode !== 'open_demo') {
+              const suppliedToken = String(body.qr_token ?? body.t ?? '').trim();
+              if (!verifyQr(tblCheck.code, suppliedToken, tblCheck.qr_token_version || 1)) {
+                auditForReq(req, { action: 'qr.blocked', entity_type: 'table', entity_id: tblCheck.code, detail: `Mã QR bàn ${tblCheck.code} không hợp lệ hoặc đã xoay phiên bản v${tblCheck.qr_token_version || 1}` });
+                throw new ApiError(403, 'INVALID_QR_TOKEN', 'Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn');
+              }
+            }
+          }
         }
         const orderType = isPosCaller && body.order_type === 'takeaway' ? 'takeaway' : 'dine_in';
         const source = isPosCaller
@@ -2438,6 +2744,10 @@ function createApiHandler(options = {}) {
         if (!allowEmpty && rawItems.length === 0) {
           throw new ApiError(400, 'EMPTY_ORDER', 'Vui lòng chọn ít nhất 1 món trước khi gửi bếp');
         }
+        if (!isPosCaller && rawItems.length > w6Settings.qr_max_items) {
+          auditForReq(req, { action: 'qr.blocked', entity_type: 'table', entity_id: String(body.table_code || ''), detail: `Vượt giới hạn dòng món QR (${rawItems.length}/${w6Settings.qr_max_items})` });
+          throw new ApiError(400, 'ORDER_LIMIT_EXCEEDED', `Mỗi lần gọi món qua QR tối đa ${w6Settings.qr_max_items} món khác nhau`);
+        }
 
         const parsedItems = rawItems.map((entry) => {
           if (!entry || typeof entry !== 'object') {
@@ -2448,6 +2758,9 @@ function createApiHandler(options = {}) {
           const qty = Number.isFinite(rawQty) ? Math.round(rawQty) : NaN;
           if (!item_id || !Number.isSafeInteger(qty) || qty < 1 || qty > 999) {
             throw new ApiError(400, 'INVALID_ORDER_ITEM', 'Mã món hoặc số lượng món không hợp lệ');
+          }
+          if (!isPosCaller && qty > w6Settings.qr_max_qty_per_line) {
+            throw new ApiError(400, 'ORDER_LIMIT_EXCEEDED', `Mỗi món qua QR tối đa ${w6Settings.qr_max_qty_per_line} phần`);
           }
           const { modifiers, extra_price } = resolveModifiersWithOverrides(db, entry.modifiers);
           const custom_note = String(entry.custom_note || '').trim();
@@ -2470,7 +2783,7 @@ function createApiHandler(options = {}) {
         const orderNote = String(body.note ?? '').trim();
         const clock = getBusinessClock(new Date());
 
-        const { hydratedOrder, roundNo, addedItems, allTables, autoCheckedInResv } = db.tx(() => {
+        const { hydratedOrder, roundNo, addedItems, allTables, autoCheckedInResv, needsApproval } = db.tx(() => {
           // 1. Validate all menu items exist & are in stock atomically
           const missingIds = [];
           const unavailable = [];
@@ -2635,10 +2948,30 @@ function createApiHandler(options = {}) {
             });
           }
 
+          let estimatedSubtotal = 0;
+          let totalPortions = 0;
+          for (let i = 0; i < parsedItems.length; i++) {
+            const p = parsedItems[i];
+            const dish = dishById.get(p.item_id);
+            estimatedSubtotal += (dish.price + p.extra_price) * p.qty;
+            totalPortions += p.qty;
+          }
+          const needsApproval =
+            !isPosCaller &&
+            source === 'qr' &&
+            (w6Settings.qr_security_mode === 'approval_queue' ||
+              estimatedSubtotal >= w6Settings.qr_approval_threshold ||
+              totalPortions >= 12);
+
           const insertedItems = [];
           for (let i = 0; i < parsedItems.length; i++) {
             const p = parsedItems[i];
             const dish = dishById.get(p.item_id);
+            const itemStatus = p.instant_serve
+              ? 'served'
+              : needsApproval
+              ? 'pending_approval'
+              : 'pending';
             const itemRow = db.insertOrderItem({
               order_id: activeOrder.id,
               round_no: nextRound,
@@ -2658,7 +2991,7 @@ function createApiHandler(options = {}) {
               modifiers: p.modifiers,
               round_note: roundNote || orderNote,
               source,
-              status: p.instant_serve ? 'served' : 'pending',
+              status: itemStatus,
               ordered_at: clock.iso,
               cooking_at: p.instant_serve ? clock.iso : null,
               ready_at: p.instant_serve ? clock.iso : null,
@@ -2676,13 +3009,14 @@ function createApiHandler(options = {}) {
             addedItems: insertedItems,
             allTables: db.getTablesWithSummary(),
             autoCheckedInResv: checkedInResv,
+            needsApproval,
           };
         });
 
         const createOrderEvents = [
           {
-            type: 'order:created',
-            payload: { order: hydratedOrder, round_no: roundNo, added_items: addedItems },
+            type: needsApproval ? 'qr:approval_needed' : 'order:created',
+            payload: { order: hydratedOrder, round_no: roundNo, added_items: addedItems, approval_status: needsApproval ? 'pending_approval' : 'approved' },
           },
           {
             type: 'tables:updated',
@@ -2702,6 +3036,7 @@ function createApiHandler(options = {}) {
           order: hydratedOrder,
           round_no: roundNo,
           added_items: addedItems,
+          approval_status: needsApproval ? 'pending_approval' : 'approved',
         });
         return true;
       }
@@ -2709,13 +3044,117 @@ function createApiHandler(options = {}) {
       // #16 GET /api/orders
       if (method === 'GET' && pathname === '/api/orders') {
         const status = String(url.searchParams.get('status') || 'open').toLowerCase();
-        if (!['open', 'paid', 'cancelled', 'all'].includes(status)) {
+        if (!['open', 'paid', 'cancelled', 'all', 'pending_approval'].includes(status)) {
           throw new ApiError(400, 'INVALID_ORDER_STATUS', 'Trạng thái lọc đơn hàng không hợp lệ');
         }
+        const orders =
+          status === 'pending_approval'
+            ? db
+                .listHydratedOrders({ status: 'open' })
+                .filter(
+                  (ord) =>
+                    Array.isArray(ord.items) &&
+                    ord.items.some((it) => it && it.status === 'pending_approval')
+                )
+            : db.listHydratedOrders({ status });
         sendJson(res, 200, {
           ok: true,
-          orders: db.listHydratedOrders({ status }),
+          orders,
         });
+        return true;
+      }
+
+      // POST /api/orders/:id/approve-qr
+      m = /^\/api\/orders\/([^/]+)\/approve-qr$/.exec(pathname);
+      if (method === 'POST' && m) {
+        requireRoles(req, ['hall', 'cashier', 'manager']);
+        const orderId = parseEntityId(m[1], 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
+        const nowIso = new Date().toISOString();
+        const { hydratedOrder, approvedCount, allTables } = db.tx(() => {
+          const order = db.getOrderRaw(orderId);
+          if (!order) throw new ApiError(404, 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
+          const items = db.listOrderItems(orderId);
+          let count = 0;
+          for (const it of items) {
+            if (it.status === 'pending_approval') {
+              db.updateOrderItem(it.id, { status: 'pending' });
+              count++;
+            }
+          }
+          if (count === 0) {
+            throw new ApiError(409, 'NO_PENDING_APPROVAL', 'Đơn hàng này không có món nào đang chờ duyệt');
+          }
+          db.updateOrder(orderId, { updated_at: nowIso });
+          auditForReq(req, {
+            action: 'qr.approve',
+            entity_type: 'order',
+            entity_id: String(orderId),
+            detail: `Duyệt ${count} món QR đơn ${order.order_code} (${order.table_name || 'Bàn'}) chuyển vào bếp`,
+          }, nowIso);
+          return {
+            hydratedOrder: db.getHydratedOrder(orderId),
+            approvedCount: count,
+            allTables: db.getTablesWithSummary(),
+          };
+        });
+        broadcastEvents([
+          { type: 'order:updated', payload: { order: hydratedOrder, action: 'qr_approved' } },
+          { type: 'tables:updated', payload: { tables: allTables } },
+        ]);
+        sendJson(res, 200, { ok: true, approvedCount, order: hydratedOrder });
+        return true;
+      }
+
+      // POST /api/orders/:id/reject-qr
+      m = /^\/api\/orders\/([^/]+)\/reject-qr$/.exec(pathname);
+      if (method === 'POST' && m) {
+        requireRoles(req, ['hall', 'cashier', 'manager']);
+        const orderId = parseEntityId(m[1], 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
+        const body = await readJsonBody(req);
+        const reason = String(body.reason || 'Từ chối đơn QR nghi vấn / spam').trim();
+        const nowIso = new Date().toISOString();
+        const { hydratedOrder, rejectedCount, allTables } = db.tx(() => {
+          const order = db.getOrderRaw(orderId);
+          if (!order) throw new ApiError(404, 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
+          const items = db.listOrderItems(orderId);
+          let count = 0;
+          let activeLeft = 0;
+          for (const it of items) {
+            if (it.status === 'pending_approval') {
+              db.updateOrderItem(it.id, { status: 'cancelled', cancelled_at: nowIso, cancel_reason: reason });
+              count++;
+            } else if (it.status !== 'cancelled') {
+              activeLeft++;
+            }
+          }
+          if (count === 0) {
+            throw new ApiError(409, 'NO_PENDING_APPROVAL', 'Đơn hàng này không có món nào đang chờ duyệt');
+          }
+          if (activeLeft === 0 && order.status === 'open') {
+            db.updateOrder(orderId, { status: 'cancelled', closed_at: nowIso, updated_at: nowIso });
+            if (order.table_id != null) {
+              db.updateTable(order.table_id, { status: 'empty', guest_count: 0, active_order_id: null }, nowIso);
+            }
+          } else {
+            db.updateOrder(orderId, { updated_at: nowIso });
+          }
+          auditForReq(req, {
+            action: 'qr.reject',
+            entity_type: 'order',
+            entity_id: String(orderId),
+            detail: `Từ chối ${count} món QR đơn ${order.order_code} (${reason})`,
+          }, nowIso);
+          return {
+            hydratedOrder: db.getHydratedOrder(orderId),
+            rejectedCount: count,
+            allTables: db.getTablesWithSummary(),
+          };
+        });
+        broadcastEvents([
+          { type: 'order:updated', payload: { order: hydratedOrder, action: 'qr_rejected' } },
+          { type: 'tables:updated', payload: { tables: allTables } },
+        ]);
+        sendJson(res, 200, { ok: true, rejectedCount, order: hydratedOrder });
         return true;
       }
 
@@ -3353,6 +3792,7 @@ function createApiHandler(options = {}) {
           resolvedAlertIds,
           parentOrderSnapshot,
           completedReservation,
+          drawerHint,
         } = db.tx(() => {
           const parentOrder = db.getOrderRaw(orderId);
           if (!parentOrder) throw new ApiError(404, 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
@@ -3615,6 +4055,26 @@ function createApiHandler(options = {}) {
           const tblSummary =
             parentOrder.table_id != null ? db.getTableSummaryById(parentOrder.table_id) : null;
 
+          let drawerHint = { kick_recommended: false, escpos_hex: '' };
+          if (invoice.payment_method === 'cash' && typeof db.insertDrawerEvent === 'function') {
+            const w6s = formatStoreSettings(db.getSettings());
+            const pulse = drawerMod ? drawerMod.buildEscPosKickPulse({ pin: w6s.drawer_pin }) : { hex: '1B 70 00 19 FA' };
+            const curSh = db.listShifts().current;
+            const me = req.auth && req.auth.staff;
+            db.insertDrawerEvent({
+              shift_id: curSh ? curSh.id : null,
+              kind: 'cash_sale',
+              reason: `Thu tiền mặt tách đơn ${invoice.invoice_code}`,
+              staff_id: me ? me.id : null,
+              staff_code: me ? me.staff_code : '',
+              staff_name: me ? me.name : invoice.cashier_name,
+              hardware_mode: w6s.drawer_mode,
+              escpos_hex: pulse.hex,
+              dispatched: 0,
+            }, clock.iso);
+            drawerHint = { kick_recommended: true, escpos_hex: pulse.hex };
+          }
+
           return {
             hydratedInvoice: invoice,
             remainingOrder: remOrder,
@@ -3623,6 +4083,7 @@ function createApiHandler(options = {}) {
             resolvedAlertIds: resIds,
             parentOrderSnapshot: db.getHydratedOrder(parentOrder.id),
             completedReservation: finishedResv,
+            drawerHint,
           };
         });
 
@@ -3668,6 +4129,7 @@ function createApiHandler(options = {}) {
           invoice: hydratedInvoice,
           remainingOrder,
           table: tableSummary,
+          drawer: drawerHint,
         });
         return true;
       }
@@ -3698,6 +4160,7 @@ function createApiHandler(options = {}) {
           autoTransitionedItems,
           autoToStatus,
           completedReservation,
+          drawerHint,
         } = db.tx(() => {
           const order = db.getOrderRaw(orderId);
           if (!order) throw new ApiError(404, 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
@@ -3947,6 +4410,26 @@ function createApiHandler(options = {}) {
             tblSummary = db.getTableSummaryById(order.table_id);
           }
 
+          let drawerHint = { kick_recommended: false, escpos_hex: '' };
+          if (invoice.payment_method === 'cash' && typeof db.insertDrawerEvent === 'function') {
+            const w6s = formatStoreSettings(db.getSettings());
+            const pulse = drawerMod ? drawerMod.buildEscPosKickPulse({ pin: w6s.drawer_pin }) : { hex: '1B 70 00 19 FA' };
+            const curSh = db.listShifts().current;
+            const me = req.auth && req.auth.staff;
+            db.insertDrawerEvent({
+              shift_id: curSh ? curSh.id : null,
+              kind: 'cash_sale',
+              reason: `Thu tiền mặt HĐ ${invoice.invoice_code}`,
+              staff_id: me ? me.id : null,
+              staff_code: me ? me.staff_code : '',
+              staff_name: me ? me.name : invoice.cashier_name,
+              hardware_mode: w6s.drawer_mode,
+              escpos_hex: pulse.hex,
+              dispatched: 0,
+            }, clock.iso);
+            drawerHint = { kick_recommended: true, escpos_hex: pulse.hex };
+          }
+
           return {
             hydratedInvoice: invoice,
             closedOrder: db.getHydratedOrder(order.id),
@@ -3956,6 +4439,7 @@ function createApiHandler(options = {}) {
             autoTransitionedItems: transitioned,
             autoToStatus: targetStatus,
             completedReservation: finishedResv,
+            drawerHint,
           };
         });
 
@@ -4012,6 +4496,7 @@ function createApiHandler(options = {}) {
           ok: true,
           invoice: hydratedInvoice,
           table: tableSummary,
+          drawer: drawerHint,
         });
         return true;
       }
@@ -4648,6 +5133,19 @@ function createApiHandler(options = {}) {
         const rawTableCode = String(body.table_code ?? '').trim();
         if (!rawTableCode) {
           throw new ApiError(400, 'MISSING_TABLE', 'Vui lòng chọn bàn để gửi yêu cầu');
+        }
+        const isStaffCaller = auth.authenticated && auth.staff;
+        if (!isStaffCaller) {
+          checkHoneypot(body, req, rawTableCode);
+          const w6s = formatStoreSettings(db.getSettings());
+          const tblCheck = db.findTableByCode(rawTableCode);
+          if (tblCheck && w6s.qr_security_mode !== 'open_demo') {
+            const suppliedToken = String(body.qr_token ?? body.t ?? '').trim();
+            if (!verifyQr(tblCheck.code, suppliedToken, tblCheck.qr_token_version || 1)) {
+              auditForReq(req, { action: 'qr.blocked', entity_type: 'table', entity_id: tblCheck.code, detail: `Chặn gọi phục vụ bàn ${tblCheck.code}: sai mã QR HMAC` });
+              throw new ApiError(403, 'INVALID_QR_TOKEN', 'Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn');
+            }
+          }
         }
         const nowIso = new Date().toISOString();
 
@@ -5453,6 +5951,181 @@ function createApiHandler(options = {}) {
         return true;
       }
 
+      // GET /api/admin/invoices/:id/adjustments
+      m = /^\/api\/admin\/invoices\/([^/]+)\/adjustments$/.exec(pathname);
+      if (method === 'GET' && m) {
+        requireRoles(req, ['cashier', 'manager']);
+        const invoiceId = parseEntityId(m[1], 'INVOICE_NOT_FOUND', 'Không tìm thấy hoá đơn');
+        const inv = db.getHydratedInvoice(invoiceId);
+        if (!inv) throw new ApiError(404, 'INVOICE_NOT_FOUND', 'Không tìm thấy hoá đơn');
+        const items = db.listInvoiceAdjustments({ invoice_id: invoiceId, limit: 100 });
+        sendJson(res, 200, { ok: true, invoice: inv, items });
+        return true;
+      }
+
+      // POST /api/admin/invoices/:id/adjust
+      m = /^\/api\/admin\/invoices\/([^/]+)\/adjust$/.exec(pathname);
+      if (method === 'POST' && m) {
+        const me = requireRoles(req, ['cashier', 'manager']);
+        const invoiceId = parseEntityId(m[1], 'INVOICE_NOT_FOUND', 'Không tìm thấy hoá đơn');
+        const body = await readJsonBody(req);
+        const kind = String(body.kind || '').trim();
+        if (!['discount_adjust', 'method_change', 'partial_refund', 'full_refund', 'void_paid'].includes(kind)) {
+          throw new ApiError(400, 'INVALID_ADJUST_KIND', 'Loại điều chỉnh hoá đơn không hợp lệ');
+        }
+        const reason = String(body.reason || '').trim();
+        if (reason.length < 3) {
+          throw new ApiError(400, 'REASON_REQUIRED', 'Vui lòng nhập lý do điều chỉnh hoá đơn (ít nhất 3 ký tự)');
+        }
+        const authorizer = requireManagerOverride(req, body.override_pin, 'Điều chỉnh/Hoàn tiền hoá đơn đã TT');
+        const nowIso = new Date().toISOString();
+
+        const { updatedInvoice, adjustment, drawerEvent } = db.tx(() => {
+          const inv = db.getHydratedInvoice(invoiceId);
+          if (!inv) throw new ApiError(404, 'INVOICE_NOT_FOUND', 'Không tìm thấy hoá đơn');
+          if (inv.status === 'voided') {
+            throw new ApiError(409, 'INVOICE_ALREADY_VOIDED', 'Hoá đơn đã bị huỷ trước đó');
+          }
+          const origTotal = Math.max(0, Math.round(Number(inv.grand_total) || 0));
+          const prevAdjusted = inv.adjusted_total !== null && inv.adjusted_total !== undefined ? Math.round(Number(inv.adjusted_total)) : origTotal;
+          const prevRefunded = Math.max(0, Math.round(Number(inv.refunded_total) || 0));
+          const remaining = Math.max(0, origTotal - prevRefunded);
+          const beforeMethod = String(inv.payment_method || 'cash');
+
+          let afterTotal = prevAdjusted;
+          let afterMethod = beforeMethod;
+          let refundAmount = 0;
+          let refundMethod = '';
+          let nextStatus = inv.status || 'paid';
+          let nextRefunded = prevRefunded;
+
+          if (kind === 'discount_adjust') {
+            let newTotal;
+            if (body.new_total !== undefined && body.new_total !== null && body.new_total !== '') {
+              newTotal = Math.round(toFiniteNumber(body.new_total));
+            } else {
+              const discType = body.discount_type === 'percent' ? 'percent' : 'amount';
+              const discVal = Math.max(0, toFiniteNumber(body.discount_value) || 0);
+              const totals = calcOrderTotals({
+                items: [{ unit_price: inv.subtotal, qty: 1 }],
+                discount_type: discType,
+                discount_value: discVal,
+                vat_rate: inv.vat_rate,
+                service_rate: inv.service_rate,
+              });
+              newTotal = totals.grand_total;
+            }
+            if (!Number.isFinite(newTotal) || newTotal < 0 || newTotal > origTotal) {
+              throw new ApiError(400, 'INVALID_NEW_TOTAL', 'Tổng tiền sau điều chỉnh phải từ 0đ đến tổng hoá đơn gốc');
+            }
+            afterTotal = newTotal;
+            refundAmount = Math.max(0, prevAdjusted - afterTotal);
+            if (refundAmount > remaining) refundAmount = remaining;
+            refundMethod = refundAmount > 0 ? (['cash', 'transfer', 'card'].includes(body.refund_method) ? body.refund_method : beforeMethod) : '';
+            nextRefunded = prevRefunded + refundAmount;
+            nextStatus = 'adjusted';
+          } else if (kind === 'method_change') {
+            const nm = String(body.new_method || '').trim().toLowerCase();
+            if (!['cash', 'transfer', 'card'].includes(nm)) {
+              throw new ApiError(400, 'INVALID_PAYMENT_METHOD', 'Phương thức thanh toán mới không hợp lệ');
+            }
+            if (nm === beforeMethod) {
+              throw new ApiError(400, 'NO_CHANGE', 'Phương thức thanh toán mới trùng phương thức cũ');
+            }
+            afterMethod = nm;
+            nextStatus = inv.status === 'paid' ? 'adjusted' : inv.status;
+          } else if (kind === 'partial_refund') {
+            const amt = Math.round(toFiniteNumber(body.refund_amount));
+            if (!Number.isFinite(amt) || amt <= 0 || amt > remaining) {
+              throw new ApiError(400, 'INVALID_REFUND_AMOUNT', `Số tiền hoàn phải từ 1đ đến ${remaining.toLocaleString('vi-VN')}đ`);
+            }
+            refundAmount = amt;
+            refundMethod = ['cash', 'transfer', 'card'].includes(body.refund_method) ? body.refund_method : beforeMethod;
+            nextRefunded = prevRefunded + refundAmount;
+            afterTotal = Math.max(0, origTotal - nextRefunded);
+            nextStatus = nextRefunded >= origTotal ? 'refunded' : 'adjusted';
+          } else if (kind === 'full_refund') {
+            if (remaining <= 0) throw new ApiError(409, 'NOTHING_TO_REFUND', 'Hoá đơn đã hoàn hết số tiền');
+            refundAmount = remaining;
+            refundMethod = ['cash', 'transfer', 'card'].includes(body.refund_method) ? body.refund_method : beforeMethod;
+            nextRefunded = origTotal;
+            afterTotal = 0;
+            nextStatus = 'refunded';
+          } else if (kind === 'void_paid') {
+            refundAmount = remaining;
+            refundMethod = remaining > 0 ? (['cash', 'transfer', 'card'].includes(body.refund_method) ? body.refund_method : beforeMethod) : '';
+            nextRefunded = origTotal;
+            afterTotal = 0;
+            nextStatus = 'voided';
+          }
+
+          const curShift = db.listShifts().current;
+          const adj = db.insertInvoiceAdjustment({
+            invoice_id: inv.id,
+            order_id: inv.order_id,
+            order_code: '',
+            shift_id: curShift ? curShift.id : null,
+            kind,
+            before_total: prevAdjusted,
+            after_total: afterTotal,
+            delta_amount: afterTotal - prevAdjusted,
+            before_method: beforeMethod,
+            after_method: afterMethod,
+            refund_amount: refundAmount,
+            refund_method: refundMethod,
+            reason,
+            actor_id: me.id,
+            actor_code: me.staff_code,
+            actor_name: me.name,
+            authorizer_id: authorizer.id,
+            authorizer_name: `${authorizer.staff_code} · ${authorizer.name}`,
+          }, nowIso);
+
+          const updated = db.updateInvoiceAdjustmentFields(inv.id, {
+            status: nextStatus,
+            payment_method: afterMethod,
+            adjusted_total: afterTotal,
+            refunded_total: nextRefunded,
+          });
+
+          let dEv = null;
+          if (refundMethod === 'cash' && refundAmount > 0 && typeof db.insertDrawerEvent === 'function') {
+            const w6s = formatStoreSettings(db.getSettings());
+            const pulse = drawerMod ? drawerMod.buildEscPosKickPulse({ pin: w6s.drawer_pin }) : { hex: '1B 70 00 19 FA' };
+            dEv = db.insertDrawerEvent({
+              shift_id: curShift ? curShift.id : null,
+              kind: 'cash_refund',
+              reason: `Hoàn tiền mặt ${inv.invoice_code}: ${refundAmount.toLocaleString('vi-VN')}đ (${reason})`,
+              staff_id: me.id,
+              staff_code: me.staff_code,
+              staff_name: me.name,
+              authorizer_id: authorizer.id,
+              authorizer_name: `${authorizer.staff_code} · ${authorizer.name}`,
+              hardware_mode: w6s.drawer_mode,
+              escpos_hex: pulse.hex,
+              dispatched: 0,
+            }, nowIso);
+          }
+
+          auditForReq(req, {
+            _authorizer: authorizer,
+            action: `invoice.${kind}`,
+            entity_type: 'invoice',
+            entity_id: String(inv.id),
+            detail: `${inv.invoice_code}: ${kind} (${prevAdjusted.toLocaleString('vi-VN')}đ → ${afterTotal.toLocaleString('vi-VN')}đ${refundAmount > 0 ? `, hoàn ${refundAmount.toLocaleString('vi-VN')}đ ${refundMethod}` : ''}${afterMethod !== beforeMethod ? `, ${beforeMethod}→${afterMethod}` : ''}) · ${reason}`,
+          }, nowIso);
+
+          return { updatedInvoice: updated, adjustment: adj, drawerEvent: dEv };
+        });
+
+        broadcastEvents([
+          { type: 'invoices:updated', payload: { action: 'adjusted', invoice: updatedInvoice, adjustment } },
+          { type: 'shifts:updated', payload: { action: 'invoice_adjusted', adjustment, drawerEvent } },
+        ]);
+        sendJson(res, 200, { ok: true, invoice: updatedInvoice, adjustment, drawerEvent });
+        return true;
+      }
+
       // --- INVENTORY & LOGS ---
       // GET /api/admin/inventory & POST /api/admin/inventory
       if (pathname === '/api/admin/inventory' && method === 'GET') {
@@ -5954,32 +6627,56 @@ function createApiHandler(options = {}) {
       if (pathname === '/api/admin/shifts/open' && method === 'POST') {
         const me = requireRoles(req, ['cashier', 'manager']);
         const body = await readJsonBody(req);
-        const openingCash = body.opening_cash !== undefined ? toFiniteNumber(body.opening_cash) : 0;
-        if (!Number.isFinite(openingCash) || openingCash < 0) {
+        const denoms = body.denominations && typeof body.denominations === 'object' ? body.denominations : null;
+        const denomTotal = denoms && drawerMod ? drawerMod.sumDenominations(denoms) : null;
+        const rawOpening = body.opening_cash !== undefined && body.opening_cash !== '' && body.opening_cash !== null
+          ? toFiniteNumber(body.opening_cash)
+          : denomTotal !== null
+          ? denomTotal
+          : 0;
+        if (!Number.isFinite(rawOpening) || rawOpening < 0) {
           throw new ApiError(400, 'INVALID_CASH', 'Tiền đầu ca phải >= 0');
         }
+        const openingCash = Math.round(rawOpening);
         const shift_label = String(body.shift_label || 'Ca hiện tại').trim() || 'Ca hiện tại';
         const note = String(body.note || '').trim();
+        const w6s = formatStoreSettings(db.getSettings());
+        const pulse = drawerMod ? drawerMod.buildEscPosKickPulse({ pin: w6s.drawer_pin }) : { hex: '1B 70 00 19 FA' };
         const shift = db.tx(() => {
           const { current } = db.listShifts();
           if (current) throw new ApiError(409, 'SHIFT_ALREADY_OPEN', 'Đang có ca thu ngân mở — vui lòng chốt ca hiện tại trước khi mở ca mới');
+          const openedAt = new Date().toISOString();
           const created = db.insertShift({
             staff_id: me.id,
             staff_code: me.staff_code,
             cashier_name: me.name,
             shift_label,
-            opening_cash: Math.round(openingCash),
-            expected_cash: Math.round(openingCash),
+            opening_cash: openingCash,
+            opening_denominations: denoms || {},
+            expected_cash: openingCash,
             status: 'open',
             note,
-            opened_at: new Date().toISOString(),
+            opened_at: openedAt,
           });
+          if (typeof db.insertDrawerEvent === 'function') {
+            db.insertDrawerEvent({
+              shift_id: created.id,
+              kind: 'open_shift',
+              reason: `Mở ${shift_label} (${openingCash.toLocaleString('vi-VN')}đ)`,
+              staff_id: me.id,
+              staff_code: me.staff_code,
+              staff_name: me.name,
+              hardware_mode: w6s.drawer_mode,
+              escpos_hex: pulse.hex,
+              dispatched: 0,
+            }, openedAt);
+          }
           auditForReq(req, {
             action: 'shift.open',
             entity_type: 'shift',
             entity_id: String(created.id),
-            detail: `Mở ${shift_label} — Tiền đầu ca ${Math.round(openingCash).toLocaleString('vi-VN')}đ`,
-          }, created.opened_at);
+            detail: `Mở ${shift_label} — Tiền đầu ca ${openingCash.toLocaleString('vi-VN')}đ`,
+          }, openedAt);
           return created;
         });
         const liveSummary = db.computeShiftLiveSummary(shift);
@@ -5989,12 +6686,20 @@ function createApiHandler(options = {}) {
       }
 
       if (pathname === '/api/admin/shifts/close' && method === 'POST') {
-        requireRoles(req, ['cashier', 'manager']);
+        const me = requireRoles(req, ['cashier', 'manager']);
         const body = await readJsonBody(req);
-        const countedCash = body.counted_cash !== undefined ? toFiniteNumber(body.counted_cash) : NaN;
+        const denoms = body.denominations && typeof body.denominations === 'object' ? body.denominations : null;
+        const denomTotal = denoms && drawerMod ? drawerMod.sumDenominations(denoms) : null;
+        const countedCash = body.counted_cash !== undefined && body.counted_cash !== '' && body.counted_cash !== null
+          ? toFiniteNumber(body.counted_cash)
+          : denomTotal !== null
+          ? denomTotal
+          : NaN;
         if (!Number.isFinite(countedCash) || countedCash < 0) {
           throw new ApiError(400, 'INVALID_CASH', 'Vui lòng nhập số tiền mặt thực đếm >= 0');
         }
+        const w6s = formatStoreSettings(db.getSettings());
+        const pulse = drawerMod ? drawerMod.buildEscPosKickPulse({ pin: w6s.drawer_pin }) : { hex: '1B 70 00 19 FA' };
         const closedShift = db.tx(() => {
           const { current } = db.listShifts();
           const target =
@@ -6004,21 +6709,182 @@ function createApiHandler(options = {}) {
           if (!target || target.status !== 'open') {
             throw new ApiError(404, 'NO_OPEN_SHIFT', 'Không có ca thu ngân đang mở để chốt');
           }
+          const closedAt = new Date().toISOString();
           const closed = db.closeShift(target.id, {
             counted_cash: Math.round(countedCash),
+            closing_denominations: denoms,
             note: String(body.note || '').trim(),
-            closed_at: new Date().toISOString(),
+            closed_at: closedAt,
           });
+          if (typeof db.insertDrawerEvent === 'function') {
+            db.insertDrawerEvent({
+              shift_id: closed.id,
+              kind: 'close_shift',
+              reason: `Chốt ${closed.shift_label} — Thực đếm ${Math.round(countedCash).toLocaleString('vi-VN')}đ (lệch ${closed.variance > 0 ? '+' : ''}${Number(closed.variance || 0).toLocaleString('vi-VN')}đ)`,
+              staff_id: me.id,
+              staff_code: me.staff_code,
+              staff_name: me.name,
+              hardware_mode: w6s.drawer_mode,
+              escpos_hex: pulse.hex,
+              dispatched: 0,
+            }, closedAt);
+          }
           auditForReq(req, {
             action: 'shift.close',
             entity_type: 'shift',
             entity_id: String(closed.id),
             detail: `Chốt ${closed.shift_label} — Thực đếm ${Math.round(countedCash).toLocaleString('vi-VN')}đ (chênh lệch ${closed.variance > 0 ? '+' : ''}${Number(closed.variance || 0).toLocaleString('vi-VN')}đ)`,
-          }, closed.closed_at);
+          }, closedAt);
           return closed;
         });
         broadcastEvents([{ type: 'shifts:updated', payload: { action: 'closed', shift: closedShift } }]);
         sendJson(res, 200, { ok: true, shift: closedShift });
+        return true;
+      }
+
+      // POST /api/admin/shifts/movement (cash_in | cash_out | safe_drop)
+      if (pathname === '/api/admin/shifts/movement' && method === 'POST') {
+        const me = requireRoles(req, ['cashier', 'manager']);
+        const body = await readJsonBody(req);
+        const kind = String(body.kind || '').trim();
+        if (!['cash_in', 'cash_out', 'safe_drop'].includes(kind)) {
+          throw new ApiError(400, 'INVALID_MOVEMENT_KIND', 'Loại giao dịch két phải là cash_in, cash_out hoặc safe_drop');
+        }
+        const amount = Math.round(toFiniteNumber(body.amount));
+        if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_CASH_VND) {
+          throw new ApiError(400, 'INVALID_AMOUNT', 'Số tiền thu/chi phải lớn hơn 0đ');
+        }
+        const reason = String(body.reason || '').trim();
+        if (!reason) {
+          throw new ApiError(400, 'REASON_REQUIRED', 'Vui lòng nhập lý do thu/chi két');
+        }
+        const needsOverride = kind === 'safe_drop' || (kind === 'cash_out' && amount > 200000);
+        const authorizer = needsOverride
+          ? requireManagerOverride(req, body.override_pin, kind === 'safe_drop' ? 'Nộp két an toàn' : 'Chi tiền mặt trên 200.000đ')
+          : null;
+        const w6s = formatStoreSettings(db.getSettings());
+        const pulse = drawerMod ? drawerMod.buildEscPosKickPulse({ pin: w6s.drawer_pin }) : { hex: '1B 70 00 19 FA' };
+        const nowIso = new Date().toISOString();
+        const { movement, liveSummary, current } = db.tx(() => {
+          const cur = db.listShifts().current;
+          if (!cur) throw new ApiError(409, 'NO_OPEN_SHIFT', 'Chưa mở ca thu ngân — vui lòng mở ca trước khi thu/chi két');
+          const mv = db.insertCashMovement({
+            shift_id: cur.id,
+            kind,
+            amount,
+            reason,
+            staff_id: me.id,
+            staff_code: me.staff_code,
+            staff_name: me.name,
+            authorizer_id: authorizer ? authorizer.id : null,
+            authorizer_name: authorizer ? `${authorizer.staff_code} · ${authorizer.name}` : '',
+          }, nowIso);
+          if (typeof db.insertDrawerEvent === 'function') {
+            db.insertDrawerEvent({
+              shift_id: cur.id,
+              kind,
+              reason: `${kind}: ${amount.toLocaleString('vi-VN')}đ — ${reason}`,
+              staff_id: me.id,
+              staff_code: me.staff_code,
+              staff_name: me.name,
+              authorizer_id: authorizer ? authorizer.id : null,
+              authorizer_name: authorizer ? `${authorizer.staff_code} · ${authorizer.name}` : '',
+              hardware_mode: w6s.drawer_mode,
+              escpos_hex: pulse.hex,
+              dispatched: 0,
+            }, nowIso);
+          }
+          auditForReq(req, {
+            _authorizer: authorizer,
+            action: `shift.${kind}`,
+            entity_type: 'cash_movement',
+            entity_id: String(mv.id),
+            detail: `${kind === 'cash_in' ? 'Thu thêm' : kind === 'cash_out' ? 'Chi vặt' : 'Nộp két'} ${amount.toLocaleString('vi-VN')}đ · ${reason}`,
+          }, nowIso);
+          return { movement: mv, liveSummary: db.computeShiftLiveSummary(cur), current: cur };
+        });
+        broadcastEvents([{ type: 'shifts:updated', payload: { action: 'movement', movement, liveSummary } }]);
+        sendJson(res, 201, { ok: true, movement, shift: current, liveSummary });
+        return true;
+      }
+
+      // POST /api/admin/shifts/open-drawer (no_sale | test_pulse)
+      if (pathname === '/api/admin/shifts/open-drawer' && method === 'POST') {
+        const me = requireRoles(req, ['cashier', 'manager']);
+        const body = await readJsonBody(req);
+        const kind = String(body.kind || 'no_sale').trim();
+        if (!['no_sale', 'test_pulse'].includes(kind)) {
+          throw new ApiError(400, 'INVALID_DRAWER_KIND', 'Loại mở két chỉ hỗ trợ no_sale hoặc test_pulse');
+        }
+        const reason = String(body.reason || (kind === 'test_pulse' ? 'Kiểm tra xung mở két ESC/POS' : '')).trim();
+        if (kind === 'no_sale' && !reason) {
+          throw new ApiError(400, 'REASON_REQUIRED', 'Vui lòng nhập lý do mở két không bán hàng (No-Sale)');
+        }
+        const authorizer = kind === 'no_sale'
+          ? requireManagerOverride(req, body.override_pin, 'Mở két không bán hàng (No-Sale)')
+          : (hasRole(me.role, ['manager']) ? me : requireManagerOverride(req, body.override_pin, 'Kiểm tra xung mở két'));
+        const w6s = formatStoreSettings(db.getSettings());
+        const pulse = drawerMod ? drawerMod.buildEscPosKickPulse({ pin: w6s.drawer_pin }) : { hex: '1B 70 00 19 FA', base64: '' };
+        let dispatched = false;
+        let hardwareMsg = 'Đã ghi nhận sự kiện mở két (chế độ hộp tiền thủ công — không có máy in LAN kết nối).';
+        let tcpError = null;
+        if (w6s.drawer_mode === 'escpos_lan' && w6s.drawer_printer_host && drawerMod && typeof drawerMod.sendTcpKickPulse === 'function') {
+          const tcpRes = await drawerMod.sendTcpKickPulse({
+            host: w6s.drawer_printer_host,
+            port: w6s.drawer_printer_port,
+            pin: w6s.drawer_pin,
+            timeoutMs: 1500,
+          });
+          dispatched = Boolean(tcpRes.dispatched);
+          tcpError = tcpRes.error || null;
+          hardwareMsg = dispatched
+            ? `Đã gửi xung ESC/POS (${pulse.hex}) tới ${w6s.drawer_printer_host}:${w6s.drawer_printer_port}.`
+            : `Không kết nối được máy in két (${w6s.drawer_printer_host}:${w6s.drawer_printer_port}): ${tcpError || 'lỗi mạng'}`;
+        }
+        const nowIso = new Date().toISOString();
+        const curShift = db.listShifts().current;
+        const event = db.insertDrawerEvent({
+          shift_id: curShift ? curShift.id : null,
+          kind,
+          reason,
+          staff_id: me.id,
+          staff_code: me.staff_code,
+          staff_name: me.name,
+          authorizer_id: authorizer ? authorizer.id : null,
+          authorizer_name: authorizer ? `${authorizer.staff_code} · ${authorizer.name}` : '',
+          hardware_mode: w6s.drawer_mode,
+          escpos_hex: pulse.hex,
+          dispatched: dispatched ? 1 : 0,
+        }, nowIso);
+        auditForReq(req, {
+          _authorizer: authorizer,
+          action: `drawer.${kind}`,
+          entity_type: 'drawer',
+          entity_id: String(event.id),
+          detail: `${kind === 'no_sale' ? 'Mở két No-Sale' : 'Kiểm tra xung mở két'} (${w6s.drawer_mode}, hex ${pulse.hex}, dispatched=${dispatched}) · ${reason}`,
+        }, nowIso);
+        broadcastEvents([{ type: 'shifts:updated', payload: { action: 'drawer_opened', event } }]);
+        sendJson(res, 200, {
+          ok: true,
+          event,
+          dispatched,
+          hardware_mode: w6s.drawer_mode,
+          escpos_hex: pulse.hex,
+          error: tcpError,
+          message: hardwareMsg,
+        });
+        return true;
+      }
+
+      // GET /api/admin/drawer/events
+      if (pathname === '/api/admin/drawer/events' && method === 'GET') {
+        requireRoles(req, ['cashier', 'manager']);
+        const shiftIdRaw = url.searchParams.get('shift_id');
+        const items = db.listDrawerEvents({
+          shift_id: shiftIdRaw !== null && shiftIdRaw !== '' ? Number(shiftIdRaw) : null,
+          limit: 100,
+        });
+        sendJson(res, 200, { ok: true, items });
         return true;
       }
 

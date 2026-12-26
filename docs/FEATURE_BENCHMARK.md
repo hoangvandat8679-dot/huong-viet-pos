@@ -1,51 +1,34 @@
-# Đối sánh Tính năng & Định vị (Feature Benchmark) — Hương Việt v2.1
+# Đối sánh Tính năng & Nghiên cứu Ngành (Feature Benchmark) — Hương Việt v2.2
 
-Tài liệu đối sánh trung thực giữa **Hương Việt POS v2.1** với các nền tảng F&B thương mại, mã nguồn mở tham chiếu và hệ sinh thái Hugging Face — phân định rõ **đã triển khai** và **lộ trình phát triển**.
+Tài liệu đối sánh trung thực giữa **Hương Việt POS v2.2** với nền tảng F&B thương mại, nguồn nghiên cứu bảo mật và hệ sinh thái Hugging Face.
 
 ---
 
-## 1. So sánh với nền tảng F&B thương mại & Mã nguồn mở
+## 1. Bảng so sánh tính năng
 
-| Nhóm tính năng | **Hương Việt v2.1** | Toast / Square / Lightspeed | KiotViet F&B / MISA CukCuk | OrderRestro / POSR / OpenKitchen |
+| Nhóm tính năng | **Hương Việt v2.2** | Toast / Square / Final POS | KiotViet / MISA CukCuk | OSS (OrderRestro / POSR / OpenKitchen) |
 | :--- | :---: | :---: | :---: | :---: |
-| **Gọi món QR đa điện thoại (đồng bộ WS)** | ✅ Đã có (clamp `source='qr'`) | ✅ | ✅ | 🟡 Một phần |
-| **Kitchen KDS (SLA timer, gom món, phím tắt Bump Bar)** | ✅ `1`–`9`, `R`, `F`, `V`, `A`, `?` | ✅ Bump Bar | ✅ | ✅ (OpenKitchen) |
-| **Hall / Food Runner tách riêng** | ✅ `/hall` | ✅ Expediter | 🟡 Tích hợp | 🟡 Hiếm có |
-| **POS Thu ngân (chuyển/gộp/tách bill, `F2`/`F4`/`F8`)** | ✅ Đã có | ✅ | ✅ | ✅ (POSR) |
-| **Đăng nhập PIN riêng (`scrypt`) & RBAC đa vai trò** | ✅ **Đã có (`NV01`–`NV08`, `HttpOnly`, lockout)** | ✅ | ✅ | ✅ |
-| **Phê duyệt Quản lý (`Manager Override` PIN)** | ✅ **Hủy đơn / Hủy món / Giảm `>20%`, ghi kép audit** | ✅ (Toast / Square) | ✅ | 🟡 Một phần |
-| **Chấm công nhân viên (`Time Clock` `/clock`)** | ✅ **PIN riêng, nghỉ/tăng ca, sửa có lý do, xuất CSV an toàn** | ✅ (kèm thẻ từ) | ✅ | ✅ (OrderRestro) |
-| **Nhật ký kiểm toán bất biến (`append-only`)** | ✅ **SQLite triggers chặn `UPDATE`/`DELETE`** | ✅ | 🟡 | 🟡 |
-| **Phát hiện bất thường bảo mật (`Security Anomalies`)** | ✅ **Luật xác định (PIN demo, lockout, hủy cao, lệch két `>50k`, ca `>12h`)** | ✅ | 🟡 | 🟡 |
-| **BOM + Food Cost % + Tự trừ kho + 8 nhãn dị ứng** | ✅ 12 món BOM, 8 nhãn ATTP | ✅ | ✅ | ✅ |
-| **Xuất Excel `.xlsx` 4 sheet (an toàn `CWE-1236`) & QR ngoại tuyến** | ✅ Zero-dependency | 🟡 CSV / PDF | ✅ | 🟡 Cần thư viện |
-| **Cài đặt 0 dependency (`npm start` chạy ngay)** | ✅ **Node.js 22 gốc** | ❌ SaaS Cloud | ❌ SaaS Cloud | ❌ Cần DB/Build |
-| **Chống chấm hộ phần cứng (NFC/RFID, webcam, WebAuthn)** | 🗺️ Lộ trình `v2.2` | ✅ (Swipe Card) | 🟡 Máy chấm công | 🟡 |
-| **VietQR động Napas & in nhiệt ESC/POS LAN** | 🗺️ Lộ trình `v2.2` | 🟡 Cổng vùng | ✅ | 🟡 Một phần |
-| **MFA / TOTP cho tài khoản quản lý qua Internet** | 🗺️ Lộ trình `v2.2` (khuyến nghị VPN/Access trước) | ✅ | ✅ | 🟡 |
-| **Đa chi nhánh (Multi-store) & Đồng bộ Cloud** | 🗺️ Lộ trình `v3.0` | ✅ | ✅ | 🟡 |
+| **Gọi món QR đa điện thoại + Chống đơn ảo** | ✅ **HMAC `signTableQrToken`, `rotate-qr`, honeypot, qty cap, `approval_queue`** | ✅ | 🟡 Một phần | 🟡 Ít ký HMAC |
+| **Két tiền thương mại & ESC/POS RJ11/RJ12** | ✅ **9 mệnh giá VNĐ, `cash_in/out/safe_drop`, `No-Sale` Override, `1B 70 00 19 FA`, SSRF-safe TCP** | ✅ | ✅ | 🟡 Một phần |
+| **Điều chỉnh hoá đơn sau thanh toán (Bất biến)** | ✅ **`discount_adjust`, `method_change`, `partial/full_refund`, `void_paid`, `invoice_adjustments`** | ✅ (Toast/Square/Final) | ✅ | 🟡 |
+| **Đăng nhập PIN `scrypt` + RBAC + Manager Override** | ✅ **8 tài khoản mẫu, `HttpOnly`, lockout 5 lần, ghi kép audit** | ✅ | ✅ | ✅ |
+| **Chấm công (`/clock`) + Append-only `audit_logs`** | ✅ **PIN riêng, nghỉ/tăng ca, sửa có lý do, SQLite triggers** | ✅ (kèm thẻ từ) | ✅ | ✅ (OrderRestro) |
+| **Cách ly mạng Dual-Port + Stealth `404` + `deploy/`** | ✅ **`SPLIT_INTERNAL_SERVER=1`, CIDR allowlist, Nginx/Caddy/Docker** | ☁️ SaaS | ☁️ SaaS | 🟡 |
+| **Âm báo & Thông báo đa kênh cục bộ** | ✅ **7 chuông Web Audio, iOS banner, Browser Notif, Vibration, `vi-VN` TTS** *(Zalo/SMS cần API key ngoài)* | ✅ | 🟡 | 🟡 |
+| **BOM + Food Cost % + 8 nhãn dị ứng + `.xlsx` `CWE-1236` safe** | ✅ Zero-dependency | ✅ | ✅ | 🟡 |
+| **Cài đặt 0 dependency (`npm start` chạy ngay)** | ✅ **Node.js 22 gốc** | ❌ SaaS | ❌ SaaS | ❌ Cần DB/Build |
+| **Phần cứng chống chấm hộ (NFC/RFID, webcam, WebAuthn)** | 🗺️ Lộ trình `v2.3` | ✅ | 🟡 | 🟡 |
+| **VietQR động Napas & Hoá đơn điện tử VN** | 🗺️ Lộ trình `v2.3` | 🟡 | ✅ | ❌ |
 
 ---
 
-## 2. Nguồn nghiên cứu & Bài học thực tiễn đã áp dụng
+## 2. Phát hiện từ nghiên cứu ngành đã áp dụng (`v2.1` → `v2.2`)
 
-| Nguồn | Phát hiện thực tế | Cách Hương Việt `v2.1` áp dụng |
+| Nguồn | Bài học / Vấn đề thực tế | Cách Hương Việt áp dụng |
 | :--- | :--- | :--- |
-| **GitHub: `Raktim94/orderrestro`** | Tách biệt rõ màn hình, quản trị nhân sự/chấm công, tự host mạng LAN, session-based auth và kỷ luật làm tròn tiền tệ. | Cấu trúc `src/server/` + `src/web/<screen>/`, `/clock` chấm công riêng, lưu tiền nguyên `VNĐ`. |
-| **GitHub: `ahmedali5530/restaurant-pos` (POSR)** | Auth gateway không lộ credential DB xuống browser, sửa XSS/auth/dependency alerts, audit trail & tính ổn định thời gian. | Cookie `HttpOnly` + `staff_sessions` băm SHA-256, loại bỏ `pin_hash`/`pin_salt`/`wifi_pass`, kiểm soát `Origin` CSRF/CSWSH, `append-only` triggers. |
-| **Hacker News (POS Security & Insider Risk)** | Thảo luận thực chiến cảnh báo rủi ro nhìn trộm PIN tại quầy, phơi thiết bị LAN không xác thực ra Internet, lộ session ở `localStorage` và gian lận nội bộ. | `scryptSync` + `timingSafeEqual`, **không lưu danh tính ở `localStorage`**, khóa tạm 5 phút sau 5 lần sai PIN, ép quyền khách QR (`source='qr'`), cảnh báo đổi PIN demo. |
-| **Toast & Square POS** | Personal Passcode tách biệt, Timeclock (vào/nghỉ/tan ca), Manager Override ghi nhận người duyệt, điều chỉnh công bắt buộc lý do, khuyến nghị swipe card chống chia sẻ PIN. | Màn hình `/clock` độc lập, `override_pin` ghi kép `actor` + `authorizer`, `PATCH /api/admin/attendance/:id` bắt buộc `note`, ghi rõ giới hạn còn lại (NFC/webcam). |
-
----
-
-## 3. Hệ sinh thái Dữ liệu & AI (Hugging Face — Lộ trình `v2.3+`)
-
-Hiện tại dự án giữ nguyên triết lý **0-dependency** (chưa nhúng mô hình ML nặng vào runtime Node.js LAN). Các tài nguyên mở dưới đây là cơ sở định hướng nâng cấp giai đoạn tới:
-
-| Tài nguyên / Dataset / Model | Ứng dụng lộ trình (`v2.3+`) | Trạng thái |
-| :--- | :--- | :---: |
-| **`alirezaaminzadeh/attendance-anomaly-detector`** | Tham khảo kiến trúc lai *Isolation Forest + LSTM Autoencoder* để phát hiện chấm công bất thường (vào/ra lệch thói quen, tăng ca đột biến) | 🗺️ Lộ trình *(hiện dùng luật xác định)* |
-| **`CiferAI/cifer-fraud-detection-k1-a`** & tabular fraud datasets | Huấn luyện phân loại bất thường cho hóa đơn hủy/hoàn, giảm giá sâu liên tiếp, chênh lệch két cuối ca | 🗺️ Lộ trình *(hiện dùng `/api/admin/security/anomalies`)* |
-| **VinaFood21** | Nhận diện/kiểm tra ảnh món Việt tự động khi tải lên thực đơn | 🗺️ Lộ trình |
-| **FoodExtract-135k / TASTEset** | Gợi ý định lượng công thức `dish_recipes` (BOM) từ văn bản tự do | 🗺️ Lộ trình |
-| **food-safety** | Gợi ý tự động gắn nhãn dị ứng chéo (`peanut`, `shellfish`, `gluten`, ...) | 🗺️ Lộ trình *(hiện gắn chuẩn 8 nhãn)* |
+| **GitHub Advisory: `GHSA-828g-2rq8-f3hv` (`CVE-2025-68044`)** | Vượt quyền qua khoá do người dùng kiểm soát (*Authorization Bypass Through User-Controlled Key*) trên hệ thống đặt bàn nhà hàng. | Không bao giờ tin `cashier_name`, `role`, `source`, hoặc `table_code` trần từ client; ép ký HMAC `qr_token` và suy danh tính từ session server. |
+| **GitHub OSS (`OrderRestro`, `POSR`)** | Auth gateway không lộ DB creds xuống browser, tách màn hình chấm công, audit trail đầy đủ, sửa XSS/auth alerts. | Cookie `HttpOnly` + `staff_sessions` băm SHA-256, `/clock` độc lập, `append-only` triggers, `staffOnly` WS. |
+| **Final POS (`finalpos.com`), Toast & Square** | Quản lý két tiền chuẩn thương mại (*opening float, cash drops, blind count, end-of-day variance*); hoàn tiền tạo bản ghi liên kết chứ không sửa/xoá đơn gốc. | `cash_movements` + `drawer_events` + công thức két chuẩn; bảng `invoice_adjustments` bất biến + phiếu điều chỉnh 80mm. |
+| **Rủi ro QR công khai & chống spam đơn (cộng đồng bảo mật / Schneier on Security)** | Mã QR tĩnh dễ đoán/bị chụp lại có thể bị lạm dụng spam đơn ảo hàng loạt vào bếp. | `qr_security_mode` (`signed` / `approval_queue`), nút **xoay mã QR**, bẫy honeypot `_hp`, giới hạn dòng/số lượng, hàng đợi duyệt POS/Hall. |
+| **Hacker News (Zero-Trust Self-Hosting)** | Khuyến nghị không mở port router; tách public web và màn hình quản trị qua **Cloudflare Tunnel + Tailscale / WireGuard**. | `SPLIT_INTERNAL_SERVER=1`, stealth `404` trên Public Port, `/robots.txt` sạch, cấu hình mẫu `deploy/{docker-compose.yml,nginx.conf,Caddyfile}`. |
+| **Hugging Face (Anomaly & Fraud Detection)** | Các mô hình như [`alirezaaminzadeh/attendance-anomaly-detector`](https://huggingface.co/alirezaaminzadeh/attendance-anomaly-detector) và tập dữ liệu gian lận giao dịch (`CiferAI/cifer-fraud-detection-k1-a`). | Hiện dùng luật xác định (`/api/admin/security/anomalies`: `FREQUENT_NO_SALE`, `HIGH_INVOICE_ADJUSTMENTS`, `QR_BLOCKED_BURST`, `OPEN_QR_MODE_WARNING`); ML là lộ trình `v2.4`. |
