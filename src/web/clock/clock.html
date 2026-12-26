@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Chấm công nhân viên — Hương Việt</title>
+  <meta name="theme-color" content="#f1f5f9">
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/shared/ops.css">
+  <link rel="stylesheet" href="/clock.css">
+</head>
+<body class="hv-app clock-page" data-hv-screen="clock">
+  <header class="hv-topbar">
+    <div class="hv-topbar-brand">
+      <a href="/" class="hv-brand">HƯƠNG VIỆT</a>
+      <span class="hv-role-tag">
+        <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+        Máy chấm công
+      </span>
+    </div>
+
+    <nav class="hv-screen-nav" aria-label="Điều hướng hệ thống">
+      <a href="/">Trang khách</a>
+      <a href="/kitchen">Màn hình Bếp</a>
+      <a href="/hall">Phục vụ Hall</a>
+      <a href="/pos">Thu ngân POS</a>
+      <a href="/admin">Quản trị</a>
+      <a href="/clock" class="hv-nav-utility" aria-current="page">Chấm công</a>
+    </nav>
+
+    <div class="hv-topbar-end">
+      <span id="clock-conn-pill" class="hv-ws-badge is-online">Giờ máy chủ</span>
+    </div>
+  </header>
+
+  <main class="hv-main clock-main">
+    <div class="clock-shell">
+      <!-- Left Panel: Live Server Clock, Occupancy & Staff Identity -->
+      <section class="hv-card clock-panel clock-info-panel" aria-label="Thông tin giờ máy chủ và mã nhân viên">
+        <div class="clock-time-block">
+          <span class="hv-eyebrow">ĐỒNG HỒ MÁY CHỦ · HƯƠNG VIỆT</span>
+          <div id="clock-live-time" class="clock-digits hv-num">--:--:--</div>
+          <div id="clock-live-date" class="clock-date">Đang đồng bộ giờ máy chủ…</div>
+        </div>
+
+        <div class="clock-occupancy" id="clock-occupancy" aria-label="Trạng thái ca làm hiện tại">
+          <span class="clock-occ-pill is-working">
+            <span class="clock-occ-dot" aria-hidden="true"></span>
+            Đang làm: <strong id="clock-working-count" class="hv-num">0</strong>
+          </span>
+          <span class="clock-occ-pill is-break">
+            <span class="clock-occ-dot" aria-hidden="true"></span>
+            Nghỉ giữa ca: <strong id="clock-break-count" class="hv-num">0</strong>
+          </span>
+        </div>
+
+        <div id="clock-active-list-wrap" class="clock-active-wrap" hidden>
+          <span class="hv-label">Nhân viên đang trong ca (Quản lý)</span>
+          <div id="clock-active-list" class="clock-active-list"></div>
+        </div>
+
+        <div class="clock-identity-form">
+          <div class="hv-auth-field">
+            <label class="hv-label" for="clock-code">Mã nhân viên</label>
+            <input type="text" id="clock-code" class="hv-input hv-auth-code-input" placeholder="VD: NV02" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          </div>
+
+          <div class="hv-auth-field">
+            <span class="hv-label">Mã PIN cá nhân</span>
+            <div id="clock-pin-dots" class="hv-pin-display is-focused" aria-label="Đã nhập 0 chữ số">
+              <span class="hv-pin-dot"></span>
+              <span class="hv-pin-dot"></span>
+              <span class="hv-pin-dot"></span>
+              <span class="hv-pin-dot"></span>
+              <span class="hv-pin-dot"></span>
+              <span class="hv-pin-dot"></span>
+            </div>
+          </div>
+
+          <div class="clock-security-note">
+            <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>Chấm công yêu cầu mã nhân viên + PIN riêng — không thể chấm hộ người khác.</span>
+          </div>
+        </div>
+
+        <div id="clock-demo-box" class="hv-demo-box" hidden>
+          <div class="hv-demo-label">
+            <span>Tài khoản Demo — đổi PIN ngay khi chạy thật</span>
+          </div>
+          <div id="clock-demo-chips" class="hv-demo-chips"></div>
+        </div>
+      </section>
+
+      <!-- Right Panel: Tactile Numeric Keypad, Optional Note & 4 Punch Actions -->
+      <section class="hv-card clock-panel clock-pad-panel" aria-label="Bàn phím số và thao tác chấm công">
+        <div id="clock-msg" class="hv-auth-msg is-error" hidden></div>
+
+        <div class="hv-keypad clock-keypad" id="clock-keypad" role="group" aria-label="Bàn phím nhập mã PIN">
+          <button type="button" class="hv-key" data-key="1">1</button>
+          <button type="button" class="hv-key" data-key="2">2</button>
+          <button type="button" class="hv-key" data-key="3">3</button>
+          <button type="button" class="hv-key" data-key="4">4</button>
+          <button type="button" class="hv-key" data-key="5">5</button>
+          <button type="button" class="hv-key" data-key="6">6</button>
+          <button type="button" class="hv-key" data-key="7">7</button>
+          <button type="button" class="hv-key" data-key="8">8</button>
+          <button type="button" class="hv-key" data-key="9">9</button>
+          <button type="button" class="hv-key is-fn" data-key="clear">Xoá</button>
+          <button type="button" class="hv-key" data-key="0">0</button>
+          <button type="button" class="hv-key is-fn" data-key="back" aria-label="Xoá một số">⌫</button>
+        </div>
+
+        <div class="hv-field clock-note-field">
+          <label class="hv-label" for="clock-note">Ghi chú ca (tuỳ chọn)</label>
+          <input type="text" id="clock-note" class="hv-input" maxlength="140" placeholder="VD: Đi trễ / Hỗ trợ ca…" autocomplete="off">
+        </div>
+
+        <div class="clock-actions" role="group" aria-label="Hành động chấm công">
+          <button type="button" class="hv-btn clock-act-btn is-in" data-punch="clock_in">
+            <svg class="hv-mi" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+            <span>Vào ca</span>
+          </button>
+          <button type="button" class="hv-btn clock-act-btn is-break-start" data-punch="break_start">
+            <svg class="hv-mi" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><line x1="6" y1="1" x2="6" y2="4"/><line x1="10" y1="1" x2="10" y2="4"/><line x1="14" y1="1" x2="14" y2="4"/></svg>
+            <span>Nghỉ giữa ca</span>
+          </button>
+          <button type="button" class="hv-btn clock-act-btn is-break-end" data-punch="break_end">
+            <svg class="hv-mi" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>Quay lại ca</span>
+          </button>
+          <button type="button" class="hv-btn clock-act-btn is-out" data-punch="clock_out">
+            <svg class="hv-mi" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            <span>Tan ca</span>
+          </button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Crisp Confirmation Receipt Dialog -->
+  <dialog id="dlg-clock-receipt" class="hv-dialog hv-auth-dialog hv-no-print" closedby="any" aria-labelledby="clock-rcp-title">
+    <div class="hv-dialog-head">
+      <h2 id="clock-rcp-title">Phiếu xác nhận chấm công</h2>
+      <button type="button" class="hv-round-btn" id="clock-rcp-close-x" aria-label="Đóng">✕</button>
+    </div>
+    <div class="hv-dialog-body">
+      <div id="clock-rcp-body" class="clock-receipt-card"></div>
+    </div>
+    <div class="hv-dialog-foot">
+      <button type="button" id="clock-rcp-done" class="hv-btn hv-btn-primary">Hoàn tất</button>
+    </div>
+  </dialog>
+
+  <script src="/shared/client.js"></script>
+  <script src="/clock.js"></script>
+</body>
+</html>

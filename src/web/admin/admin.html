@@ -24,6 +24,7 @@
       <a href="/kitchen">Màn hình Bếp</a>
       <a href="/hall">Phục vụ Hall</a>
       <a href="/pos">Thu ngân POS</a>
+      <a href="/clock">Chấm công</a>
       <a href="/admin" aria-current="page">Quản trị</a>
     </nav>
 
@@ -117,7 +118,7 @@
           aria-controls="panel-staff"
         >
           <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-          <span>Nhân viên &amp; Ca trực</span>
+          <span>Nhân viên &amp; Chấm công</span>
         </button>
         <button
           type="button"
@@ -368,7 +369,7 @@
           <div class="adm-subtabs" role="tablist" aria-label="Phân mục Hóa đơn và Ca làm">
             <button type="button" role="tab" id="subtab-inv-ledger" class="adm-subtab is-active" data-inv-subtab="ledger" aria-selected="true" aria-controls="inv-pane-ledger">Sổ Hóa đơn</button>
             <button type="button" role="tab" id="subtab-inv-shifts" class="adm-subtab" data-inv-subtab="shifts" aria-selected="false" aria-controls="inv-pane-shifts">Ca thu ngân (Z-Report)</button>
-            <button type="button" role="tab" id="subtab-inv-audit" class="adm-subtab" data-inv-subtab="audit" aria-selected="false" aria-controls="inv-pane-audit">Nhật ký hoạt động</button>
+            <button type="button" role="tab" id="subtab-inv-audit" class="adm-subtab" data-inv-subtab="audit" aria-selected="false" aria-controls="inv-pane-audit">Nhật ký &amp; Bảo mật</button>
           </div>
 
           <!-- Sub-tab: Sổ Hóa đơn -->
@@ -440,29 +441,48 @@
             </div>
           </div>
 
-          <!-- Sub-tab: Nhật ký hoạt động (Audit Trail) -->
+          <!-- Sub-tab: Nhật ký & Bảo mật (Audit Trail & Anomaly Alerts) -->
           <div id="inv-pane-audit" class="adm-subpane" hidden>
+            <div id="audit-anomalies-card" class="adm-anomaly-panel">
+              <div class="adm-subpanel-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <h3>Cảnh báo bất thường &amp; Bảo mật</h3>
+                  <span id="anomaly-count-badge" class="adm-status-pill st-ok hv-num">Đang kiểm tra…</span>
+                </div>
+                <button type="button" id="btn-refresh-anomalies" class="hv-btn hv-btn-sm hv-btn-outline">Quét lại</button>
+              </div>
+              <div id="audit-anomalies-list" class="adm-anomaly-list"></div>
+            </div>
+
             <div class="adm-menu-filters">
               <label class="hv-search adm-menu-search">
                 <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
-                <input type="search" id="audit-search" placeholder="Tìm người thao tác, đối tượng, chi tiết…" autocomplete="off" aria-label="Tìm nhật ký hoạt động">
+                <input type="search" id="audit-search" placeholder="Tìm mã NV, người thao tác, người duyệt, IP…" autocomplete="off" aria-label="Tìm nhật ký hoạt động">
               </label>
               <div class="hv-chips" id="audit-action-chips" role="group" aria-label="Lọc loại thao tác">
                 <button type="button" class="hv-chip is-active" data-audit-cat="all" aria-pressed="true">Tất cả</button>
+                <button type="button" class="hv-chip" data-audit-cat="auth" aria-pressed="false">Bảo mật</button>
+                <button type="button" class="hv-chip" data-audit-cat="attendance" aria-pressed="false">Chấm công</button>
                 <button type="button" class="hv-chip" data-audit-cat="menu" aria-pressed="false">Món ăn</button>
                 <button type="button" class="hv-chip" data-audit-cat="stock" aria-pressed="false">Kho &amp; BOM</button>
                 <button type="button" class="hv-chip" data-audit-cat="order" aria-pressed="false">Đơn &amp; Bàn</button>
                 <button type="button" class="hv-chip" data-audit-cat="shift" aria-pressed="false">Ca làm</button>
                 <button type="button" class="hv-chip" data-audit-cat="settings" aria-pressed="false">Cài đặt</button>
               </div>
+              <span class="adm-immutable-badge" title="SQLite Trigger ngăn chặn UPDATE và DELETE trên audit_logs">
+                <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                Nhật ký bất biến
+              </span>
               <button type="button" id="btn-refresh-audit" class="hv-btn hv-btn-sm hv-btn-outline">Làm mới</button>
             </div>
             <div class="adm-table-wrap">
-              <table class="adm-data-table" aria-label="Nhật ký hoạt động hệ thống">
+              <table class="adm-data-table" aria-label="Nhật ký hoạt động bất biến">
                 <thead>
                   <tr>
                     <th>Thời gian</th>
-                    <th>Người thực hiện</th>
+                    <th>Người thao tác</th>
+                    <th>Người duyệt</th>
+                    <th>IP</th>
                     <th>Hành động</th>
                     <th>Đối tượng</th>
                     <th>Chi tiết thay đổi</th>
@@ -854,59 +874,135 @@
         <div class="adm-section-card hv-card">
           <div class="adm-net-head">
             <div>
-              <span class="hv-eyebrow">QUẢN TRỊ ĐỘI NGŨ &amp; PHÂN CA</span>
-              <h2 class="adm-section-title">Nhân viên &amp; Ca trực</h2>
-              <p class="adm-subtext">Quản lý danh sách nhân sự theo bộ phận, phân ca làm việc và trạng thái hoạt động.</p>
+              <span class="hv-eyebrow">QUẢN TRỊ ĐỘI NGŨ, PHÂN QUYỀN &amp; CHẤM CÔNG</span>
+              <h2 class="adm-section-title">Nhân viên &amp; Chấm công</h2>
+              <p class="adm-subtext">Quản lý mã nhân viên, phân quyền RBAC, đặt lại mã PIN, theo dõi nhân sự đang trong ca và bảng chấm công tính giờ làm/tăng ca.</p>
             </div>
             <div class="adm-head-actions">
-              <button type="button" id="btn-add-staff" class="hv-btn hv-btn-gold">+ Thêm NV</button>
+              <a href="/clock" class="hv-btn hv-btn-outline">Mở Kiosk Chấm công</a>
+              <button type="button" id="btn-export-payroll-csv" class="hv-btn hv-btn-outline" hidden>Xuất CSV Bảng công</button>
+              <button type="button" id="btn-add-staff" class="hv-btn hv-btn-gold">+ Thêm nhân viên</button>
             </div>
           </div>
 
-          <div class="adm-menu-kpis">
-            <div class="adm-mini-stat">
-              <span>Tổng nhân viên</span>
-              <strong id="staff-kpi-total" class="hv-num">0</strong>
+          <div class="adm-subtabs" role="tablist" aria-label="Phân mục Nhân viên và Chấm công">
+            <button type="button" role="tab" id="subtab-staff-list" class="adm-subtab is-active" data-staff-subtab="list" aria-selected="true" aria-controls="staff-pane-list">Danh sách &amp; Phân quyền</button>
+            <button type="button" role="tab" id="subtab-staff-live" class="adm-subtab" data-staff-subtab="live" aria-selected="false" aria-controls="staff-pane-live">Đang trong ca (Live)</button>
+            <button type="button" role="tab" id="subtab-staff-attendance" class="adm-subtab" data-staff-subtab="attendance" aria-selected="false" aria-controls="staff-pane-attendance">Bảng Chấm công &amp; Giờ làm</button>
+          </div>
+
+          <!-- Sub-tab 1: Danh sách & Phân quyền -->
+          <div id="staff-pane-list" class="adm-subpane">
+            <div class="adm-menu-kpis">
+              <div class="adm-mini-stat">
+                <span>Tổng nhân viên</span>
+                <strong id="staff-kpi-total" class="hv-num">0</strong>
+              </div>
+              <div class="adm-mini-stat is-ok">
+                <span>Đang làm việc</span>
+                <strong id="staff-kpi-active" class="hv-num">0</strong>
+              </div>
+              <div class="adm-mini-stat">
+                <span>Phân bổ theo ca (S / C / T / Full)</span>
+                <strong id="staff-kpi-shifts" class="hv-num adm-stat-compact">—</strong>
+              </div>
             </div>
-            <div class="adm-mini-stat is-ok">
-              <span>Đang làm việc</span>
-              <strong id="staff-kpi-active" class="hv-num">0</strong>
+
+            <div class="adm-menu-filters">
+              <label class="hv-search adm-menu-search">
+                <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+                <input type="search" id="staff-search" placeholder="Tìm mã NV, tên nhân viên, SĐT…" autocomplete="off" aria-label="Tìm nhân viên">
+              </label>
+              <div class="hv-chips" id="staff-role-chips" role="group" aria-label="Lọc vai trò nhân viên">
+                <button type="button" class="hv-chip is-active" data-role="all" aria-pressed="true">Tất cả</button>
+                <button type="button" class="hv-chip" data-role="manager" aria-pressed="false">Quản lý</button>
+                <button type="button" class="hv-chip" data-role="cashier" aria-pressed="false">Thu ngân</button>
+                <button type="button" class="hv-chip" data-role="chef" aria-pressed="false">Bếp</button>
+                <button type="button" class="hv-chip" data-role="hall" aria-pressed="false">Phục vụ</button>
+              </div>
             </div>
-            <div class="adm-mini-stat">
-              <span>Phân bổ theo ca (S / C / T / Full)</span>
-              <strong id="staff-kpi-shifts" class="hv-num adm-stat-compact">—</strong>
+
+            <div class="adm-table-wrap">
+              <table class="adm-data-table" aria-label="Danh sách nhân viên và phân quyền">
+                <thead>
+                  <tr>
+                    <th>Mã NV</th>
+                    <th>Nhân viên</th>
+                    <th>Vai trò</th>
+                    <th>Ca trực</th>
+                    <th>Bảo mật PIN</th>
+                    <th>Trạng thái</th>
+                    <th class="is-end">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="staff-tbody"></tbody>
+              </table>
             </div>
           </div>
 
-          <div class="adm-menu-filters">
-            <label class="hv-search adm-menu-search">
-              <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
-              <input type="search" id="staff-search" placeholder="Tìm tên nhân viên, SĐT…" autocomplete="off" aria-label="Tìm nhân viên">
-            </label>
-            <div class="hv-chips" id="staff-role-chips" role="group" aria-label="Lọc vai trò nhân viên">
-              <button type="button" class="hv-chip is-active" data-role="all" aria-pressed="true">Tất cả</button>
-              <button type="button" class="hv-chip" data-role="manager" aria-pressed="false">Quản lý</button>
-              <button type="button" class="hv-chip" data-role="cashier" aria-pressed="false">Thu ngân</button>
-              <button type="button" class="hv-chip" data-role="chef" aria-pressed="false">Bếp</button>
-              <button type="button" class="hv-chip" data-role="hall" aria-pressed="false">Phục vụ</button>
+          <!-- Sub-tab 2: Đang trong ca (Live) -->
+          <div id="staff-pane-live" class="adm-subpane" hidden>
+            <div class="adm-subpanel-head">
+              <div>
+                <h3>Nhân sự đang có mặt tại quán (Thời gian thực)</h3>
+                <span class="adm-muted-sm">Cập nhật tự động từ Kiosk Chấm công /clock</span>
+              </div>
+              <button type="button" id="btn-refresh-att-live" class="hv-btn hv-btn-sm hv-btn-outline">Làm mới</button>
             </div>
+            <div id="att-live-grid" class="adm-live-grid" aria-live="polite"></div>
           </div>
 
-          <div class="adm-table-wrap">
-            <table class="adm-data-table" aria-label="Danh sách nhân viên">
-              <thead>
-                <tr>
-                  <th>Nhân viên</th>
-                  <th>Vai trò</th>
-                  <th>Số điện thoại</th>
-                  <th>Ca trực</th>
-                  <th>Ghi chú lương</th>
-                  <th>Trạng thái</th>
-                  <th class="is-end">Thao tác</th>
-                </tr>
-              </thead>
-              <tbody id="staff-tbody"></tbody>
-            </table>
+          <!-- Sub-tab 3: Bảng Chấm công & Giờ làm -->
+          <div id="staff-pane-attendance" class="adm-subpane" hidden>
+            <div class="adm-kpi-grid adm-kpi-grid-4">
+              <article class="adm-kpi-card is-primary">
+                <span class="adm-kpi-label">Đang trong ca</span>
+                <strong id="att-kpi-working" class="adm-kpi-val hv-num">0</strong>
+              </article>
+              <article class="adm-kpi-card">
+                <span class="adm-kpi-label">Đang nghỉ giữa ca</span>
+                <strong id="att-kpi-break" class="adm-kpi-val hv-num">0</strong>
+              </article>
+              <article class="adm-kpi-card is-profit">
+                <span class="adm-kpi-label">Tổng giờ công</span>
+                <strong id="att-kpi-hours" class="adm-kpi-val hv-num">0g</strong>
+              </article>
+              <article class="adm-kpi-card">
+                <span class="adm-kpi-label">Giờ tăng ca (OT &gt; 8g)</span>
+                <strong id="att-kpi-ot" class="adm-kpi-val hv-num">0g</strong>
+              </article>
+            </div>
+
+            <div class="adm-menu-filters">
+              <label class="adm-picker-field">
+                <span>Ngày:</span>
+                <input type="date" id="att-date-filter" class="hv-input hv-input-sm" aria-label="Lọc ngày chấm công">
+              </label>
+              <select id="att-staff-filter" class="hv-select hv-input-sm adm-compact-select" aria-label="Lọc nhân viên chấm công">
+                <option value="all">Tất cả nhân viên</option>
+              </select>
+              <button type="button" id="btn-att-clear-date" class="hv-btn hv-btn-sm hv-btn-outline">Tất cả ngày</button>
+              <button type="button" id="btn-refresh-attendance" class="hv-btn hv-btn-sm hv-btn-outline">Làm mới</button>
+            </div>
+
+            <div class="adm-table-wrap">
+              <table class="adm-data-table" aria-label="Bảng chấm công chi tiết">
+                <thead>
+                  <tr>
+                    <th>Nhân viên</th>
+                    <th>Vào ca</th>
+                    <th>Nghỉ giữa ca</th>
+                    <th>Tan ca</th>
+                    <th class="is-num">Giờ công</th>
+                    <th class="is-num">Tăng ca</th>
+                    <th>Trạng thái</th>
+                    <th>IP / Chỉnh sửa</th>
+                    <th class="is-end">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="att-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
@@ -1709,6 +1805,16 @@
       </div>
       <div class="adm-dialog-body">
         <input type="hidden" id="staff-edit-id" value="">
+        <div class="adm-form-row2">
+          <div class="adm-form-field">
+            <label for="staff-code" class="hv-label">Mã nhân viên</label>
+            <input type="text" id="staff-code" class="hv-input adm-uppercase hv-num" required maxlength="16" placeholder="NV09">
+          </div>
+          <div class="adm-form-field" id="staff-pin-wrap">
+            <label for="staff-pin" class="hv-label">Mã PIN khởi tạo (4–8 số)</label>
+            <input type="password" id="staff-pin" class="hv-input hv-num" inputmode="numeric" maxlength="8" placeholder="Ví dụ: 482913">
+          </div>
+        </div>
         <div class="adm-form-field">
           <label for="staff-name" class="hv-label">Họ và tên</label>
           <input type="text" id="staff-name" class="hv-input" required placeholder="Phạm Thu Hà">
@@ -1719,7 +1825,8 @@
             <select id="staff-role" class="hv-select">
               <option value="manager">Quản lý</option>
               <option value="cashier">Thu ngân</option>
-              <option value="chef">Bếp</option>
+              <option value="chef">Bếp trưởng</option>
+              <option value="kitchen">Bếp</option>
               <option value="hall">Phục vụ</option>
             </select>
           </div>
@@ -1747,6 +1854,69 @@
       <div class="adm-dialog-foot">
         <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-adm-staff">Huỷ</button>
         <button type="button" id="btn-submit-staff" class="hv-btn hv-btn-gold">Lưu nhân viên</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DIALOG 11B: RESET STAFF PIN -->
+  <dialog id="dlg-adm-reset-pin" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-reset-pin-title">
+    <form id="form-reset-pin" class="adm-dialog-box" autocomplete="off">
+      <div class="adm-dialog-head">
+        <h2 id="dlg-reset-pin-title">Đặt lại mã PIN nhân viên</h2>
+        <button type="button" class="hv-icon-btn" data-close-dialog="dlg-adm-reset-pin" aria-label="Đóng">✕</button>
+      </div>
+      <div class="adm-dialog-body">
+        <input type="hidden" id="reset-pin-staff-id" value="">
+        <div id="reset-pin-target" class="adm-callout-teal"></div>
+        <div class="adm-form-field">
+          <label for="reset-pin-value" class="hv-label">Mã PIN mới (4–8 chữ số)</label>
+          <input type="password" id="reset-pin-value" class="hv-input hv-num" inputmode="numeric" minlength="4" maxlength="8" required placeholder="Nhập 4–8 chữ số">
+        </div>
+        <p class="adm-muted-sm">Khi đặt lại PIN, toàn bộ phiên đăng nhập cũ của nhân viên này sẽ bị thu hồi và yêu cầu đổi PIN ngay lần đăng nhập kế tiếp.</p>
+      </div>
+      <div class="adm-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-adm-reset-pin">Huỷ</button>
+        <button type="button" id="btn-submit-reset-pin" class="hv-btn hv-btn-gold">Xác nhận đặt lại PIN</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DIALOG 11C: ADJUST ATTENDANCE RECORD -->
+  <dialog id="dlg-adm-att-edit" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-att-edit-title">
+    <form id="form-att-edit" class="adm-dialog-box" autocomplete="off">
+      <div class="adm-dialog-head">
+        <h2 id="dlg-att-edit-title">Điều chỉnh bảng chấm công</h2>
+        <button type="button" class="hv-icon-btn" data-close-dialog="dlg-adm-att-edit" aria-label="Đóng">✕</button>
+      </div>
+      <div class="adm-dialog-body">
+        <input type="hidden" id="att-edit-id" value="">
+        <div id="att-edit-info" class="adm-callout-teal"></div>
+        <div class="adm-form-row2">
+          <div class="adm-form-field">
+            <label for="att-edit-in" class="hv-label">Giờ vào ca</label>
+            <input type="datetime-local" id="att-edit-in" class="hv-input hv-num">
+          </div>
+          <div class="adm-form-field">
+            <label for="att-edit-out" class="hv-label">Giờ tan ca</label>
+            <input type="datetime-local" id="att-edit-out" class="hv-input hv-num">
+          </div>
+        </div>
+        <div class="adm-form-field">
+          <label for="att-edit-status" class="hv-label">Trạng thái ca</label>
+          <select id="att-edit-status" class="hv-select">
+            <option value="working">Đang làm việc</option>
+            <option value="on_break">Đang nghỉ giữa ca</option>
+            <option value="done">Đã tan ca</option>
+          </select>
+        </div>
+        <div class="adm-form-field">
+          <label for="att-edit-note" class="hv-label">Lý do điều chỉnh (bắt buộc để lưu nhật ký kiểm toán)</label>
+          <textarea id="att-edit-note" class="hv-textarea" rows="2" required placeholder="Ví dụ: Quên chấm công ra ca lúc 22:00, quản lý xác nhận từ camera…"></textarea>
+        </div>
+      </div>
+      <div class="adm-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-adm-att-edit">Huỷ</button>
+        <button type="button" id="btn-submit-att-edit" class="hv-btn hv-btn-gold">Lưu điều chỉnh</button>
       </div>
     </form>
   </dialog>

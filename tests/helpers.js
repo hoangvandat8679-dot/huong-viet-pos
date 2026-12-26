@@ -720,8 +720,15 @@ function createWsClient(wsUrl, opts = {}) {
         'Connection: Upgrade',
         `Sec-WebSocket-Key: ${wsKey}`,
         'Sec-WebSocket-Version: 13',
-        '\r\n',
       ];
+      if (opts.headers && typeof opts.headers === 'object') {
+        for (const [k, v] of Object.entries(opts.headers)) {
+          if (v !== undefined && v !== null && String(v).length > 0) {
+            reqLines.push(`${k}: ${v}`);
+          }
+        }
+      }
+      reqLines.push('\r\n');
       socket.write(reqLines.join('\r\n'));
     });
 
@@ -4222,6 +4229,45 @@ async function selectTableTargetInUi(
   await confirmModalIfOpen(page, confirmSynonyms);
 }
 
+function extractCookiePair(res, cookieName = 'hv_session') {
+  const raw = res && res.headers ? res.headers['set-cookie'] : null;
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  for (const entry of list) {
+    const first = String(entry).split(';')[0].trim();
+    if (first.startsWith(`${cookieName}=`)) {
+      return {
+        name: cookieName,
+        value: first.slice(cookieName.length + 1),
+        header: first,
+      };
+    }
+  }
+  return null;
+}
+
+async function loginAs(baseUrl, staffCode, pin) {
+  const res = await apiRequest(baseUrl, 'POST', '/api/auth/login', {
+    staff_code: staffCode,
+    pin: String(pin),
+  });
+  if (res.status !== 200 || !res.json || res.json.ok !== true) {
+    throw new Error(
+      `loginAs(${staffCode}) failed: HTTP ${res.status} ${res.text.slice(0, 200)}`
+    );
+  }
+  const cookie = extractCookiePair(res, 'hv_session');
+  if (!cookie || !cookie.value) {
+    throw new Error(`loginAs(${staffCode}) did not return hv_session cookie`);
+  }
+  return {
+    staff: res.json.staff,
+    cookieName: cookie.name,
+    token: cookie.value,
+    cookieHeader: cookie.header,
+    res,
+  };
+}
+
 module.exports = {
   CHROME_PATH,
   ALL_FEATURES,
@@ -4239,6 +4285,8 @@ module.exports = {
   parseVndInt,
   asBool,
   apiRequest,
+  extractCookiePair,
+  loginAs,
   assert2xxOk,
   assertJsonOk,
   assertError,
@@ -4250,8 +4298,8 @@ module.exports = {
   renderMatrixToRgba,
   decodeQrFromMatrix,
   unpackBitMatrixBase64,
-  decodeQrFromPngFile,
   decodeQrFromCard,
+  decodeQrFromPngFile,
   decodeQrFromSvgString,
   verifyXlsxFile,
   verifyXlsxBuffer,

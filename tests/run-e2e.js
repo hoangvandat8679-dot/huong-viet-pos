@@ -367,23 +367,23 @@ function parseCliArgs(argv) {
       }
     } else {
       throw new Error(
-        `Unknown CLI flag '${arg}'. Supported flags: --tier=1|2|3|4|all --filter=<substr> --audit-suite`
+        `Unknown CLI flag '${arg}'. Supported flags: --tier=1|2|3|4|5|all --filter=<substr> --audit-suite`
       );
     }
   }
 
   let selectedTiers;
   if (tierArg === 'all') {
-    selectedTiers = [1, 2, 3, 4];
+    selectedTiers = [1, 2, 3, 4, 5];
   } else {
     const parts = tierArg.split(',').map((s) => s.trim()).filter(Boolean);
     if (parts.length === 0) {
-      throw new Error(`Invalid --tier='${tierArg}'. Expected 1, 2, 3, 4, or all.`);
+      throw new Error(`Invalid --tier='${tierArg}'. Expected 1, 2, 3, 4, 5, or all.`);
     }
     selectedTiers = [];
     for (const p of parts) {
-      if (!['1', '2', '3', '4'].includes(p)) {
-        throw new Error(`Invalid --tier='${tierArg}'. Expected 1, 2, 3, 4, or all.`);
+      if (!['1', '2', '3', '4', '5'].includes(p)) {
+        throw new Error(`Invalid --tier='${tierArg}'. Expected 1, 2, 3, 4, 5, or all.`);
       }
       const num = Number(p);
       if (!selectedTiers.includes(num)) selectedTiers.push(num);
@@ -399,6 +399,7 @@ function loadTierModules() {
     { tier: 2, file: 'tier2.js', mod: require('./tier2.js') },
     { tier: 3, file: 'tier3.js', mod: require('./tier3.js') },
     { tier: 4, file: 'tier4.js', mod: require('./tier4.js') },
+    { tier: 5, file: 'tier5-security.js', mod: require('./tier5-security.js') },
   ];
 
   return modules.map(({ tier, file, mod }) => {
@@ -422,6 +423,7 @@ async function runAuditSuite() {
     'tier2.js',
     'tier3.js',
     'tier4.js',
+    'tier5-security.js',
     path.join('vendor', 'jsqr.js'),
   ];
 
@@ -464,7 +466,7 @@ async function runAuditSuite() {
 
     for (const t of tm.tests) {
       assert.ok(
-        typeof t.id === 'string' && /^T[1-4]-[A-Z0-9-]+$/.test(t.id),
+        typeof t.id === 'string' && /^T[1-5]-[A-Z0-9-]+$/.test(t.id),
         `Invalid test ID '${t.id}' in ${tm.file}`
       );
       assert.ok(!seenIds.has(t.id), `Duplicate test ID '${t.id}' across test suite`);
@@ -500,7 +502,8 @@ async function runAuditSuite() {
   assert.ok(tierCounts[2] >= 60, `Tier 2 requires >= 60 tests, found ${tierCounts[2]}`);
   assert.ok(tierCounts[3] >= 12, `Tier 3 requires >= 12 tests, found ${tierCounts[3]}`);
   assert.ok(tierCounts[4] >= 6, `Tier 4 requires >= 6 scenarios, found ${tierCounts[4]}`);
-  assert.ok(totalTests >= 138, `Suite requires >= 138 total tests, found ${totalTests}`);
+  assert.ok(tierCounts[5] >= 10, `Tier 5 requires >= 10 security tests, found ${tierCounts[5]}`);
+  assert.ok(totalTests >= 148, `Suite requires >= 148 total tests, found ${totalTests}`);
 
   const t1ByFeature = {};
   const t2ByFeature = {};
@@ -517,7 +520,7 @@ async function runAuditSuite() {
     );
   }
   console.log(
-    `[PASS] Gate 2 — Registry thresholds: T1=${tierCounts[1]}, T2=${tierCounts[2]}, T3=${tierCounts[3]}, T4=${tierCounts[4]}, Total=${totalTests} (>= 138)`
+    `[PASS] Gate 2 — Registry thresholds: T1=${tierCounts[1]}, T2=${tierCounts[2]}, T3=${tierCounts[3]}, T4=${tierCounts[4]}, T5=${tierCounts[5]}, Total=${totalTests} (>= 148)`
   );
   console.log(`       Tier 1 per-feature: ${JSON.stringify(t1ByFeature)}`);
   console.log(`       Tier 2 per-feature: ${JSON.stringify(t2ByFeature)}`);
@@ -870,9 +873,17 @@ async function runLiveSuite({ selectedTiers, filter }) {
     }
     removeDbFiles(seedDbPath);
 
+    let managerSession = null;
+
+    async function refreshManagerSession(srv) {
+      managerSession = await helpers.loginAs(srv.baseUrl, 'NV01', '123456');
+      return managerSession;
+    }
+
     async function resetToGoldenServer(preferredPort = null) {
       await stopServer(activeServer);
       activeServer = null;
+      managerSession = null;
       removeDbFiles(activeDbPath);
       if (fs.existsSync(goldenDbPath)) {
         fs.copyFileSync(goldenDbPath, activeDbPath);
@@ -882,6 +893,7 @@ async function runLiveSuite({ selectedTiers, filter }) {
       }
       const nextPort = preferredPort || (await allocateFreePort());
       activeServer = await spawnIsolatedServer(nextPort, activeDbPath);
+      await refreshManagerSession(activeServer);
       return activeServer;
     }
 
@@ -918,6 +930,10 @@ async function runLiveSuite({ selectedTiers, filter }) {
         const openedWs = [];
         const openedPages = [];
         const openedContexts = [];
+        const autoAuth = tm.tier !== 5;
+
+        const hasHeader = (hdrs, name) =>
+          hdrs && Object.keys(hdrs).some((k) => k.toLowerCase() === name.toLowerCase());
 
         const ctx = {
           get port() {
@@ -929,14 +945,25 @@ async function runLiveSuite({ selectedTiers, filter }) {
           get wsUrl() {
             return activeServer.wsUrl;
           },
+          get managerSession() {
+            return managerSession;
+          },
           dbPath: activeDbPath,
           scratchDir,
           downloadDir: testDownloadDir,
-          request(method, pathStr, body, headers, opts) {
-            return helpers.apiRequest(activeServer.baseUrl, method, pathStr, body, headers, opts);
+          request(method, pathStr, body, headers = {}, opts = {}) {
+            const reqHeaders = { ...(headers || {}) };
+            if (autoAuth && !opts.anonymous && managerSession && !hasHeader(reqHeaders, 'cookie')) {
+              reqHeaders.Cookie = managerSession.cookieHeader;
+            }
+            return helpers.apiRequest(activeServer.baseUrl, method, pathStr, body, reqHeaders, opts);
           },
           async connectWs(opts = {}) {
-            const ws = await helpers.createWsClient(activeServer.wsUrl, opts);
+            const wsHeaders = { ...(opts.headers || {}) };
+            if (autoAuth && !opts.anonymous && managerSession && !hasHeader(wsHeaders, 'cookie')) {
+              wsHeaders.Cookie = managerSession.cookieHeader;
+            }
+            const ws = await helpers.createWsClient(activeServer.wsUrl, { ...opts, headers: wsHeaders });
             openedWs.push(ws);
             return ws;
           },
@@ -956,6 +983,15 @@ async function runLiveSuite({ selectedTiers, filter }) {
               downloadDir: opts.downloadDir || testDownloadDir,
               ...opts,
             });
+            if (autoAuth && !opts.anonymous && managerSession) {
+              await handle.page.setCookie({
+                name: managerSession.cookieName,
+                value: managerSession.token,
+                url: activeServer.baseUrl,
+                httpOnly: true,
+                sameSite: 'Lax',
+              });
+            }
             openedPages.push(handle.page);
             return handle;
           },
@@ -968,6 +1004,7 @@ async function runLiveSuite({ selectedTiers, filter }) {
             const prevPort = activeServer ? activeServer.port : null;
             await stopServer(activeServer);
             activeServer = null;
+            managerSession = null;
             if (!preserveDb) {
               removeDbFiles(activeDbPath);
               if (fs.existsSync(goldenDbPath)) {
@@ -979,6 +1016,9 @@ async function runLiveSuite({ selectedTiers, filter }) {
             }
             const nextPort = samePort && prevPort ? prevPort : await allocateFreePort();
             activeServer = await spawnIsolatedServer(nextPort, activeDbPath);
+            if (autoAuth) {
+              await refreshManagerSession(activeServer);
+            }
             serverDirty = true;
           },
         };

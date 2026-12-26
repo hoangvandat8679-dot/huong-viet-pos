@@ -7,6 +7,7 @@
    ========================================================================== */
 
 const crypto = require('node:crypto');
+const { isSafeSameOrigin } = require('./security');
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const OPCODE_CONT = 0x0;
@@ -18,6 +19,33 @@ const OPCODE_PONG = 0xa;
 
 const MAX_FRAME_BYTES = 1 * 1024 * 1024;   // 1 MiB inbound single-frame limit
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024; // 2 MiB inbound fragmented-message limit
+
+const STAFF_ONLY_PREFIXES = [
+  'audit:',
+  'staff:',
+  'attendance:',
+  'security:',
+  'orders:',
+  'order:',
+  'alerts:',
+  'alert:',
+  'inventory:',
+  'recipe:',
+  'recipes:',
+  'shift:',
+  'shifts:',
+  'invoice:',
+  'reservation:',
+  'reservations:',
+];
+
+function isStaffOnlyEvent(type) {
+  const t = String(type || '');
+  for (let i = 0; i < STAFF_ONLY_PREFIXES.length; i++) {
+    if (t.startsWith(STAFF_ONLY_PREFIXES[i])) return true;
+  }
+  return false;
+}
 
 /**
  * Encodes an unmasked server-to-client RFC 6455 frame supporting
@@ -65,8 +93,9 @@ function isValidEchoCloseCode(code) {
  * @param {string} [options.path='/ws']
  * @param {number} [options.heartbeatMs=25000]
  * @param {(client: object, msg: any) => void} [options.onMessage]
+ * @param {(req: import('node:http').IncomingMessage) => object|null} [options.verifyUpgrade]
  */
-function createWsHub({ server, path: wsPath = '/ws', heartbeatMs = 25000, onMessage } = {}) {
+function createWsHub({ server, path: wsPath = '/ws', heartbeatMs = 25000, onMessage, verifyUpgrade } = {}) {
   const clients = new Set();
   let nextClientId = 1;
   let attachedServer = null;
@@ -314,6 +343,22 @@ function createWsHub({ server, path: wsPath = '/ws', heartbeatMs = 25000, onMess
       return;
     }
 
+    // Reject cross-site WebSocket handshakes (CSWSH); allows absent Origin for CLI/test clients
+    if (!isSafeSameOrigin(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    let auth = null;
+    if (typeof verifyUpgrade === 'function') {
+      try {
+        auth = verifyUpgrade(req) || null;
+      } catch (_) {
+        auth = null;
+      }
+    }
+
     const acceptKey = crypto
       .createHash('sha1')
       .update(wsKey.trim() + WS_GUID)
@@ -340,6 +385,10 @@ function createWsHub({ server, path: wsPath = '/ws', heartbeatMs = 25000, onMess
       isAlive: true,
       closed: false,
       connectedAt: Date.now(),
+      isStaff: Boolean(auth),
+      role: auth && auth.role ? String(auth.role) : null,
+      staffId: auth && (auth.staff_id ?? auth.id) != null ? (auth.staff_id ?? auth.id) : null,
+      tokenHash: auth && auth.token_hash ? String(auth.token_hash) : null,
     };
 
     clients.add(client);
@@ -387,11 +436,16 @@ function createWsHub({ server, path: wsPath = '/ws', heartbeatMs = 25000, onMess
     return writeRaw(client, frame);
   }
 
-  function broadcast(type, payload = {}) {
+  function broadcast(type, payload = {}, options = {}) {
+    const staffOnly =
+      options && typeof options.staffOnly === 'boolean'
+        ? options.staffOnly
+        : isStaffOnlyEvent(type);
     const envelope = JSON.stringify({ type, payload, ts: Date.now() });
     const frame = encodeFrame(OPCODE_TEXT, Buffer.from(envelope, 'utf8'));
     let delivered = 0;
     for (const client of clients) {
+      if (staffOnly && !client.isStaff) continue;
       if (writeRaw(client, frame)) delivered++;
     }
     return delivered;

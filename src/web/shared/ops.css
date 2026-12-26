@@ -1562,7 +1562,568 @@ dialog::backdrop {
   .hv-topbar,
   .hv-no-print,
   .hv-toast-stack,
-  #hv-sr-live {
+  #hv-sr-live,
+  #hv-auth-gate,
+  .hv-staff-wrap {
     display: none !important;
   }
 }
+
+/* ==========================================================================
+   Wave-5 Auth Gate, Staff Identity Pill, Keypad & Override Modals
+   Daylight Slate Theme · Zero external CDNs
+   ========================================================================== */
+
+/* Slightly tighter nav utility link so 6 items + staff pill fit 1 desktop row */
+.hv-screen-nav a.hv-nav-utility {
+  color: var(--hv-primary);
+  font-weight: 600;
+}
+
+/* Active Staff Identity Pill in Topbar */
+.hv-staff-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.hv-staff-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 3px 9px 3px 5px;
+  border-radius: var(--hv-r-pill);
+  border: 1px solid var(--hv-line-strong);
+  background: #f8fafc;
+  color: var(--hv-ink);
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.hv-staff-pill:hover {
+  background: #ffffff;
+  border-color: var(--hv-primary);
+  box-shadow: var(--hv-shadow-xs);
+}
+
+.hv-staff-pill[aria-expanded="true"] {
+  background: #ffffff;
+  border-color: var(--hv-primary);
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
+}
+
+.hv-staff-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--hv-primary);
+  color: #ffffff;
+  font-size: 0.62rem;
+  font-weight: 800;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+.hv-staff-pill-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hv-staff-code {
+  font-family: var(--hv-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--hv-primary);
+}
+
+.hv-staff-role-chip {
+  padding: 1px 6px;
+  border-radius: var(--hv-r-pill);
+  background: var(--hv-primary-soft);
+  border: 1px solid var(--hv-border-teal);
+  color: var(--hv-primary);
+  font-size: 0.64rem;
+  font-weight: 700;
+}
+
+.hv-staff-dot-warn {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hv-amber);
+  flex: none;
+}
+
+@media (max-width: 1380px) {
+  .hv-staff-role-chip {
+    display: none;
+  }
+}
+
+.hv-staff-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  min-width: 230px;
+  padding: 6px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid var(--hv-line-strong);
+  box-shadow: var(--hv-shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: hvCardIn 0.16s var(--hv-ease-spring);
+}
+
+.hv-staff-menu-head {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--hv-line);
+  margin-bottom: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hv-staff-menu-name {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--hv-ink);
+}
+
+.hv-staff-menu-meta {
+  font-size: 0.72rem;
+  color: var(--hv-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hv-staff-menu-warn {
+  margin: 0 4px 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--hv-amber-soft);
+  border: 1px solid var(--hv-amber-border);
+  color: var(--hv-amber-text);
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.hv-staff-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--hv-ink-2);
+  text-align: left;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.hv-staff-menu-item:hover {
+  background: #f1f5f9;
+  color: var(--hv-ink);
+}
+
+.hv-staff-menu-item.is-danger {
+  color: var(--hv-danger-text);
+}
+
+.hv-staff-menu-item.is-danger:hover {
+  background: var(--hv-danger-soft);
+  color: var(--hv-danger);
+}
+
+/* Fullscreen Daylight Slate PIN Login Gate */
+.hv-auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 95000;
+  background:
+    radial-gradient(circle at 18% 15%, rgba(15, 118, 110, 0.08), transparent 46%),
+    radial-gradient(circle at 82% 88%, rgba(37, 99, 235, 0.06), transparent 42%),
+    rgba(241, 245, 249, 0.96);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.hv-auth-gate .hv-mi,
+.hv-auth-dialog .hv-mi {
+  width: 16px;
+  height: 16px;
+  display: inline-block;
+  flex: none;
+  vertical-align: -0.18em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hv-auth-card {
+  width: min(440px, 100%);
+  background: #ffffff;
+  border: 1px solid var(--hv-line-strong);
+  border-radius: 22px;
+  padding: 22px 22px 20px;
+  box-shadow: var(--hv-shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: hvCardIn 0.22s var(--hv-ease-spring);
+}
+
+.hv-auth-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 5px;
+}
+
+.hv-auth-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: var(--hv-r-pill);
+  background: var(--hv-primary-soft);
+  border: 1px solid var(--hv-border-teal);
+  color: var(--hv-primary);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.hv-auth-title {
+  font-size: 1.24rem;
+  font-weight: 800;
+  color: var(--hv-ink);
+  letter-spacing: -0.02em;
+}
+
+.hv-auth-subtitle {
+  font-size: 0.82rem;
+  color: var(--hv-muted);
+}
+
+.hv-auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hv-auth-code-input {
+  text-align: center;
+  font-family: var(--hv-mono);
+  font-size: 1.08rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  min-height: 44px;
+  border-radius: 12px;
+}
+
+/* Masked PIN Dots */
+.hv-pin-display {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1.5px solid var(--hv-line-strong);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.hv-pin-display.is-focused {
+  border-color: var(--hv-primary);
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
+}
+
+.hv-pin-display.is-error {
+  border-color: var(--hv-danger);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12);
+  animation: hvShake 0.34s ease;
+}
+
+.hv-pin-dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid #94a3b8;
+  background: transparent;
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+}
+
+.hv-pin-dot.is-filled {
+  background: var(--hv-primary);
+  border-color: var(--hv-primary);
+  transform: scale(1.1);
+}
+
+@keyframes hvShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-7px); }
+  40% { transform: translateX(7px); }
+  60% { transform: translateX(-5px); }
+  80% { transform: translateX(4px); }
+}
+
+/* Tactile Touch-Friendly Numeric Keypad */
+.hv-keypad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.hv-key {
+  min-height: 48px;
+  border-radius: 12px;
+  border: 1px solid var(--hv-line-strong);
+  background: #f8fafc;
+  color: var(--hv-ink);
+  font-size: 1.15rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 0 rgba(15, 23, 42, 0.06);
+  transition: background-color 0.12s ease, transform 0.1s ease, border-color 0.12s ease;
+  user-select: none;
+}
+
+.hv-key:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: var(--hv-primary);
+  color: var(--hv-primary);
+}
+
+.hv-key:active:not(:disabled) {
+  transform: scale(0.95);
+  background: var(--hv-primary-soft);
+}
+
+.hv-key.is-fn {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--hv-muted);
+  background: #f1f5f9;
+}
+
+.hv-auth-msg {
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-align: center;
+  line-height: 1.35;
+}
+
+.hv-auth-msg.is-error {
+  background: var(--hv-danger-soft);
+  border: 1px solid var(--hv-danger-border);
+  color: var(--hv-danger-text);
+}
+
+.hv-auth-msg.is-warn {
+  background: var(--hv-amber-soft);
+  border: 1px solid var(--hv-amber-border);
+  color: var(--hv-amber-text);
+}
+
+.hv-auth-msg.is-info {
+  background: var(--hv-blue-soft);
+  border: 1px solid var(--hv-blue-border);
+  color: var(--hv-blue-text);
+}
+
+.hv-auth-submit {
+  width: 100%;
+  min-height: 46px;
+  font-size: 0.94rem;
+  font-weight: 700;
+}
+
+/* Demo Quick-Fill Chips (Visible only when backend enables demo hints) */
+.hv-demo-box {
+  padding: 10px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.hv-demo-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--hv-amber-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hv-demo-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.hv-demo-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid var(--hv-line-strong);
+  color: var(--hv-ink-2);
+  font-size: 0.72rem;
+  font-weight: 600;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.hv-demo-chip:hover {
+  border-color: var(--hv-primary);
+  background: var(--hv-primary-soft);
+  color: var(--hv-primary);
+}
+
+.hv-demo-chip.is-recommended {
+  border-color: var(--hv-primary);
+  background: var(--hv-primary-soft);
+  color: var(--hv-primary);
+}
+
+.hv-demo-chip.is-dim {
+  opacity: 0.68;
+}
+
+.hv-demo-chip-code {
+  font-family: var(--hv-mono);
+  font-weight: 800;
+}
+
+.hv-demo-chip-pin {
+  font-family: var(--hv-mono);
+  font-size: 0.66rem;
+  color: var(--hv-faint);
+}
+
+.hv-auth-foot-links {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+  color: var(--hv-muted);
+}
+
+.hv-auth-foot-links a {
+  color: var(--hv-primary);
+  font-weight: 600;
+}
+
+.hv-auth-foot-links a:hover {
+  text-decoration: underline;
+}
+
+/* 403 Role-Denied Card */
+.hv-denied-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  background: var(--hv-danger-soft);
+  border: 1px solid var(--hv-danger-border);
+  color: var(--hv-danger);
+  margin: 0 auto 4px;
+}
+
+.hv-denied-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hv-denied-nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+/* Override & Change-PIN Dialog Specifics */
+dialog.hv-auth-dialog {
+  width: min(400px, 94vw);
+}
+
+.hv-override-reason {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--hv-amber-soft);
+  border: 1px solid var(--hv-amber-border);
+  color: #78350f;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.hv-pin-warn-banner {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--hv-amber-soft);
+  border: 1px solid var(--hv-amber-border);
+  color: var(--hv-amber-text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.38;
+}
+
+@media (max-width: 640px) {
+  .hv-auth-card {
+    padding: 18px 16px 16px;
+    border-radius: 18px;
+  }
+  .hv-key {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hv-pin-display.is-error {
+    animation: none !important;
+  }
+}
+

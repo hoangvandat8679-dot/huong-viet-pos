@@ -626,6 +626,7 @@
   document.getElementById('kds-shortcuts-btn')?.addEventListener('click', () => toggleKdsShortcuts(true));
 
   const onKdsKeydown = (e) => {
+    if (HV.auth && HV.auth.isAuthModalOpen()) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
@@ -726,58 +727,63 @@
     }
   });
 
-  /* ---------------- Real-Time WebSocket Sync ---------------- */
+  /* ---------------- Real-Time WebSocket Sync (Auth-Gated) ---------------- */
   syncSoundButton();
-  loadOpenOrders();
-  HV.startTicker(updateLiveSlaTimers, 1000);
+  (async function bootKitchen() {
+    if (HV.auth && typeof HV.auth.requireRole === 'function') {
+      await HV.auth.requireRole(['kitchen', 'chef', 'manager']);
+    }
+    loadOpenOrders();
+    HV.startTicker(updateLiveSlaTimers, 1000);
 
-  HV.connectWS({
-    onReconnect() {
-      loadOpenOrders();
-    },
-    handlers: {
-      'order:created'(payload) {
-        if (payload && payload.order) {
-          upsertOrder(payload.order);
-          const rNo = Number(payload.round_no || payload.order.current_round || 1);
-          state.newTicketKeys.set(`${payload.order.id}:${rNo}`, Date.now() + 8000);
-          HV.playChime('order');
-          render();
-        } else {
-          loadOpenOrders();
-        }
-      },
-      'order:updated'(payload) {
-        if (payload && payload.order) {
-          upsertOrder(payload.order);
-          render();
-        } else {
-          loadOpenOrders();
-        }
-      },
-      'order:item_status'(payload) {
-        if (payload && payload.order) {
-          upsertOrder(payload.order);
-          render();
-        } else {
-          loadOpenOrders();
-        }
-      },
-      'invoice:paid'(payload) {
-        if (payload && payload.orderId) {
-          if (payload.remainingOrder && payload.remainingOrder.status === 'open') {
-            upsertOrder(payload.remainingOrder);
-          } else {
-            state.ordersById.delete(Number(payload.orderId));
-          }
-          render();
-        } else {
-          loadOpenOrders();
-        }
-      },
-      'tables:updated'() {
+    HV.connectWS({
+      onReconnect() {
         loadOpenOrders();
       },
-    },
-  });
+      handlers: {
+        'order:created'(payload) {
+          if (payload && payload.order) {
+            upsertOrder(payload.order);
+            const rNo = Number(payload.round_no || payload.order.current_round || 1);
+            state.newTicketKeys.set(`${payload.order.id}:${rNo}`, Date.now() + 8000);
+            HV.playChime('order');
+            render();
+          } else {
+            loadOpenOrders();
+          }
+        },
+        'order:updated'(payload) {
+          if (payload && payload.order) {
+            upsertOrder(payload.order);
+            render();
+          } else {
+            loadOpenOrders();
+          }
+        },
+        'order:item_status'(payload) {
+          if (payload && payload.order) {
+            upsertOrder(payload.order);
+            render();
+          } else {
+            loadOpenOrders();
+          }
+        },
+        'invoice:paid'(payload) {
+          if (payload && payload.orderId) {
+            if (payload.remainingOrder && payload.remainingOrder.status === 'open') {
+              upsertOrder(payload.remainingOrder);
+            } else {
+              state.ordersById.delete(Number(payload.orderId));
+            }
+            render();
+          } else {
+            loadOpenOrders();
+          }
+        },
+        'tables:updated'() {
+          loadOpenOrders();
+        },
+      },
+    });
+  })();
 })();

@@ -9,6 +9,8 @@ const os = require('node:os');
 const {
   getBusinessClock,
   calcOrderTotals,
+  calcAttendanceMinutes,
+  DEMO_STAFF_PINS,
   foldVi,
   MAX_VND,
   MAX_ORDER_VND,
@@ -19,14 +21,38 @@ const {
   MAX_SORT_ORDER,
 } = require('./db');
 const Modifiers = require('./modifiers');
+const security = require('./security');
+const {
+  SESSION_COOKIE_NAME,
+  isValidPin,
+  hashPin,
+  verifyPin,
+  generateSessionToken,
+  hashToken,
+  parseCookies,
+  buildSessionCookie,
+  buildClearSessionCookie,
+  isRequestHttps,
+  getClientIp,
+  createRateLimiter,
+  isSafeSameOrigin,
+  hasRole,
+} = security;
+
+function isWeakSequentialPin(pin) {
+  const s = String(pin || '');
+  if (/^(\d)\1+$/.test(s)) return true;
+  return false;
+}
 
 class ApiError extends Error {
-  constructor(status, code, message, details = {}) {
+  constructor(status, code, message, details = {}, headers = {}) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.details = details;
+    this.headers = headers || {};
     this.expose = true;
   }
 }
@@ -101,25 +127,30 @@ function isValidIsoYear(str) {
   return /^\d{4}$/.test(String(str || ''));
 }
 
-function sendJson(res, status, payload) {
+function sendJson(res, status, payload, extraHeaders = {}) {
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': body.length,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    ...extraHeaders,
   });
   res.end(body);
 }
 
 function sendError(res, err) {
   if (err instanceof ApiError) {
-    return sendJson(res, err.status, {
+    const details = err.details || {};
+    const body = {
       ok: false,
       error: err.message,
       code: err.code,
-      details: err.details || {},
-    });
+      details,
+    };
+    if (details.attemptsLeft !== undefined) body.attemptsLeft = details.attemptsLeft;
+    if (details.retryAfterSec !== undefined) body.retryAfterSec = details.retryAfterSec;
+    return sendJson(res, err.status, body, err.headers || {});
   }
   console.error('[Hương Việt API 500]', err);
   return sendJson(res, 500, {
@@ -797,6 +828,228 @@ function createApiHandler(options = {}) {
       ? options.getPort
       : () => Number(process.env.PORT) || 8080;
 
+  const loginIpLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 25, lockMs: 5 * 60 * 1000 });
+  const loginAcctLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 5, lockMs: 5 * 60 * 1000 });
+  const clockIpLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 40, lockMs: 2 * 60 * 1000 });
+  const overrideLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 8, lockMs: 5 * 60 * 1000 });
+  const publicPostLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 40, lockMs: 60 * 1000 });
+  const SESSION_TTL_SEC = 12 * 3600;
+
+  function resolveAuth(req) {
+    const ip = getClientIp(req);
+    const cookies = parseCookies(req.headers && req.headers.cookie);
+    const rawToken = cookies[SESSION_COOKIE_NAME] || '';
+    if (!rawToken || typeof db.getSessionByTokenHash !== 'function') {
+      req.auth = { authenticated: false, tokenHash: '', staff: null, ip };
+      return req.auth;
+    }
+    const tokenHash = hashToken(rawToken);
+    const sess = db.getSessionByTokenHash(tokenHash);
+    if (!sess || !sess.staff) {
+      req.auth = { authenticated: false, tokenHash: '', staff: null, ip };
+      return req.auth;
+    }
+    req.auth = { authenticated: true, tokenHash, staff: sess.staff, session: sess, ip };
+    return req.auth;
+  }
+
+  function enrichStaffWithAttendance(staff) {
+    if (!staff) return null;
+    const openAtt = typeof db.getOpenAttendanceForStaff === 'function' ? db.getOpenAttendanceForStaff(staff.id) : null;
+    return {
+      ...staff,
+      clocked_in: Boolean(openAtt),
+      attendance_status: openAtt ? openAtt.status : 'off',
+    };
+  }
+
+  function auditForReq(req, entry, nowIso = new Date().toISOString()) {
+    const st = entry._staff || (req && req.auth && req.auth.staff) || null;
+    const authz = entry._authorizer || null;
+    const ip = (req && req.auth && req.auth.ip) || getClientIp(req);
+    safeRecordAudit(db, {
+      actor: st ? `${st.staff_code} · ${st.name}` : (entry.actor || 'Khách'),
+      actor_id: st ? st.id : null,
+      actor_code: st ? st.staff_code : '',
+      actor_name: st ? st.name : (entry.actor_name || 'Khách'),
+      actor_role: st ? st.role : 'guest',
+      authorizer_id: authz ? authz.id : null,
+      authorizer_name: authz ? `${authz.staff_code} · ${authz.name}` : '',
+      ip_address: ip,
+      action: entry.action,
+      entity_type: entry.entity_type || '',
+      entity_id: entry.entity_id || '',
+      detail: entry.detail || '',
+    }, nowIso);
+  }
+
+  function requireAuth(req) {
+    if (!req.auth || !req.auth.authenticated || !req.auth.staff) {
+      throw new ApiError(401, 'AUTH_REQUIRED', 'Vui lòng đăng nhập bằng mã nhân viên và PIN');
+    }
+    return req.auth.staff;
+  }
+
+  function requireRoles(req, allowedRoles) {
+    const staff = requireAuth(req);
+    if (!hasRole(staff.role, allowedRoles)) {
+      throw new ApiError(403, 'FORBIDDEN', 'Bạn không có quyền thực hiện thao tác này');
+    }
+    return staff;
+  }
+
+  function requireManagerOverride(req, overridePin, actionLabel = 'Thao tác nhạy cảm') {
+    const staff = requireAuth(req);
+    if (hasRole(staff.role, ['manager'])) {
+      return staff;
+    }
+    const rawPin = String(overridePin ?? '').trim();
+    if (!rawPin) {
+      throw new ApiError(
+        403,
+        'MANAGER_OVERRIDE_REQUIRED',
+        `${actionLabel} cần mã PIN xác nhận của Quản lý`
+      );
+    }
+    const key = `${req.auth.ip}:${staff.id}`;
+    const chk = overrideLimiter.check(key);
+    if (!chk.allowed) {
+      throw new ApiError(
+        429,
+        'OVERRIDE_LOCKED',
+        `Nhập sai PIN quản lý quá nhiều lần. Vui lòng thử lại sau ${chk.retryAfterSec} giây.`,
+        { retryAfterSec: chk.retryAfterSec },
+        { 'Retry-After': String(chk.retryAfterSec) }
+      );
+    }
+    if (!isValidPin(rawPin)) {
+      overrideLimiter.recordFailure(key);
+      auditForReq(req, { action: 'auth.override_failed', entity_type: 'auth', entity_id: staff.staff_code, detail: `Nhập PIN duyệt quản lý không hợp lệ cho ${actionLabel}` });
+      throw new ApiError(403, 'INVALID_OVERRIDE_PIN', 'Mã PIN Quản lý không hợp lệ');
+    }
+    const managers = db.listManagerAuthRows();
+    const matched = managers.find((mgr) => verifyPin(rawPin, mgr.pin_hash, mgr.pin_salt));
+    if (!matched) {
+      overrideLimiter.recordFailure(key);
+      auditForReq(req, { action: 'auth.override_failed', entity_type: 'auth', entity_id: staff.staff_code, detail: `Từ chối duyệt quản lý cho ${actionLabel} (sai PIN)` });
+      throw new ApiError(403, 'INVALID_OVERRIDE_PIN', 'Mã PIN Quản lý không chính xác');
+    }
+    overrideLimiter.reset(key);
+    return { id: matched.id, staff_code: matched.staff_code, name: matched.name, role: matched.role };
+  }
+
+  function isPublicRequest(method, pathname) {
+    if (method === 'GET') {
+      if (
+        pathname === '/api/health' ||
+        pathname === '/api/menu' ||
+        pathname === '/api/tables' ||
+        pathname === '/api/settings' ||
+        pathname === '/api/qr' ||
+        pathname === '/api/promotions' ||
+        pathname === '/api/bootstrap' ||
+        pathname === '/api/auth/me' ||
+        pathname === '/api/auth/demo-hints' ||
+        pathname === '/api/clock/status' ||
+        /^\/api\/tables\/[^/]+\/session$/.test(pathname)
+      ) {
+        return true;
+      }
+      return false;
+    }
+    if (method === 'POST') {
+      if (
+        pathname === '/api/auth/login' ||
+        pathname === '/api/auth/logout' ||
+        pathname === '/api/clock/punch' ||
+        pathname === '/api/orders' ||
+        pathname === '/api/alerts' ||
+        pathname === '/api/reservations' ||
+        /^\/api\/orders\/[^/]+\/items$/.test(pathname)
+      ) {
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  function enforceRbacGate(req, method, pathname) {
+    // Self-service auth routes
+    if (pathname === '/api/auth/change-pin' || pathname === '/api/auth/verify-override') {
+      requireAuth(req);
+      return;
+    }
+    if (isPublicRequest(method, pathname)) return;
+
+    // Require login for everything else
+    requireAuth(req);
+
+    // Kitchen / Chef / Manager
+    if (pathname === '/api/kitchen/batch') {
+      requireRoles(req, ['kitchen', 'chef', 'manager']);
+      return;
+    }
+    // Hall / Manager
+    if (pathname === '/api/hall/serve-batch') {
+      requireRoles(req, ['hall', 'manager']);
+      return;
+    }
+    // Order item status updates (kitchen/hall/cashier/manager)
+    if (/^\/api\/order-items\/[^/]+$/.test(pathname) && method === 'PATCH') {
+      requireRoles(req, ['kitchen', 'chef', 'hall', 'cashier', 'manager']);
+      return;
+    }
+    // Alerts read/resolve
+    if (pathname === '/api/alerts' && method === 'GET') {
+      requireRoles(req, ['hall', 'cashier', 'kitchen', 'chef', 'manager']);
+      return;
+    }
+    if (/^\/api\/alerts\/[^/]+\/resolve$/.test(pathname)) {
+      requireRoles(req, ['hall', 'cashier', 'manager']);
+      return;
+    }
+    // Orders read (kitchen/hall/cashier/manager)
+    if ((pathname === '/api/orders' || /^\/api\/orders\/[^/]+$/.test(pathname)) && method === 'GET') {
+      requireRoles(req, ['kitchen', 'chef', 'hall', 'cashier', 'manager']);
+      return;
+    }
+    // Shifts (cashier + manager)
+    if (pathname === '/api/admin/shifts' && method === 'GET') {
+      requireRoles(req, ['cashier', 'manager']);
+      return;
+    }
+    if ((pathname === '/api/admin/shifts/open' || pathname === '/api/admin/shifts/close') && method === 'POST') {
+      requireRoles(req, ['cashier', 'manager']);
+      return;
+    }
+    // POS mutations & invoices & reservations
+    if (
+      /^\/api\/orders\/[^/]+\/(pricing|move-table|merge-table|split-checkout|checkout|cancel)$/.test(pathname) ||
+      /^\/api\/invoices\/[^/]+$/.test(pathname)
+    ) {
+      requireRoles(req, ['cashier', 'manager']);
+      return;
+    }
+    if (pathname === '/api/reservations' && method === 'GET') {
+      requireRoles(req, ['hall', 'cashier', 'manager']);
+      return;
+    }
+    if (/^\/api\/reservations\/[^/]+(\/check-in)?$/.test(pathname)) {
+      requireRoles(req, ['cashier', 'manager']);
+      return;
+    }
+    // All remaining /api/admin/*, PUT /api/settings, GET /api/network-info => manager only
+    if (
+      pathname.startsWith('/api/admin/') ||
+      (pathname === '/api/settings' && method === 'PUT') ||
+      pathname === '/api/network-info'
+    ) {
+      requireRoles(req, ['manager']);
+      return;
+    }
+  }
+
   function broadcastEvents(events) {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -823,6 +1076,465 @@ function createApiHandler(options = {}) {
 
     try {
       let m;
+      const auth = resolveAuth(req);
+      const isMutation = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+
+      // CSRF protection on cookie-authenticated mutations
+      if (isMutation && auth.authenticated && !isSafeSameOrigin(req)) {
+        throw new ApiError(403, 'CSRF_REJECTED', 'Yêu cầu bị từ chối do nguồn gốc không hợp lệ');
+      }
+
+      /* ====================================================================
+         GROUP 0: AUTH, RBAC, EMPLOYEE TIME CLOCK & SECURITY ANOMALIES
+         ==================================================================== */
+
+      // GET /api/auth/me
+      if (method === 'GET' && pathname === '/api/auth/me') {
+        sendJson(res, 200, {
+          ok: true,
+          authenticated: Boolean(auth.authenticated && auth.staff),
+          staff: auth.authenticated && auth.staff ? enrichStaffWithAttendance(auth.staff) : null,
+        });
+        return true;
+      }
+
+      // GET /api/auth/demo-hints
+      if (method === 'GET' && pathname === '/api/auth/demo-hints') {
+        const disabled = process.env.HV_DEMO_HINTS === '0';
+        if (disabled) {
+          sendJson(res, 200, { ok: true, enabled: false, accounts: [] });
+          return true;
+        }
+        const allStaff = db.listStaff().items;
+        const accounts = allStaff
+          .filter((s) => s.active === 1 && s.must_change_pin === 1 && DEMO_STAFF_PINS[s.staff_code])
+          .map((s) => ({
+            staff_code: s.staff_code,
+            name: s.name,
+            role: s.role,
+            demo_pin: DEMO_STAFF_PINS[s.staff_code],
+          }));
+        sendJson(res, 200, { ok: true, enabled: accounts.length > 0, accounts });
+        return true;
+      }
+
+      // POST /api/auth/login
+      if (method === 'POST' && pathname === '/api/auth/login') {
+        const body = await readJsonBody(req);
+        const staffCode = String(body.staff_code ?? '').trim().toUpperCase();
+        const pin = String(body.pin ?? '').trim();
+        if (!staffCode || !pin) {
+          throw new ApiError(400, 'INVALID_CREDENTIALS', 'Vui lòng nhập đầy đủ mã nhân viên và PIN');
+        }
+        const ipKey = auth.ip;
+        const acctKey = `${auth.ip}:${staffCode}`;
+        const ipChk = loginIpLimiter.check(ipKey);
+        if (!ipChk.allowed) {
+          throw new ApiError(
+            429,
+            'TOO_MANY_ATTEMPTS',
+            `Quá nhiều lần đăng nhập sai từ thiết bị này. Thử lại sau ${ipChk.retryAfterSec} giây.`,
+            { retryAfterSec: ipChk.retryAfterSec },
+            { 'Retry-After': String(ipChk.retryAfterSec) }
+          );
+        }
+        const acctChk = loginAcctLimiter.check(acctKey);
+        if (!acctChk.allowed) {
+          throw new ApiError(
+            423,
+            'ACCOUNT_LOCKED',
+            `Tài khoản đang bị tạm khóa. Vui lòng thử lại sau ${acctChk.retryAfterSec} giây.`,
+            { retryAfterSec: acctChk.retryAfterSec },
+            { 'Retry-After': String(acctChk.retryAfterSec) }
+          );
+        }
+
+        const staffRow = db.getStaffAuthByCode(staffCode);
+        const nowIso = new Date().toISOString();
+        if (!staffRow || Number(staffRow.active) !== 1) {
+          loginIpLimiter.recordFailure(ipKey);
+          const f = loginAcctLimiter.recordFailure(acctKey);
+          auditForReq(req, { action: 'auth.login_failed', entity_type: 'auth', entity_id: staffCode, detail: `Đăng nhập thất bại: không tìm thấy tài khoản hoạt động ${staffCode}` }, nowIso);
+          throw new ApiError(401, 'INVALID_CREDENTIALS', 'Mã nhân viên hoặc PIN không chính xác', { attemptsLeft: Math.max(0, 5 - (f.count || 1)) });
+        }
+
+        if (staffRow.locked_until && Date.parse(staffRow.locked_until) > Date.now()) {
+          const retryAfterSec = Math.max(1, Math.ceil((Date.parse(staffRow.locked_until) - Date.now()) / 1000));
+          throw new ApiError(
+            423,
+            'ACCOUNT_LOCKED',
+            `Tài khoản ${staffCode} đang bị tạm khóa. Vui lòng thử lại sau ${retryAfterSec} giây.`,
+            { retryAfterSec },
+            { 'Retry-After': String(retryAfterSec) }
+          );
+        }
+
+        if (!isValidPin(pin) || !verifyPin(pin, staffRow.pin_hash, staffRow.pin_salt)) {
+          loginIpLimiter.recordFailure(ipKey);
+          loginAcctLimiter.recordFailure(acctKey);
+          const failState = db.recordStaffLoginFailure(staffRow.id, { maxAttempts: 5, lockMs: 5 * 60 * 1000, nowIso });
+          const attemptsLeft = Math.max(0, 5 - failState.failed_attempts);
+          if (failState.locked) {
+            auditForReq(req, {
+              _staff: { id: staffRow.id, staff_code: staffRow.staff_code, name: staffRow.name, role: staffRow.role },
+              action: 'auth.lockout',
+              entity_type: 'staff',
+              entity_id: String(staffRow.id),
+              detail: `Khóa tạm 5 phút do nhập sai PIN 5 lần liên tiếp`,
+            }, nowIso);
+            throw new ApiError(
+              423,
+              'ACCOUNT_LOCKED',
+              `Nhập sai PIN 5 lần — tài khoản ${staffCode} bị tạm khóa 5 phút.`,
+              { retryAfterSec: 300, attemptsLeft: 0 },
+              { 'Retry-After': '300' }
+            );
+          }
+          auditForReq(req, {
+            _staff: { id: staffRow.id, staff_code: staffRow.staff_code, name: staffRow.name, role: staffRow.role },
+            action: 'auth.login_failed',
+            entity_type: 'staff',
+            entity_id: String(staffRow.id),
+            detail: `Sai mã PIN (còn ${attemptsLeft} lần thử)`,
+          }, nowIso);
+          throw new ApiError(
+            401,
+            'INVALID_CREDENTIALS',
+            `Mã PIN không chính xác (còn ${attemptsLeft} lần thử)`,
+            { attemptsLeft }
+          );
+        }
+
+        loginIpLimiter.reset(ipKey);
+        loginAcctLimiter.reset(acctKey);
+        db.resetStaffLoginFailures(staffRow.id, nowIso);
+        const rawToken = generateSessionToken();
+        const tokenHash = hashToken(rawToken);
+        const expiresAt = new Date(Date.now() + SESSION_TTL_SEC * 1000).toISOString();
+        db.createSession({
+          token_hash: tokenHash,
+          staff_id: staffRow.id,
+          staff_code: staffRow.staff_code,
+          role: staffRow.role,
+          ip_address: auth.ip,
+          user_agent: String((req.headers && req.headers['user-agent']) || ''),
+          expires_at: expiresAt,
+        }, nowIso);
+        const safeStaff = enrichStaffWithAttendance(db.getStaffById(staffRow.id));
+        auditForReq(req, {
+          _staff: safeStaff,
+          action: 'auth.login_ok',
+          entity_type: 'staff',
+          entity_id: String(safeStaff.id),
+          detail: `Đăng nhập thành công (${safeStaff.role})`,
+        }, nowIso);
+        const cookieStr = buildSessionCookie(rawToken, {
+          maxAgeSec: SESSION_TTL_SEC,
+          isSecure: isRequestHttps(req),
+        });
+        sendJson(res, 200, { ok: true, staff: safeStaff }, { 'Set-Cookie': cookieStr });
+        return true;
+      }
+
+      // POST /api/auth/logout
+      if (method === 'POST' && pathname === '/api/auth/logout') {
+        const nowIso = new Date().toISOString();
+        if (auth.tokenHash) {
+          db.revokeSession(auth.tokenHash, nowIso);
+          if (auth.staff) {
+            auditForReq(req, {
+              action: 'auth.logout',
+              entity_type: 'staff',
+              entity_id: String(auth.staff.id),
+              detail: 'Đăng xuất khỏi phiên làm việc',
+            }, nowIso);
+          }
+        }
+        sendJson(res, 200, { ok: true }, { 'Set-Cookie': buildClearSessionCookie() });
+        return true;
+      }
+
+      // POST /api/auth/change-pin
+      if (method === 'POST' && pathname === '/api/auth/change-pin') {
+        const me = requireAuth(req);
+        const body = await readJsonBody(req);
+        const currentPin = String(body.current_pin ?? '').trim();
+        const newPin = String(body.new_pin ?? '').trim();
+        const full = db.getStaffAuthById(me.id);
+        if (!full || !verifyPin(currentPin, full.pin_hash, full.pin_salt)) {
+          throw new ApiError(401, 'INVALID_CURRENT_PIN', 'Mã PIN hiện tại không chính xác');
+        }
+        if (!isValidPin(newPin)) {
+          throw new ApiError(400, 'INVALID_PIN_FORMAT', 'Mã PIN mới phải gồm 4 đến 8 chữ số');
+        }
+        if (isWeakSequentialPin(newPin) || newPin === currentPin) {
+          throw new ApiError(400, 'WEAK_PIN', 'Mã PIN mới không được trùng PIN cũ hoặc lặp một chữ số');
+        }
+        const nowIso = new Date().toISOString();
+        const { hash, salt } = hashPin(newPin);
+        db.updateStaffPin(me.id, { pin_hash: hash, pin_salt: salt, must_change_pin: 0 }, nowIso);
+        db.revokeOtherSessionsForStaff(me.id, auth.tokenHash, nowIso);
+        auditForReq(req, {
+          action: 'auth.pin_change',
+          entity_type: 'staff',
+          entity_id: String(me.id),
+          detail: 'Đổi mã PIN cá nhân và thu hồi các phiên thiết bị khác',
+        }, nowIso);
+        sendJson(res, 200, { ok: true, staff: enrichStaffWithAttendance(db.getStaffById(me.id)) });
+        return true;
+      }
+
+      // POST /api/auth/verify-override
+      if (method === 'POST' && pathname === '/api/auth/verify-override') {
+        requireAuth(req);
+        const body = await readJsonBody(req);
+        const mgr = requireManagerOverride(req, body.pin, 'Xác minh Quản lý');
+        sendJson(res, 200, { ok: true, manager: { id: mgr.id, staff_code: mgr.staff_code, name: mgr.name } });
+        return true;
+      }
+
+      // GET /api/clock/status (public summary; activeStaff only for manager)
+      if (method === 'GET' && pathname === '/api/clock/status') {
+        const live = db.listLiveAttendance();
+        const workingCount = live.filter((r) => r.status === 'working').length;
+        const onBreakCount = live.filter((r) => r.status === 'on_break').length;
+        const isMgr = auth.authenticated && auth.staff && hasRole(auth.staff.role, ['manager']);
+        sendJson(res, 200, {
+          ok: true,
+          serverTime: new Date().toISOString(),
+          workingCount,
+          onBreakCount,
+          ...(isMgr ? { activeStaff: live } : {}),
+        });
+        return true;
+      }
+
+      // POST /api/clock/punch (PIN-verified anti-buddy-punching)
+      if (method === 'POST' && pathname === '/api/clock/punch') {
+        const ipChk = clockIpLimiter.check(auth.ip);
+        if (!ipChk.allowed) {
+          throw new ApiError(429, 'RATE_LIMITED', `Quá nhiều lượt chấm công. Thử lại sau ${ipChk.retryAfterSec}s.`, { retryAfterSec: ipChk.retryAfterSec }, { 'Retry-After': String(ipChk.retryAfterSec) });
+        }
+        const body = await readJsonBody(req);
+        const staffCode = String(body.staff_code ?? '').trim().toUpperCase();
+        const pin = String(body.pin ?? '').trim();
+        const action = String(body.action ?? '').trim().toLowerCase();
+        const note = String(body.note ?? '').trim().slice(0, 240);
+        if (!['clock_in', 'break_start', 'break_end', 'clock_out'].includes(action)) {
+          throw new ApiError(400, 'INVALID_CLOCK_ACTION', 'Thao tác chấm công không hợp lệ');
+        }
+        if (!staffCode || !pin) {
+          throw new ApiError(400, 'INVALID_CREDENTIALS', 'Vui lòng nhập mã nhân viên và PIN cá nhân');
+        }
+        const staffRow = db.getStaffAuthByCode(staffCode);
+        if (!staffRow || Number(staffRow.active) !== 1 || !isValidPin(pin) || !verifyPin(pin, staffRow.pin_hash, staffRow.pin_salt)) {
+          clockIpLimiter.recordFailure(auth.ip);
+          throw new ApiError(401, 'INVALID_CREDENTIALS', 'Mã nhân viên hoặc PIN chấm công không chính xác');
+        }
+        clockIpLimiter.reset(auth.ip);
+        const nowIso = new Date().toISOString();
+        const safeStaff = db.getStaffById(staffRow.id);
+        const { record, message } = db.tx(() => {
+          const open = db.getOpenAttendanceForStaff(staffRow.id);
+          if (action === 'clock_in') {
+            if (open) throw new ApiError(409, 'ALREADY_CLOCKED_IN', `${safeStaff.name} đang trong ca làm việc (chưa tan ca)`);
+            const shiftLabelMap = { morning: 'Ca sáng', afternoon: 'Ca chiều', evening: 'Ca tối', full: 'Full' };
+            const rec = db.insertAttendance({
+              staff_id: safeStaff.id,
+              staff_code: safeStaff.staff_code,
+              staff_name: safeStaff.name,
+              role: safeStaff.role,
+              shift_label: shiftLabelMap[safeStaff.shift] || 'Ca hiện tại',
+              clock_in: nowIso,
+              ip_address: auth.ip,
+              status: 'working',
+              note,
+            }, nowIso);
+            return { record: rec, message: `Đã vào ca lúc ${getBusinessClock(new Date(nowIso)).hm}` };
+          }
+          if (!open) throw new ApiError(409, 'NOT_CLOCKED_IN', `${safeStaff.name} chưa chấm công Vào ca`);
+          if (action === 'break_start') {
+            if (open.status === 'on_break') throw new ApiError(409, 'ALREADY_ON_BREAK', 'Bạn đang ở trạng thái nghỉ giữa ca');
+            const rec = db.updateAttendance(open.id, {
+              status: 'on_break',
+              break_start: nowIso,
+              note: note || open.note,
+            }, nowIso);
+            return { record: rec, message: `Bắt đầu nghỉ giữa ca lúc ${getBusinessClock(new Date(nowIso)).hm}` };
+          }
+          if (action === 'break_end') {
+            if (open.status !== 'on_break') throw new ApiError(409, 'NOT_ON_BREAK', 'Bạn chưa bắt đầu nghỉ giữa ca');
+            const rec = db.updateAttendance(open.id, {
+              status: 'working',
+              break_end: nowIso,
+              note: note || open.note,
+            }, nowIso);
+            return { record: rec, message: `Quay lại ca lúc ${getBusinessClock(new Date(nowIso)).hm}` };
+          }
+          // clock_out
+          const mins = calcAttendanceMinutes({
+            clock_in: open.clock_in,
+            break_start: open.break_start,
+            break_end: open.break_end,
+            clock_out: nowIso,
+          });
+          const rec = db.updateAttendance(open.id, {
+            status: 'done',
+            clock_out: nowIso,
+            worked_minutes: mins.worked_minutes,
+            overtime_minutes: mins.overtime_minutes,
+            note: note || open.note,
+          }, nowIso);
+          return {
+            record: rec,
+            message: `Tan ca thành công — Tổng ${Math.floor(mins.worked_minutes / 60)}g ${mins.worked_minutes % 60}p${mins.overtime_minutes > 0 ? ` (tăng ca ${mins.overtime_minutes}p)` : ''}`,
+          };
+        });
+        auditForReq(req, {
+          _staff: safeStaff,
+          action: `attendance.${action}`,
+          entity_type: 'attendance',
+          entity_id: String(record.id),
+          detail: `${message}${note ? ` · ${note}` : ''}`,
+        }, nowIso);
+        broadcastEvents([{ type: 'attendance:updated', payload: { action, record } }]);
+        sendJson(res, 200, { ok: true, record, staff: enrichStaffWithAttendance(safeStaff), message });
+        return true;
+      }
+
+      // Enforce RBAC gate on all remaining endpoints
+      enforceRbacGate(req, method, pathname);
+
+      // GET /api/admin/attendance
+      if (method === 'GET' && pathname === '/api/admin/attendance') {
+        const dateParam = String(url.searchParams.get('date') || '').trim();
+        const staffIdParam = url.searchParams.get('staff_id');
+        const items = db.listAttendance({
+          date: dateParam,
+          staff_id: staffIdParam !== null && staffIdParam !== '' ? Number(staffIdParam) : null,
+        });
+        const live = db.listLiveAttendance();
+        const totalMin = items.reduce((s, r) => s + (Number(r.worked_minutes) || 0), 0);
+        const otMin = items.reduce((s, r) => s + (Number(r.overtime_minutes) || 0), 0);
+        sendJson(res, 200, {
+          ok: true,
+          items,
+          live,
+          summary: {
+            workingCount: live.filter((r) => r.status === 'working').length,
+            onBreakCount: live.filter((r) => r.status === 'on_break').length,
+            totalHours: Math.round((totalMin / 60) * 10) / 10,
+            overtimeHours: Math.round((otMin / 60) * 10) / 10,
+          },
+        });
+        return true;
+      }
+
+      // PATCH /api/admin/attendance/:id
+      m = /^\/api\/admin\/attendance\/([^/]+)$/.exec(pathname);
+      if (m && method === 'PATCH') {
+        const attId = parseEntityId(m[1], 'ATTENDANCE_NOT_FOUND', 'Không tìm thấy bản ghi chấm công');
+        const mgr = requireRoles(req, ['manager']);
+        const body = await readJsonBody(req);
+        const reason = String(body.note ?? '').trim();
+        if (!reason) {
+          throw new ApiError(400, 'NOTE_REQUIRED', 'Vui lòng nhập lý do điều chỉnh chấm công');
+        }
+        const nowIso = new Date().toISOString();
+        const { updated, before } = db.tx(() => {
+          const existing = db.getAttendanceById(attId);
+          if (!existing) throw new ApiError(404, 'ATTENDANCE_NOT_FOUND', 'Không tìm thấy bản ghi chấm công');
+          const nextIn = body.clock_in || existing.clock_in;
+          const nextOut = body.clock_out !== undefined ? (body.clock_out || null) : existing.clock_out;
+          const nextBs = body.break_start !== undefined ? (body.break_start || null) : existing.break_start;
+          const nextBe = body.break_end !== undefined ? (body.break_end || null) : existing.break_end;
+          const mins = calcAttendanceMinutes({ clock_in: nextIn, break_start: nextBs, break_end: nextBe, clock_out: nextOut });
+          const nextStatus = nextOut ? 'done' : existing.status;
+          const upd = db.updateAttendance(attId, {
+            clock_in: nextIn,
+            break_start: nextBs,
+            break_end: nextBe,
+            clock_out: nextOut,
+            worked_minutes: mins.worked_minutes,
+            overtime_minutes: mins.overtime_minutes,
+            status: nextStatus,
+            note: reason,
+            adjusted_by_id: mgr.id,
+            adjusted_by_name: `${mgr.staff_code} · ${mgr.name}`,
+          }, nowIso);
+          auditForReq(req, {
+            action: 'attendance.adjust',
+            entity_type: 'attendance',
+            entity_id: String(attId),
+            detail: `Điều chỉnh công ${existing.staff_code} (${existing.worked_minutes}p → ${upd.worked_minutes}p) · Lý do: ${reason}`,
+          }, nowIso);
+          return { updated: upd, before: existing };
+        });
+        broadcastEvents([{ type: 'attendance:updated', payload: { action: 'adjusted', record: updated, before } }]);
+        sendJson(res, 200, { ok: true, item: updated });
+        return true;
+      }
+
+      // GET /api/admin/security/anomalies
+      if (method === 'GET' && pathname === '/api/admin/security/anomalies') {
+        const anomalies = [];
+        const allStaff = db.listStaff().items;
+        const defaultPinCount = allStaff.filter((s) => s.active === 1 && s.must_change_pin === 1).length;
+        if (defaultPinCount > 0) {
+          anomalies.push({
+            id: 'default-pins',
+            severity: 'high',
+            code: 'DEFAULT_PINS_ACTIVE',
+            title: `${defaultPinCount} tài khoản đang dùng mã PIN mặc định`,
+            detail: 'Yêu cầu nhân viên đổi mã PIN riêng ngay trước khi vận hành chính thức.',
+          });
+        }
+        const logs = db.listAuditLogs({ limit: 200 });
+        const lockouts = logs.filter((l) => l.action === 'auth.lockout');
+        if (lockouts.length > 0) {
+          anomalies.push({
+            id: 'pin-lockouts',
+            severity: 'high',
+            code: 'PIN_LOCKOUT_EVENTS',
+            title: `Phát hiện ${lockouts.length} lượt khóa tài khoản do sai PIN`,
+            detail: `Gần nhất: ${lockouts[0].actor || lockouts[0].entity_id} (${lockouts[0].ip_address || 'LAN'}).`,
+          });
+        }
+        const voids = logs.filter((l) => l.action === 'order.void_item' || l.action === 'order.cancel');
+        if (voids.length >= 3) {
+          anomalies.push({
+            id: 'high-voids',
+            severity: 'medium',
+            code: 'HIGH_VOID_RATE',
+            title: `Tần suất hủy món/đơn cao (${voids.length} lượt gần đây)`,
+            detail: 'Kiểm tra lại lý do hủy và người duyệt Quản lý trong Nhật ký bất biến.',
+          });
+        }
+        const closedShifts = db.listShifts().history;
+        const bigVar = closedShifts.find((sh) => Math.abs(Number(sh.variance) || 0) > 50000);
+        if (bigVar) {
+          anomalies.push({
+            id: 'drawer-variance',
+            severity: 'high',
+            code: 'SHIFT_CASH_VARIANCE',
+            title: `Lệch két lớn ở ${bigVar.shift_label} (${Number(bigVar.variance).toLocaleString('vi-VN')}đ)`,
+            detail: `Thu ngân ${bigVar.cashier_name} — ${bigVar.note || 'Cần đối soát lại chứng từ.'}`,
+          });
+        }
+        const liveAtt = db.listLiveAttendance();
+        const over12h = liveAtt.filter((a) => Number(a.elapsed_minutes) > 720);
+        if (over12h.length > 0) {
+          anomalies.push({
+            id: 'long-shifts',
+            severity: 'medium',
+            code: 'LONG_OPEN_ATTENDANCE',
+            title: `${over12h.length} nhân viên chưa chấm Tan ca (>12 giờ)`,
+            detail: over12h.map((a) => `${a.staff_code} · ${a.staff_name}`).join(', '),
+          });
+        }
+        sendJson(res, 200, { ok: true, items: anomalies, checkedAt: new Date().toISOString() });
+        return true;
+      }
 
       /* ====================================================================
          GROUP A: BOOTSTRAP, NETWORK, SETTINGS & QR (#1 - #4)
@@ -831,14 +1543,24 @@ function createApiHandler(options = {}) {
       // #1 GET /api/bootstrap
       if (method === 'GET' && pathname === '/api/bootstrap') {
         const clock = getBusinessClock(new Date());
-        const settings = db.getSettings();
-        const network = buildNetworkInfo({ settings, port: getPort(), req });
-        const includeInactive = url.searchParams.get('include_inactive_menu') === '1';
+        const rawSettings = db.getSettings();
+        const safeSettings = auth.authenticated
+          ? rawSettings
+          : { ...rawSettings, wifi_pass: '' };
+        const networkRaw = buildNetworkInfo({ settings: rawSettings, port: getPort(), req });
+        const network = auth.authenticated
+          ? networkRaw
+          : { effectiveQrBaseUrl: networkRaw.effectiveQrBaseUrl, port: networkRaw.port };
+        const includeInactive =
+          auth.authenticated &&
+          auth.staff &&
+          hasRole(auth.staff.role, ['manager']) &&
+          url.searchParams.get('include_inactive_menu') === '1';
         sendJson(res, 200, {
           ok: true,
           serverTime: clock.iso,
           businessDate: clock.business_date,
-          settings,
+          settings: safeSettings,
           network,
           menu: db.listMenuItems({ includeInactive }),
           tables: db.getTablesWithSummary(),
@@ -929,7 +1651,7 @@ function createApiHandler(options = {}) {
         const nowIso = new Date().toISOString();
         const settings = db.tx(() => {
           const upd = db.updateSettings(patch, nowIso);
-          safeRecordAudit(db, {
+          auditForReq(req, {
             actor: 'Quản lý',
             action: 'settings.update',
             entity_type: 'settings',
@@ -959,6 +1681,9 @@ function createApiHandler(options = {}) {
       // GET /api/settings (public) & GET /api/admin/settings
       if (method === 'GET' && (pathname === '/api/settings' || pathname === '/api/admin/settings')) {
         const settings = formatStoreSettings(db.getSettings());
+        if (!auth.authenticated || !auth.staff) {
+          settings.wifi_pass = '';
+        }
         sendJson(res, 200, { ok: true, settings });
         return true;
       }
@@ -1013,7 +1738,7 @@ function createApiHandler(options = {}) {
         const nowIso = new Date().toISOString();
         const rawUpdated = db.tx(() => {
           const upd = db.updateSettings(patch, nowIso);
-          safeRecordAudit(db, {
+          auditForReq(req, {
             actor: 'Quản lý',
             action: 'settings.update',
             entity_type: 'settings',
@@ -1308,7 +2033,7 @@ function createApiHandler(options = {}) {
           }
           const prevResvId = existing.active_reservation_id;
           db.deleteTable(existing.id);
-          safeRecordAudit(db, {
+          auditForReq(req, {
             actor: 'Quản lý',
             action: 'table.delete',
             entity_type: 'table',
@@ -1506,7 +2231,7 @@ function createApiHandler(options = {}) {
             );
           }
 
-          safeRecordAudit(db, {
+          auditForReq(req, {
             actor: 'Quản lý',
             action: 'dish.create',
             entity_type: 'menu_item',
@@ -1624,7 +2349,7 @@ function createApiHandler(options = {}) {
 
             const item = db.updateMenuItem(dishId, patch, nowIso);
             const isRestore = existing.active === 0 && item.active === 1;
-            safeRecordAudit(db, {
+            auditForReq(req, {
               actor: 'Quản lý',
               action: isRestore ? 'dish.restore' : 'dish.update',
               entity_type: 'menu_item',
@@ -1657,7 +2382,7 @@ function createApiHandler(options = {}) {
             throw new ApiError(404, 'MENU_ITEM_NOT_FOUND', 'Không tìm thấy món ăn trong thực đơn');
           }
           const item = db.softDeleteMenuItem(dishId, nowIso);
-          safeRecordAudit(db, {
+          auditForReq(req, {
             actor: 'Quản lý',
             action: 'dish.delete',
             entity_type: 'menu_item',
@@ -1688,9 +2413,19 @@ function createApiHandler(options = {}) {
       // #15 POST /api/orders
       if (method === 'POST' && pathname === '/api/orders') {
         const body = await readJsonBody(req);
-        const orderType = body.order_type === 'takeaway' ? 'takeaway' : 'dine_in';
-        const source = ['qr', 'pos', 'reservation'].includes(body.source) ? body.source : 'qr';
-        const allowEmpty = source === 'pos' && body.allow_empty === true;
+        const isPosCaller = auth.authenticated && auth.staff && hasRole(auth.staff.role, ['cashier', 'manager']);
+        if (!isPosCaller) {
+          const chk = publicPostLimiter.check(`orders:${auth.ip}`);
+          if (!chk.allowed) {
+            throw new ApiError(429, 'RATE_LIMITED', `Quá nhiều lượt gửi đơn. Thử lại sau ${chk.retryAfterSec}s.`, { retryAfterSec: chk.retryAfterSec }, { 'Retry-After': String(chk.retryAfterSec) });
+          }
+          publicPostLimiter.recordFailure(`orders:${auth.ip}`);
+        }
+        const orderType = isPosCaller && body.order_type === 'takeaway' ? 'takeaway' : 'dine_in';
+        const source = isPosCaller
+          ? (['qr', 'pos', 'reservation'].includes(body.source) ? body.source : 'pos')
+          : 'qr';
+        const allowEmpty = isPosCaller && source === 'pos' && body.allow_empty === true;
         if (Array.isArray(body.items) && body.items.length > MAX_ITEMS_PER_REQUEST) {
           throw new ApiError(
             400,
@@ -1727,7 +2462,7 @@ function createApiHandler(options = {}) {
             custom_note,
             modifiers,
             extra_price,
-            instant_serve: Boolean(source === 'pos' && entry.instant_serve === true),
+            instant_serve: Boolean(isPosCaller && source === 'pos' && entry.instant_serve === true),
           };
         });
 
@@ -2024,7 +2759,12 @@ function createApiHandler(options = {}) {
             custom_note,
             modifiers,
             extra_price,
-            instant_serve: entry.instant_serve === true,
+            instant_serve: Boolean(
+              auth.authenticated &&
+              auth.staff &&
+              hasRole(auth.staff.role, ['cashier', 'manager']) &&
+              entry.instant_serve === true
+            ),
           };
         });
 
@@ -2208,6 +2948,22 @@ function createApiHandler(options = {}) {
           db.updateOrder(order.id, patch);
           const hydrated = db.getHydratedOrder(order.id);
           assertOrderTotalsWithinBounds(hydrated.totals);
+          const effPct =
+            hydrated.totals.discount_type === 'percent'
+              ? hydrated.totals.discount_value
+              : hydrated.totals.subtotal > 0
+              ? (hydrated.totals.discount_amount / hydrated.totals.subtotal) * 100
+              : 0;
+          if (effPct > 20 && (body.discount_type !== undefined || body.discount_value !== undefined)) {
+            const authorizer = requireManagerOverride(req, body.override_pin, 'Giảm giá trên 20%');
+            auditForReq(req, {
+              _authorizer: authorizer,
+              action: 'order.high_discount',
+              entity_type: 'order',
+              entity_id: String(order.id),
+              detail: `Áp dụng giảm giá ${Math.round(effPct)}% (${hydrated.totals.discount_amount.toLocaleString('vi-VN')}đ) cho ${order.order_code}`,
+            }, nowIso);
+          }
           return {
             hydratedOrder: hydrated,
             allTables: db.getTablesWithSummary(),
@@ -2783,7 +3539,7 @@ function createApiHandler(options = {}) {
             });
           }
 
-          const cashierName = String(body.cashier_name || 'Thu ngân').trim() || 'Thu ngân';
+          const cashierName = req.auth && req.auth.staff ? req.auth.staff.name : 'Thu ngân';
           const invoice = db.insertInvoiceWithItems(
             {
               invoice_code: db.nextInvoiceCode(clock.compactDate),
@@ -3125,7 +3881,7 @@ function createApiHandler(options = {}) {
             }
           }
 
-          const cashierName = String(body.cashier_name || 'Thu ngân').trim() || 'Thu ngân';
+          const cashierName = req.auth && req.auth.staff ? req.auth.staff.name : 'Thu ngân';
           const invoiceLines = finalItems.map((it) => ({
             item_id: it.item_id,
             dish_name: it.dish_name,
@@ -3266,6 +4022,7 @@ function createApiHandler(options = {}) {
         const orderId = parseEntityId(m[1], 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
         const body = await readJsonBody(req);
         const reason = String(body.reason || 'Huỷ toàn bộ đơn').trim() || 'Huỷ toàn bộ đơn';
+        const authorizer = requireManagerOverride(req, body.override_pin, 'Huỷ đơn hàng');
         const nowIso = new Date().toISOString();
 
         const { cancelledOrder, tableSummary, allTables, resolvedAlertIds, completedReservation } =
@@ -3319,8 +4076,8 @@ function createApiHandler(options = {}) {
               }
             }
 
-            safeRecordAudit(db, {
-              actor: 'Thu ngân',
+            auditForReq(req, {
+              _authorizer: authorizer,
               action: 'order.cancel',
               entity_type: 'order',
               entity_id: String(order.id),
@@ -3380,6 +4137,14 @@ function createApiHandler(options = {}) {
       if (method === 'PATCH' && m) {
         const itemId = parseEntityId(m[1], 'ORDER_ITEM_NOT_FOUND', 'Không tìm thấy dòng món gọi');
         const body = await readJsonBody(req);
+        const wantsCancel =
+          String(body.status || '').trim() === 'cancelled' ||
+          (body.qty !== undefined && Number(body.qty) === 0);
+        let cancelAuthorizer = null;
+        if (wantsCancel) {
+          requireRoles(req, ['cashier', 'manager']);
+          cancelAuthorizer = requireManagerOverride(req, body.override_pin, 'Huỷ món trong đơn');
+        }
         const nowIso = new Date().toISOString();
 
         const { fromStatus, updatedItem, hydratedOrder, allTables } = db.tx(() => {
@@ -3512,8 +4277,8 @@ function createApiHandler(options = {}) {
           const updated = db.updateOrderItem(item.id, patch);
           db.updateOrder(order.id, { updated_at: nowIso });
           if (updated.status === 'cancelled' && prevStatus !== 'cancelled') {
-            safeRecordAudit(db, {
-              actor: 'Thu ngân',
+            auditForReq(req, {
+              _authorizer: cancelAuthorizer,
               action: 'order.void_item',
               entity_type: 'order_item',
               entity_id: String(item.id),
@@ -4786,7 +5551,7 @@ function createApiHandler(options = {}) {
             },
             nowIso
           );
-          safeRecordAudit(db, {
+          auditForReq(req, {
             actor: 'Quản lý',
             action: 'inventory.adjust',
             entity_type: 'ingredient',
@@ -4862,20 +5627,42 @@ function createApiHandler(options = {}) {
         if (!VALID_ROLES.has(role)) throw new ApiError(400, 'INVALID_ROLE', 'Vai trò nhân viên không hợp lệ');
         const shift = String(body.shift || 'morning').trim().toLowerCase();
         if (!VALID_SHIFTS.has(shift)) throw new ApiError(400, 'INVALID_SHIFT', 'Ca làm việc không hợp lệ');
+        const rawCode = String(body.staff_code ?? '').trim().toUpperCase();
+        if (rawCode && !/^[A-Z0-9_-]{2,16}$/.test(rawCode)) {
+          throw new ApiError(400, 'INVALID_STAFF_CODE', 'Mã nhân viên chỉ gồm chữ in hoa, số, gạch ngang/dưới');
+        }
+        const rawPin = body.pin !== undefined && body.pin !== '' ? String(body.pin).trim() : '';
+        if (rawPin && !isValidPin(rawPin)) {
+          throw new ApiError(400, 'INVALID_PIN_FORMAT', 'Mã PIN phải gồm 4 đến 8 chữ số');
+        }
         const nowIso = new Date().toISOString();
-        const item = db.tx(() =>
-          db.insertStaff(
+        const item = db.tx(() => {
+          const staff_code = rawCode || db.nextStaffCode();
+          if (db.getStaffAuthByCode(staff_code)) {
+            throw new ApiError(409, 'DUPLICATE_STAFF_CODE', `Mã nhân viên "${staff_code}" đã tồn tại`);
+          }
+          const created = db.insertStaff(
             {
+              staff_code,
               name,
               role,
               phone: String(body.phone || '').trim(),
               shift,
               salary_note: String(body.salary_note || '').trim(),
+              pin: rawPin || undefined,
+              must_change_pin: 1,
               active: body.active === undefined ? 1 : body.active ? 1 : 0,
             },
             nowIso
-          )
-        );
+          );
+          auditForReq(req, {
+            action: 'staff.create',
+            entity_type: 'staff',
+            entity_id: String(created.id),
+            detail: `Thêm nhân viên ${created.staff_code} · ${created.name} (${created.role})`,
+          }, nowIso);
+          return created;
+        });
         sendJson(res, 201, { ok: true, item });
         return true;
       }
@@ -4886,6 +5673,11 @@ function createApiHandler(options = {}) {
         if (method === 'PATCH') {
           const body = await readJsonBody(req);
           const patch = {};
+          if (body.staff_code !== undefined) {
+            const sc = String(body.staff_code ?? '').trim().toUpperCase();
+            if (!/^[A-Z0-9_-]{2,16}$/.test(sc)) throw new ApiError(400, 'INVALID_STAFF_CODE', 'Mã nhân viên không hợp lệ');
+            patch.staff_code = sc;
+          }
           if (body.name !== undefined) {
             const nm = String(body.name ?? '').trim();
             if (!nm) throw new ApiError(400, 'INVALID_NAME', 'Họ tên nhân viên không được để trống');
@@ -4904,16 +5696,51 @@ function createApiHandler(options = {}) {
           if (body.phone !== undefined) patch.phone = String(body.phone ?? '').trim();
           if (body.salary_note !== undefined) patch.salary_note = String(body.salary_note ?? '').trim();
           if (body.active !== undefined) patch.active = body.active ? 1 : 0;
+          let resetPinHash = null;
+          if (body.pin !== undefined && body.pin !== null && String(body.pin).trim() !== '') {
+            const p = String(body.pin).trim();
+            if (!isValidPin(p)) throw new ApiError(400, 'INVALID_PIN_FORMAT', 'Mã PIN phải gồm 4 đến 8 chữ số');
+            resetPinHash = hashPin(p);
+          }
+          const nowIso = new Date().toISOString();
           const item = db.tx(() => {
-            if (!db.getStaffById(staffId)) throw new ApiError(404, 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
-            return db.updateStaff(staffId, patch, new Date().toISOString());
+            const existing = db.getStaffById(staffId);
+            if (!existing) throw new ApiError(404, 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
+            if (patch.staff_code && patch.staff_code !== existing.staff_code) {
+              const dup = db.getStaffAuthByCode(patch.staff_code);
+              if (dup && dup.id !== staffId) throw new ApiError(409, 'DUPLICATE_STAFF_CODE', `Mã nhân viên "${patch.staff_code}" đã tồn tại`);
+            }
+            let upd = Object.keys(patch).length ? db.updateStaff(staffId, patch, nowIso) : existing;
+            if (resetPinHash) {
+              upd = db.updateStaffPin(staffId, { pin_hash: resetPinHash.hash, pin_salt: resetPinHash.salt, must_change_pin: 1 }, nowIso);
+              db.revokeAllSessionsForStaff(staffId, nowIso);
+              auditForReq(req, {
+                action: 'staff.pin_reset',
+                entity_type: 'staff',
+                entity_id: String(staffId),
+                detail: `Đặt lại PIN cho ${upd.staff_code} · ${upd.name} (buộc đổi PIN & thu hồi phiên)`,
+              }, nowIso);
+            }
+            if (patch.active === 0) {
+              db.revokeAllSessionsForStaff(staffId, nowIso);
+            }
+            return upd;
           });
           sendJson(res, 200, { ok: true, item });
           return true;
         }
         const okDel = db.tx(() => {
-          if (!db.getStaffById(staffId)) throw new ApiError(404, 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
-          return db.deleteStaff(staffId);
+          const existing = db.getStaffById(staffId);
+          if (!existing) throw new ApiError(404, 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
+          db.revokeAllSessionsForStaff(staffId, new Date().toISOString());
+          const ok = db.deleteStaff(staffId);
+          auditForReq(req, {
+            action: 'staff.delete',
+            entity_type: 'staff',
+            entity_id: String(staffId),
+            detail: `Xoá nhân viên ${existing.staff_code} · ${existing.name}`,
+          });
+          return ok;
         });
         sendJson(res, 200, { ok: okDel, deletedId: staffId });
         return true;
@@ -5125,19 +5952,21 @@ function createApiHandler(options = {}) {
       }
 
       if (pathname === '/api/admin/shifts/open' && method === 'POST') {
+        const me = requireRoles(req, ['cashier', 'manager']);
         const body = await readJsonBody(req);
         const openingCash = body.opening_cash !== undefined ? toFiniteNumber(body.opening_cash) : 0;
         if (!Number.isFinite(openingCash) || openingCash < 0) {
           throw new ApiError(400, 'INVALID_CASH', 'Tiền đầu ca phải >= 0');
         }
-        const cashier_name = String(body.cashier_name || 'Thu ngân').trim() || 'Thu ngân';
         const shift_label = String(body.shift_label || 'Ca hiện tại').trim() || 'Ca hiện tại';
         const note = String(body.note || '').trim();
         const shift = db.tx(() => {
           const { current } = db.listShifts();
           if (current) throw new ApiError(409, 'SHIFT_ALREADY_OPEN', 'Đang có ca thu ngân mở — vui lòng chốt ca hiện tại trước khi mở ca mới');
           const created = db.insertShift({
-            cashier_name,
+            staff_id: me.id,
+            staff_code: me.staff_code,
+            cashier_name: me.name,
             shift_label,
             opening_cash: Math.round(openingCash),
             expected_cash: Math.round(openingCash),
@@ -5145,8 +5974,7 @@ function createApiHandler(options = {}) {
             note,
             opened_at: new Date().toISOString(),
           });
-          safeRecordAudit(db, {
-            actor: cashier_name,
+          auditForReq(req, {
             action: 'shift.open',
             entity_type: 'shift',
             entity_id: String(created.id),
@@ -5161,6 +5989,7 @@ function createApiHandler(options = {}) {
       }
 
       if (pathname === '/api/admin/shifts/close' && method === 'POST') {
+        requireRoles(req, ['cashier', 'manager']);
         const body = await readJsonBody(req);
         const countedCash = body.counted_cash !== undefined ? toFiniteNumber(body.counted_cash) : NaN;
         if (!Number.isFinite(countedCash) || countedCash < 0) {
@@ -5180,8 +6009,7 @@ function createApiHandler(options = {}) {
             note: String(body.note || '').trim(),
             closed_at: new Date().toISOString(),
           });
-          safeRecordAudit(db, {
-            actor: closed.cashier_name || 'Thu ngân',
+          auditForReq(req, {
             action: 'shift.close',
             entity_type: 'shift',
             entity_id: String(closed.id),
@@ -5349,7 +6177,7 @@ function createApiHandler(options = {}) {
           if (body.sync_cost_price === true) {
             updatedDish = db.updateMenuItem(dishId, { cost_price: Math.round(rep.bom_cost) }, nowIso);
           }
-          safeRecordAudit(db, {
+          auditForReq(req, {
             actor: 'Quản lý',
             action: 'recipe.update',
             entity_type: 'recipe',
@@ -5390,6 +6218,16 @@ function createApiHandler(options = {}) {
 
       // GET /api/health
       if (pathname === '/api/health' && method === 'GET') {
+        const isMgr = auth.authenticated && auth.staff && hasRole(auth.staff.role, ['manager']);
+        if (!isMgr) {
+          sendJson(res, 200, {
+            ok: true,
+            status: 'healthy',
+            service: 'huong-viet-pos',
+            version: '2.0.0',
+          });
+          return true;
+        }
         const dishes = db.listMenuItems({ includeInactive: false }).length;
         const tables = db.listTablesRaw().length;
         const openOrders = db.listHydratedOrders({ status: 'open' }).length;
@@ -5409,6 +6247,7 @@ function createApiHandler(options = {}) {
       // GET /api/admin/backup
       if (pathname === '/api/admin/backup' && method === 'GET') {
         const clock = getBusinessClock(new Date());
+        const safeStaff = db.listStaff().items.map(({ pin_hash: _ph, pin_salt: _ps, ...rest }) => rest);
         const snapshot = {
           exported_at: clock.iso,
           service: 'huong-viet-pos',
@@ -5419,7 +6258,8 @@ function createApiHandler(options = {}) {
           menu_items: db.listMenuItems({ includeInactive: true }),
           ingredients: db.listIngredients({ includeInactive: true }).items,
           dish_recipes: db.listAllRecipeRows(),
-          staff: db.listStaff().items,
+          staff: safeStaff,
+          attendance_logs: db.listAttendance({ limit: 500 }),
           customers: db.listCustomers().items,
           promotions: db.listPromotions({ activeOnly: false }),
           shifts: db.listShifts().all,

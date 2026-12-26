@@ -1630,3 +1630,123 @@ dialog#dlg-dish {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ==========================================================================
+   Wave-5: Staff Identity, Live Attendance, PIN Security & Anomaly Alerts
+   ========================================================================== */
+.adm-staff-code-pill {
+  display: inline-block;
+  font-family: var(--hv-mono);
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: var(--hv-ink);
+  background: #f1f5f9;
+  border: 1px solid var(--hv-line-strong);
+  padding: 2px 7px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.adm-pin-warn-pill,
+.adm-pin-ok-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.adm-pin-warn-pill { background: var(--hv-amber-soft); color: var(--hv-amber-text); border: 1px solid var(--hv-amber-border); }
+.adm-pin-ok-pill { background: var(--hv-green-soft); color: var(--hv-green-text); border: 1px solid var(--hv-green-border); }
+
+.adm-live-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 12px;
+}
+
+.adm-live-card {
+  border: 1px solid var(--hv-green-border);
+  border-left: 4px solid var(--hv-green);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #f0fdf4 0%, #ffffff 48%);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.adm-live-card.is-break {
+  border-color: var(--hv-amber-border);
+  border-left-color: var(--hv-amber);
+  background: linear-gradient(180deg, #fffbeb 0%, #ffffff 48%);
+}
+
+.adm-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.adm-live-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.78rem;
+  color: var(--hv-muted);
+}
+
+.adm-anomaly-panel {
+  border: 1px solid var(--hv-line-strong);
+  border-radius: 12px;
+  background: #f8fafc;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.adm-anomaly-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.adm-anomaly-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid var(--hv-line);
+  border-left: 4px solid var(--hv-line-strong);
+  flex-wrap: wrap;
+}
+
+.adm-anomaly-row.is-high { border-left-color: var(--hv-danger); background: #fef2f2; border-color: var(--hv-danger-border); }
+.adm-anomaly-row.is-medium { border-left-color: var(--hv-amber); background: #fffbeb; border-color: var(--hv-amber-border); }
+.adm-anomaly-row.is-low { border-left-color: var(--hv-blue); background: #eff6ff; border-color: var(--hv-blue-border); }
+
+.adm-immutable-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  background: #f0fdfa;
+  color: var(--hv-primary);
+  border: 1px solid var(--hv-border-teal);
+  white-space: nowrap;
+}
+
+dialog#dlg-adm-reset-pin,
+dialog#dlg-adm-att-edit {
+  width: min(460px, 94vw);
+  max-width: 94vw;
+  overflow-x: hidden;
+}

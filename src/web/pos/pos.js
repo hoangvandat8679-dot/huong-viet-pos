@@ -1027,6 +1027,10 @@
         <p class="hv-muted" style="font-size:0.78rem;">Để kiểm kê tiền mặt thực tế và in Z-Report chốt ca, nhấn <strong>Mở Quản trị để Chốt ca</strong>.</p>
       `;
     } catch (err) {
+      if (err && err.status === 403) {
+        dom.shiftBody.innerHTML = `<div class="hv-empty" style="padding:20px;"><strong>Chức năng yêu cầu quyền Quản lý</strong><p>Tài khoản thu ngân chỉ xem được tổng quan khi được Quản lý cấp quyền. Liên hệ Quản lý để xem/chốt ca Z-Report.</p></div>`;
+        return;
+      }
       dom.shiftBody.innerHTML = `<div class="hv-empty" style="padding:20px;"><strong>Chưa có dữ liệu ca thu ngân</strong><p>${esc(err.message || 'Vui lòng mở lại từ màn Quản trị.')}</p></div>`;
     }
   }
@@ -1101,16 +1105,44 @@
     openDialog(dom.dlgVoid);
   }
 
+  async function ensureOverrideIfNeeded(reason, explicitPin) {
+    if (explicitPin) return explicitPin;
+    if (HV.auth && HV.auth.isManager && HV.auth.isManager()) return null;
+    if (!HV.requestManagerOverride) return null;
+    const ov = await HV.requestManagerOverride(reason);
+    return ov && ov.ok ? ov.pin : false;
+  }
+
   async function submitVoidItem(e) {
     e.preventDefault();
     if (!state.voidTargetItem) return;
-    const itemId = state.voidTargetItem.id;
+    const item = state.voidTargetItem;
+    const itemId = item.id;
     const reason = dom.voidReason.value.trim() || 'Thu ngân huỷ món';
+    const overrideReason = `Huỷ món: ${item.dish_name} (×${item.qty}) — ${reason}`;
+
+    let overridePin = await ensureOverrideIfNeeded(overrideReason);
+    if (overridePin === false) return;
+
+    const sendVoid = async (pinToUse) => {
+      const payload = { status: 'cancelled', cancel_reason: reason };
+      if (pinToUse) payload.override_pin = pinToUse;
+      return HV.patch(`/api/order-items/${encodeURIComponent(itemId)}`, payload);
+    };
+
     try {
-      const res = await HV.patch(`/api/order-items/${encodeURIComponent(itemId)}`, {
-        status: 'cancelled',
-        cancel_reason: reason,
-      });
+      let res;
+      try {
+        res = await sendVoid(overridePin);
+      } catch (err) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overridePin && HV.requestManagerOverride) {
+          const ov = await HV.requestManagerOverride(overrideReason);
+          if (!ov || !ov.ok) return;
+          res = await sendVoid(ov.pin);
+        } else {
+          throw err;
+        }
+      }
       closeDialog(dom.dlgVoid);
       state.voidTargetItem = null;
       if (res && res.order) upsertOpenOrder(res.order);
@@ -1130,16 +1162,58 @@
     const service_rate = Number(dom.serviceRate.value) || 0;
     const vat_rate = Number(dom.vatRate.value) || 0;
 
+    const curTot = getTotals(state.activeOrder);
+    const effPct =
+      discount_type === 'percent'
+        ? discount_value
+        : curTot.subtotal > 0
+        ? (discount_value / curTot.subtotal) * 100
+        : 0;
+    const needsOverride = effPct > 20;
+    const overrideReason = `Giảm giá ${Math.round(effPct)}% (> 20%) cho ${state.activeOrder.order_code || 'đơn hiện tại'}`;
+
+    const revertInputs = () => {
+      dom.discountType.value = curTot.discount_type === 'percent' ? 'percent' : 'amount';
+      dom.discountValue.value = String(curTot.discount_value || 0);
+      dom.serviceRate.value = String(curTot.service_rate || 0);
+      dom.vatRate.value = String(curTot.vat_rate || 0);
+    };
+
+    let overridePin = null;
+    if (needsOverride) {
+      overridePin = await ensureOverrideIfNeeded(overrideReason);
+      if (overridePin === false) {
+        revertInputs();
+        return;
+      }
+    }
+
+    const sendPricing = async (pinToUse) => {
+      const payload = { discount_type, discount_value, service_rate, vat_rate };
+      if (pinToUse) payload.override_pin = pinToUse;
+      return HV.patch(`/api/orders/${state.activeOrder.id}/pricing`, payload);
+    };
+
     try {
-      const res = await HV.patch(`/api/orders/${state.activeOrder.id}/pricing`, {
-        discount_type,
-        discount_value,
-        service_rate,
-        vat_rate,
-      });
+      let res;
+      try {
+        res = await sendPricing(overridePin);
+      } catch (err) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overridePin && HV.requestManagerOverride) {
+          const ov = await HV.requestManagerOverride(overrideReason);
+          if (!ov || !ov.ok) {
+            revertInputs();
+            return;
+          }
+          res = await sendPricing(ov.pin);
+        } else {
+          throw err;
+        }
+      }
       if (res && res.order) upsertOpenOrder(res.order);
       renderAll();
     } catch (err) {
+      revertInputs();
       HV.toast(err.message || 'Không thể cập nhật giảm giá / thuế', 'error');
     }
   }
@@ -1235,8 +1309,29 @@
     e.preventDefault();
     if (!state.activeOrder) return;
     const reason = dom.cancelOrderReason.value.trim() || 'Thu ngân huỷ đơn';
+    const overrideReason = `Huỷ toàn bộ đơn ${state.activeOrder.order_code || ''} — ${reason}`;
+
+    const overridePin = await ensureOverrideIfNeeded(overrideReason);
+    if (overridePin === false) return;
+
+    const sendCancel = async (pinToUse) => {
+      const payload = { reason };
+      if (pinToUse) payload.override_pin = pinToUse;
+      return HV.post(`/api/orders/${state.activeOrder.id}/cancel`, payload);
+    };
+
     try {
-      await HV.post(`/api/orders/${state.activeOrder.id}/cancel`, { reason });
+      try {
+        await sendCancel(overridePin);
+      } catch (err) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overridePin && HV.requestManagerOverride) {
+          const ov = await HV.requestManagerOverride(overrideReason);
+          if (!ov || !ov.ok) return;
+          await sendCancel(ov.pin);
+        } else {
+          throw err;
+        }
+      }
       closeDialog(dom.dlgCancelOrder);
       await loadPosBootstrap();
       HV.toast('Đã huỷ đơn hàng và giải phóng bàn', 'info');
@@ -1326,7 +1421,6 @@
         vat_rate: tot.vat_rate,
         service_rate: tot.service_rate,
         payment_method: state.splitMethod,
-        cashier_name: 'Thu ngân POS',
       });
       closeDialog(dom.dlgSplit);
       await loadPosBootstrap();
@@ -1414,7 +1508,6 @@
 
     const body = {
       payment_method: state.payMethod,
-      cashier_name: 'Thu ngân POS',
       discount_type: tot.discount_type,
       discount_value: tot.discount_value,
       service_rate: tot.service_rate,
@@ -1665,6 +1758,10 @@
         </table>
       `;
     } catch (err) {
+      if (err && err.status === 403) {
+        dom.historyList.innerHTML = '<div class="hv-empty"><strong>Chức năng yêu cầu quyền Quản lý</strong><p>Liên hệ Quản lý để xem lịch sử hoá đơn tổng hợp trong ngày.</p></div>';
+        return;
+      }
       dom.historyList.innerHTML = `<div class="hv-empty">${esc(err.message)}</div>`;
     }
   }
@@ -1863,6 +1960,7 @@
   document.getElementById('btn-pos-shortcuts')?.addEventListener('click', () => togglePosShortcuts(true));
 
   const onPosKeydown = (e) => {
+    if (HV.auth && HV.auth.isAuthModalOpen()) return;
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
     if (e.key === 'F2') {
@@ -2088,117 +2186,122 @@
     }
   });
 
-  /* ---------------- WebSocket Sync ---------------- */
-  loadPosBootstrap();
+  /* ---------------- WebSocket Sync (Auth-Gated) ---------------- */
+  (async function bootPos() {
+    if (HV.auth && typeof HV.auth.requireRole === 'function') {
+      await HV.auth.requireRole(['cashier', 'manager']);
+    }
+    loadPosBootstrap();
 
-  HV.connectWS({
-    onReconnect() {
-      loadPosBootstrap();
-    },
-    handlers: {
-      'tables:updated'(payload) {
-        if (payload && Array.isArray(payload.tables)) {
-          state.tables = payload.tables;
-          renderAll();
-        } else {
-          loadPosBootstrap();
-        }
+    HV.connectWS({
+      onReconnect() {
+        loadPosBootstrap();
       },
-      'menu:updated'(payload) {
-        if (payload && Array.isArray(payload.items)) {
-          state.menu = payload.items;
-          renderMenuCatalog();
-        } else {
-          HV.get('/api/menu')
-            .then((d) => {
-              if (d && Array.isArray(d.items)) {
-                state.menu = d.items;
-                renderMenuCatalog();
-              }
-            })
-            .catch(() => {});
-        }
-      },
-      'order:created'(payload) {
-        if (payload && payload.order) {
-          upsertOpenOrder(payload.order);
-          renderAll();
-        } else {
-          loadPosBootstrap();
-        }
-      },
-      'order:updated'(payload) {
-        if (payload && payload.order) {
-          upsertOpenOrder(payload.order);
-          renderAll();
-        } else {
-          loadPosBootstrap();
-        }
-      },
-      'order:item_status'(payload) {
-        if (payload && payload.order) {
-          upsertOpenOrder(payload.order);
-          renderAll();
-        } else {
-          loadPosBootstrap();
-        }
-      },
-      'alert:created'(payload) {
-        const al = (payload && payload.alert) || payload;
-        if (al && al.id) {
-          const idx = state.alerts.findIndex((x) => Number(x.id) === Number(al.id));
-          if (idx >= 0) state.alerts[idx] = al;
-          else state.alerts.push(al);
-          if (al.type === 'request_bill') HV.playChime('alert');
-          renderAlertsStrip();
-        }
-      },
-      'alert:resolved'(payload) {
-        const al = (payload && payload.alert) || payload;
-        if (al && al.id) {
-          state.alerts = state.alerts.filter((x) => Number(x.id) !== Number(al.id));
-          renderAlertsStrip();
-        } else if (payload && Array.isArray(payload.resolvedAlertIds)) {
-          const set = new Set(payload.resolvedAlertIds.map(Number));
-          state.alerts = state.alerts.filter((x) => !set.has(Number(x.id)));
-          renderAlertsStrip();
-        }
-      },
-      'reservation:created'(payload) {
-        const r = (payload && payload.reservation) || payload;
-        if (r && r.id) {
-          state.reservations.push(r);
-          renderAll();
-        }
-      },
-      'reservation:updated'(payload) {
-        const r = (payload && payload.reservation) || payload;
-        if (r && r.id) {
-          const idx = state.reservations.findIndex((x) => Number(x.id) === Number(r.id));
-          if (idx >= 0) state.reservations[idx] = r;
-          else state.reservations.push(r);
-          renderAll();
-        }
-      },
-      'invoice:paid'(payload) {
-        if (payload && payload.orderId) {
-          if (payload.remainingOrder && payload.remainingOrder.status === 'open') {
-            upsertOpenOrder(payload.remainingOrder);
+      handlers: {
+        'tables:updated'(payload) {
+          if (payload && Array.isArray(payload.tables)) {
+            state.tables = payload.tables;
+            renderAll();
           } else {
-            state.openOrders = state.openOrders.filter(
-              (o) => Number(o.id) !== Number(payload.orderId)
-            );
+            loadPosBootstrap();
           }
-          renderAll();
-        } else {
-          loadPosBootstrap();
-        }
+        },
+        'menu:updated'(payload) {
+          if (payload && Array.isArray(payload.items)) {
+            state.menu = payload.items;
+            renderMenuCatalog();
+          } else {
+            HV.get('/api/menu')
+              .then((d) => {
+                if (d && Array.isArray(d.items)) {
+                  state.menu = d.items;
+                  renderMenuCatalog();
+                }
+              })
+              .catch(() => {});
+          }
+        },
+        'order:created'(payload) {
+          if (payload && payload.order) {
+            upsertOpenOrder(payload.order);
+            renderAll();
+          } else {
+            loadPosBootstrap();
+          }
+        },
+        'order:updated'(payload) {
+          if (payload && payload.order) {
+            upsertOpenOrder(payload.order);
+            renderAll();
+          } else {
+            loadPosBootstrap();
+          }
+        },
+        'order:item_status'(payload) {
+          if (payload && payload.order) {
+            upsertOpenOrder(payload.order);
+            renderAll();
+          } else {
+            loadPosBootstrap();
+          }
+        },
+        'alert:created'(payload) {
+          const al = (payload && payload.alert) || payload;
+          if (al && al.id) {
+            const idx = state.alerts.findIndex((x) => Number(x.id) === Number(al.id));
+            if (idx >= 0) state.alerts[idx] = al;
+            else state.alerts.push(al);
+            if (al.type === 'request_bill') HV.playChime('alert');
+            renderAlertsStrip();
+          }
+        },
+        'alert:resolved'(payload) {
+          const al = (payload && payload.alert) || payload;
+          if (al && al.id) {
+            state.alerts = state.alerts.filter((x) => Number(x.id) !== Number(al.id));
+            renderAlertsStrip();
+          } else if (payload && Array.isArray(payload.resolvedAlertIds)) {
+            const set = new Set(payload.resolvedAlertIds.map(Number));
+            state.alerts = state.alerts.filter((x) => !set.has(Number(x.id)));
+            renderAlertsStrip();
+          }
+        },
+        'reservation:created'(payload) {
+          const r = (payload && payload.reservation) || payload;
+          if (r && r.id) {
+            state.reservations.push(r);
+            renderAll();
+          }
+        },
+        'reservation:updated'(payload) {
+          const r = (payload && payload.reservation) || payload;
+          if (r && r.id) {
+            const idx = state.reservations.findIndex((x) => Number(x.id) === Number(r.id));
+            if (idx >= 0) state.reservations[idx] = r;
+            else state.reservations.push(r);
+            renderAll();
+          }
+        },
+        'invoice:paid'(payload) {
+          if (payload && payload.orderId) {
+            if (payload.remainingOrder && payload.remainingOrder.status === 'open') {
+              upsertOpenOrder(payload.remainingOrder);
+            } else {
+              state.openOrders = state.openOrders.filter(
+                (o) => Number(o.id) !== Number(payload.orderId)
+              );
+            }
+            renderAll();
+          } else {
+            loadPosBootstrap();
+          }
+        },
+        'settings:updated'(payload) {
+          if (payload && payload.settings) {
+            Object.assign(state.settings, payload.settings);
+          }
+        },
       },
-      'settings:updated'(payload) {
-        if (payload && payload.settings) {
-          Object.assign(state.settings, payload.settings);
-        }
-      },
-    },
-  });
+    });
+  })();
 })();

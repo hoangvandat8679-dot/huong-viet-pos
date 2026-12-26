@@ -15,6 +15,7 @@ const { createWsHub } = require('./src/server/ws');
 const { createApiHandler, detectLanIps } = require('./src/server/api');
 const qr = require('./src/server/qr');
 const xlsx = require('./src/server/xlsx');
+const security = require('./src/server/security');
 
 const DEFAULT_ROOT = __dirname;
 
@@ -61,13 +62,15 @@ const NO_CACHE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.webman
 const CLEAN_HTML_ROUTES = Object.freeze({
   '/': { file: 'src/web/storefront/index.html', title: 'Hương Việt', role: 'Trang chủ & Đặt bàn', required: true },
   '/order': { file: 'src/web/storefront/index.html', title: 'Gọi món tại bàn', role: 'QR Table Ordering', required: true },
-  '/kitchen': { file: 'src/web/kitchen/kitchen.html', title: 'Màn hình Bếp (Kitchen KDS)', role: 'Bếp · KDS' },
-  '/bep': { file: 'src/web/kitchen/kitchen.html', title: 'Màn hình Bếp (Kitchen KDS)', role: 'Bếp · KDS' },
-  '/hall': { file: 'src/web/hall/hall.html', title: 'Màn hình Phục vụ (Hall Runner)', role: 'Phục vụ · Hall' },
-  '/pos': { file: 'src/web/pos/pos.html', title: 'Màn hình Thu ngân & Thanh toán (POS)', role: 'Thu ngân · POS' },
-  '/thanh-toan': { file: 'src/web/pos/pos.html', title: 'Màn hình Thu ngân & Thanh toán (POS)', role: 'Thu ngân · POS' },
-  '/admin': { file: 'src/web/admin/admin.html', title: 'Trang Quản trị Hệ thống (Admin)', role: 'Quản trị · Admin' },
-  '/quan-tri': { file: 'src/web/admin/admin.html', title: 'Trang Quản trị Hệ thống (Admin)', role: 'Quản trị · Admin' },
+  '/kitchen': { file: 'src/web/kitchen/kitchen.html', title: 'Màn hình Bếp (Kitchen KDS)', role: 'Bếp · KDS', privatePage: true },
+  '/bep': { file: 'src/web/kitchen/kitchen.html', title: 'Màn hình Bếp (Kitchen KDS)', role: 'Bếp · KDS', privatePage: true },
+  '/hall': { file: 'src/web/hall/hall.html', title: 'Màn hình Phục vụ (Hall Runner)', role: 'Phục vụ · Hall', privatePage: true },
+  '/pos': { file: 'src/web/pos/pos.html', title: 'Màn hình Thu ngân & Thanh toán (POS)', role: 'Thu ngân · POS', privatePage: true },
+  '/thanh-toan': { file: 'src/web/pos/pos.html', title: 'Màn hình Thu ngân & Thanh toán (POS)', role: 'Thu ngân · POS', privatePage: true },
+  '/admin': { file: 'src/web/admin/admin.html', title: 'Trang Quản trị Hệ thống (Admin)', role: 'Quản trị · Admin', privatePage: true },
+  '/quan-tri': { file: 'src/web/admin/admin.html', title: 'Trang Quản trị Hệ thống (Admin)', role: 'Quản trị · Admin', privatePage: true },
+  '/clock': { file: 'src/web/clock/clock.html', title: 'Chấm công nhân viên', role: 'Chấm công · Clock', privatePage: true },
+  '/cham-cong': { file: 'src/web/clock/clock.html', title: 'Chấm công nhân viên', role: 'Chấm công · Clock', privatePage: true },
 });
 
 // Public URL -> internal source path mapping (preserves zero-regression URLs after src/ refactor)
@@ -82,6 +85,8 @@ const CLEAN_ASSET_ROUTES = Object.freeze({
   '/pos.js': 'src/web/pos/pos.js',
   '/admin.css': 'src/web/admin/admin.css',
   '/admin.js': 'src/web/admin/admin.js',
+  '/clock.css': 'src/web/clock/clock.css',
+  '/clock.js': 'src/web/clock/clock.js',
   '/shared/ops.css': 'src/web/shared/ops.css',
   '/shared/client.js': 'src/web/shared/client.js',
 });
@@ -139,6 +144,7 @@ function renderFallbackHtml({ title, role, file }) {
       <a href="/hall">Hall</a>
       <a href="/pos">Thu ngân (POS)</a>
       <a href="/admin">Quản trị</a>
+      <a href="/clock">Chấm công</a>
     </nav>
     <div class="hv-topbar-end">
       <span class="hv-ws-badge is-connecting" id="ws-status" data-hv-ws-status>Đang kết nối…</span>
@@ -165,8 +171,9 @@ function renderFallbackHtml({ title, role, file }) {
 </html>`;
 }
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, securityOpts = { isApi: true }) {
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
+  security.applySecurityHeaders(res, securityOpts);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': body.length,
@@ -176,8 +183,9 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
-function sendPlainError(res, statusCode, message, extraHeaders = {}) {
+function sendPlainError(res, statusCode, message, extraHeaders = {}, securityOpts = {}) {
   const body = Buffer.from(message, 'utf8');
+  security.applySecurityHeaders(res, securityOpts);
   res.writeHead(statusCode, {
     'Content-Type': 'text/plain; charset=utf-8',
     'Content-Length': body.length,
@@ -188,7 +196,12 @@ function sendPlainError(res, statusCode, message, extraHeaders = {}) {
   res.end(body);
 }
 
-async function serveDiskFile(req, res, absPath, { contentTypeOverride, forceNoCache = false } = {}) {
+async function serveDiskFile(
+  req,
+  res,
+  absPath,
+  { contentTypeOverride, forceNoCache = false, isPrivatePage = false } = {}
+) {
   let stat;
   try {
     stat = await fsp.stat(absPath);
@@ -203,6 +216,9 @@ async function serveDiskFile(req, res, absPath, { contentTypeOverride, forceNoCa
   const noCache = forceNoCache || NO_CACHE_EXTS.has(ext);
   const cacheControl = noCache ? 'no-cache' : 'public, max-age=3600';
   const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+  const isHttps = security.isRequestHttps(req);
+
+  security.applySecurityHeaders(res, { isApi: false, isPrivatePage, isHttps });
 
   if (req.headers['if-none-match'] === etag) {
     res.writeHead(304, {
@@ -231,8 +247,11 @@ async function serveDiskFile(req, res, absPath, { contentTypeOverride, forceNoCa
   res.writeHead(200, headers);
   const stream = fs.createReadStream(absPath);
   stream.on('error', () => {
-    if (!res.headersSent) sendPlainError(res, 500, 'Lỗi đọc tệp tin');
-    else res.destroy();
+    if (!res.headersSent) {
+      sendPlainError(res, 500, 'Lỗi đọc tệp tin', {}, { isPrivatePage, isHttps });
+    } else {
+      res.destroy();
+    }
   });
   stream.pipe(res);
   return true;
@@ -286,8 +305,31 @@ function createAppServer(options = {}) {
     seedNow: options.seedNow,
   });
 
+  const verifyUpgrade = (req) => {
+    if (!db || typeof db.getSessionByTokenHash !== 'function') return null;
+    const cookies = security.parseCookies(req.headers && req.headers.cookie);
+    const rawToken = cookies[security.SESSION_COOKIE_NAME];
+    if (!rawToken) return null;
+    const tokenHash = security.hashToken(rawToken);
+    if (!tokenHash) return null;
+    try {
+      const session = db.getSessionByTokenHash(tokenHash);
+      if (!session) return null;
+      if (session.revoked_at) return null;
+      if (session.expires_at && Date.parse(session.expires_at) <= Date.now()) return null;
+      return {
+        staff_id: session.staff_id ?? session.id ?? null,
+        staff_code: session.staff_code || null,
+        role: session.role || null,
+        token_hash: tokenHash,
+      };
+    } catch (_) {
+      return null;
+    }
+  };
+
   const server = http.createServer();
-  const wsHub = createWsHub({ server, path: '/ws', heartbeatMs: 25000 });
+  const wsHub = createWsHub({ server, path: '/ws', heartbeatMs: 25000, verifyUpgrade });
 
   const getPort = () => {
     const addr = server.address();
@@ -301,11 +343,13 @@ function createAppServer(options = {}) {
     wsHub,
     qr,
     xlsx,
+    security,
     getPort,
     rootDir,
   });
 
   server.on('request', async (req, res) => {
+    const isHttps = security.isRequestHttps(req);
     try {
       const rawUrl = req.url || '/';
       const isRawApi = /^\/api(?:[/?#]|$)/.test(rawUrl);
@@ -316,20 +360,25 @@ function createAppServer(options = {}) {
           rawDecoded = decodeURIComponent(rawUrl.split('?')[0]);
         } catch (_) {
           if (isRawApi) {
-            sendJson(res, 400, {
-              ok: false,
-              error: 'Đường dẫn yêu cầu không hợp lệ',
-              code: 'INVALID_URL',
-              details: {},
-            });
+            sendJson(
+              res,
+              400,
+              {
+                ok: false,
+                error: 'Đường dẫn yêu cầu không hợp lệ',
+                code: 'INVALID_URL',
+                details: {},
+              },
+              { isApi: true, isHttps }
+            );
           } else {
-            sendPlainError(res, 400, 'Malformed URI');
+            sendPlainError(res, 400, 'Malformed URI', {}, { isHttps });
           }
           return;
         }
         const rawSegs = rawDecoded.split('/');
         if (rawSegs.includes('..')) {
-          sendPlainError(res, 403, 'Forbidden');
+          sendPlainError(res, 403, 'Forbidden', {}, { isApi: isRawApi, isHttps });
           return;
         }
       }
@@ -339,14 +388,19 @@ function createAppServer(options = {}) {
         parsedUrl = new URL(rawUrl, `http://${req.headers.host || 'localhost'}`);
       } catch (_) {
         if (isRawApi) {
-          sendJson(res, 400, {
-            ok: false,
-            error: 'Đường dẫn yêu cầu không hợp lệ',
-            code: 'INVALID_URL',
-            details: {},
-          });
+          sendJson(
+            res,
+            400,
+            {
+              ok: false,
+              error: 'Đường dẫn yêu cầu không hợp lệ',
+              code: 'INVALID_URL',
+              details: {},
+            },
+            { isApi: true, isHttps }
+          );
         } else {
-          sendPlainError(res, 400, 'Bad Request');
+          sendPlainError(res, 400, 'Bad Request', {}, { isHttps });
         }
         return;
       }
@@ -355,6 +409,7 @@ function createAppServer(options = {}) {
 
       // 1. Mount /api/* REST router (never falls through to static HTML)
       if (pathname === '/api' || pathname.startsWith('/api/')) {
+        security.applySecurityHeaders(res, { isApi: true, isHttps });
         if (req.method === 'OPTIONS') {
           res.writeHead(204, {
             'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
@@ -366,23 +421,29 @@ function createAppServer(options = {}) {
         }
         const handled = await apiHandler(req, res, parsedUrl);
         if (handled === false && !res.headersSent) {
-          sendJson(res, 404, {
-            ok: false,
-            error: `Không tìm thấy API endpoint: ${req.method} ${pathname}`,
-            code: 'API_NOT_FOUND',
-          });
+          sendJson(
+            res,
+            404,
+            {
+              ok: false,
+              error: `Không tìm thấy API endpoint: ${req.method} ${pathname}`,
+              code: 'API_NOT_FOUND',
+            },
+            { isApi: true, isHttps }
+          );
         }
         return;
       }
 
       // 2. Non-API routes only accept GET and HEAD
       if (req.method !== 'GET' && req.method !== 'HEAD') {
-        sendPlainError(res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD' });
+        sendPlainError(res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD' }, { isHttps });
         return;
       }
 
       // 3. /favicon.ico -> 204 No Content (prevents browser 404 console noise)
       if (pathname === '/favicon.ico') {
+        security.applySecurityHeaders(res, { isApi: false, isHttps });
         res.writeHead(204, {
           'Cache-Control': 'public, max-age=86400',
           'X-Content-Type-Options': 'nosniff',
@@ -395,6 +456,12 @@ function createAppServer(options = {}) {
       if (pathname.length > 1 && pathname.endsWith('/')) {
         const trimmed = pathname.replace(/\/+$/, '') || '/';
         if (Object.prototype.hasOwnProperty.call(CLEAN_HTML_ROUTES, trimmed)) {
+          const targetDef = CLEAN_HTML_ROUTES[trimmed];
+          security.applySecurityHeaders(res, {
+            isApi: false,
+            isPrivatePage: Boolean(targetDef.privatePage),
+            isHttps,
+          });
           res.writeHead(302, {
             Location: trimmed + (parsedUrl.search || ''),
             'Cache-Control': 'no-store',
@@ -418,7 +485,7 @@ function createAppServer(options = {}) {
             forceNoCache: true,
           });
         }
-        if (!ok) sendPlainError(res, 404, `Không tìm thấy ${pathname}`);
+        if (!ok) sendPlainError(res, 404, `Không tìm thấy ${pathname}`, {}, { isHttps });
         return;
       }
 
@@ -430,26 +497,29 @@ function createAppServer(options = {}) {
         if (!ok && rootDir !== DEFAULT_ROOT && pathname.startsWith('/shared/')) {
           ok = await serveDiskFile(req, res, path.join(DEFAULT_ROOT, relAsset));
         }
-        if (!ok) sendPlainError(res, 404, 'Not Found');
+        if (!ok) sendPlainError(res, 404, 'Not Found', {}, { isHttps });
         return;
       }
 
       // 6. Clean HTML screen routes (dynamic per-request disk check + Vietnamese fallback)
       if (Object.prototype.hasOwnProperty.call(CLEAN_HTML_ROUTES, pathname)) {
         const routeDef = CLEAN_HTML_ROUTES[pathname];
+        const isPrivatePage = Boolean(routeDef.privatePage);
         const htmlPath = path.join(rootDir, routeDef.file);
         const served = await serveDiskFile(req, res, htmlPath, {
           contentTypeOverride: 'text/html; charset=utf-8',
           forceNoCache: true,
+          isPrivatePage,
         });
         if (served) return;
 
         if (routeDef.required) {
-          sendPlainError(res, 404, `Không tìm thấy ${routeDef.file}`);
+          sendPlainError(res, 404, `Không tìm thấy ${routeDef.file}`, {}, { isPrivatePage, isHttps });
           return;
         }
 
         const fallbackBuf = Buffer.from(renderFallbackHtml(routeDef), 'utf8');
+        security.applySecurityHeaders(res, { isApi: false, isPrivatePage, isHttps });
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Content-Length': fallbackBuf.length,
@@ -465,18 +535,18 @@ function createAppServer(options = {}) {
       try {
         decodedPath = decodeURIComponent(pathname);
       } catch (_) {
-        sendPlainError(res, 400, 'Malformed URI');
+        sendPlainError(res, 400, 'Malformed URI', {}, { isHttps });
         return;
       }
 
       if (decodedPath.includes('\0') || decodedPath.includes('\\')) {
-        sendPlainError(res, 403, 'Forbidden');
+        sendPlainError(res, 403, 'Forbidden', {}, { isHttps });
         return;
       }
 
       const relPosix = decodedPath.replace(/^\/+/, '');
       if (!relPosix || isSensitiveRelativePath(relPosix)) {
-        sendPlainError(res, 403, 'Forbidden');
+        sendPlainError(res, 403, 'Forbidden', {}, { isHttps });
         return;
       }
 
@@ -484,7 +554,7 @@ function createAppServer(options = {}) {
       if (relPosix === 'images' || relPosix.startsWith('images/')) {
         const imagesRel = relPosix.slice('images/'.length);
         if (!imagesRel) {
-          sendPlainError(res, 403, 'Forbidden');
+          sendPlainError(res, 403, 'Forbidden', {}, { isHttps });
           return;
         }
         const imagesDir = path.resolve(rootDir, 'public', 'images');
@@ -492,7 +562,7 @@ function createAppServer(options = {}) {
         try {
           realImagesDir = await fsp.realpath(imagesDir);
         } catch (_) {
-          sendPlainError(res, 404, 'Not Found');
+          sendPlainError(res, 404, 'Not Found', {}, { isHttps });
           return;
         }
         const imgCandidate = path.resolve(imagesDir, imagesRel);
@@ -500,7 +570,7 @@ function createAppServer(options = {}) {
           imgCandidate === imagesDir ||
           !imgCandidate.startsWith(imagesDir + path.sep)
         ) {
-          sendPlainError(res, 403, 'Forbidden');
+          sendPlainError(res, 403, 'Forbidden', {}, { isHttps });
           return;
         }
         let realImgCandidate;
@@ -508,21 +578,21 @@ function createAppServer(options = {}) {
           realImgCandidate = await fsp.realpath(imgCandidate);
         } catch (err) {
           if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
-            sendPlainError(res, 404, 'Not Found');
+            sendPlainError(res, 404, 'Not Found', {}, { isHttps });
             return;
           }
-          sendPlainError(res, 403, 'Forbidden');
+          sendPlainError(res, 403, 'Forbidden', {}, { isHttps });
           return;
         }
         if (
           realImgCandidate === realImagesDir ||
           !realImgCandidate.startsWith(realImagesDir + path.sep)
         ) {
-          sendPlainError(res, 403, 'Forbidden');
+          sendPlainError(res, 403, 'Forbidden', {}, { isHttps });
           return;
         }
         const imgServed = await serveDiskFile(req, res, realImgCandidate);
-        if (!imgServed) sendPlainError(res, 404, 'Not Found');
+        if (!imgServed) sendPlainError(res, 404, 'Not Found', {}, { isHttps });
         return;
       }
 
@@ -532,7 +602,7 @@ function createAppServer(options = {}) {
         candidatePath === rootDir ||
         !candidatePath.startsWith(rootDir + path.sep)
       ) {
-        sendPlainError(res, 403, 'Forbidden');
+        sendPlainError(res, 403, 'Forbidden', {}, { isHttps });
         return;
       }
 
@@ -542,10 +612,10 @@ function createAppServer(options = {}) {
         realCandidate = await fsp.realpath(candidatePath);
       } catch (err) {
         if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
-          sendPlainError(res, 404, 'Not Found');
+          sendPlainError(res, 404, 'Not Found', {}, { isHttps });
           return;
         }
-        sendPlainError(res, 403, 'Forbidden');
+        sendPlainError(res, 403, 'Forbidden', {}, { isHttps });
         return;
       }
 
@@ -553,17 +623,17 @@ function createAppServer(options = {}) {
         realCandidate === realRootDir ||
         !realCandidate.startsWith(realRootDir + path.sep)
       ) {
-        sendPlainError(res, 403, 'Forbidden');
+        sendPlainError(res, 403, 'Forbidden', {}, { isHttps });
         return;
       }
 
       const served = await serveDiskFile(req, res, realCandidate);
       if (!served) {
-        sendPlainError(res, 404, 'Not Found');
+        sendPlainError(res, 404, 'Not Found', {}, { isHttps });
       }
     } catch (_) {
       if (!res.headersSent) {
-        sendPlainError(res, 500, 'Internal Server Error');
+        sendPlainError(res, 500, 'Internal Server Error', {}, { isHttps });
       } else {
         res.destroy();
       }

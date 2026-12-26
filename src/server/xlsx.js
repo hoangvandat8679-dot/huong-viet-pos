@@ -7,6 +7,7 @@
    ========================================================================== */
 
 const zlib = require('node:zlib');
+const { sanitizeSpreadsheetCell } = require('./security');
 
 // Pure-JS IEEE 802.3 CRC-32 fallback ONLY if run on an older Node < 22.2 without zlib.crc32
 let CRC_TABLE = null;
@@ -205,7 +206,9 @@ function buildWorksheetXml(sheet) {
         cellParts.push(`<c r="${ref}"${sAttr} t="n"><v>${toSafeNumber(cell.value)}</v></c>`);
       } else {
         cellParts.push(
-          `<c r="${ref}"${sAttr} t="inlineStr"><is><t xml:space="preserve">${escapeXml(cell.value)}</t></is></c>`
+          `<c r="${ref}"${sAttr} t="inlineStr"><is><t xml:space="preserve">${escapeXml(
+            sanitizeSpreadsheetCell(cell.value)
+          )}</t></is></c>`
         );
       }
     }

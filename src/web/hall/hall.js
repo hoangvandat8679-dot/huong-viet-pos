@@ -555,92 +555,97 @@
     }
   });
 
-  /* ---------------- Real-Time WebSocket Sync ---------------- */
+  /* ---------------- Real-Time WebSocket Sync (Auth-Gated) ---------------- */
   syncSoundButton();
-  loadHallState();
-  HV.startTicker(updateLiveWaitTimers, 1000);
+  (async function bootHall() {
+    if (HV.auth && typeof HV.auth.requireRole === 'function') {
+      await HV.auth.requireRole(['hall', 'cashier', 'manager']);
+    }
+    loadHallState();
+    HV.startTicker(updateLiveWaitTimers, 1000);
 
-  HV.connectWS({
-    onReconnect() {
-      loadHallState();
-    },
-    handlers: {
-      'order:created'(payload) {
-        if (payload && payload.order) {
-          upsertOrder(payload.order);
-          renderQueue();
-        } else {
-          loadHallState();
-        }
+    HV.connectWS({
+      onReconnect() {
+        loadHallState();
       },
-      'order:updated'(payload) {
-        if (payload && payload.order) {
-          upsertOrder(payload.order);
-          renderQueue();
-        } else {
-          loadHallState();
-        }
-      },
-      'order:item_status'(payload) {
-        if (payload && payload.order) {
-          upsertOrder(payload.order);
-          const changed = payload.item || payload.orderItem;
-          if (
-            (changed && changed.status === 'ready_for_hall') ||
-            (Array.isArray(payload.items) && payload.items.some((i) => i.status === 'ready_for_hall'))
-          ) {
-            HV.playChime('ready');
-          }
-          renderQueue();
-        } else {
-          loadHallState();
-        }
-      },
-      'alert:created'(payload) {
-        const al = (payload && payload.alert) || payload;
-        if (al && al.id) {
-          upsertAlert(al);
-          HV.playChime('alert');
-          renderAlerts();
-        } else {
-          loadHallState();
-        }
-      },
-      'alert:resolved'(payload) {
-        const al = (payload && payload.alert) || payload;
-        if (al && al.id) {
-          state.alertsById.delete(Number(al.id));
-          renderAlerts();
-        } else if (payload && Array.isArray(payload.resolvedAlertIds)) {
-          for (const id of payload.resolvedAlertIds) state.alertsById.delete(Number(id));
-          renderAlerts();
-        } else {
-          loadHallState();
-        }
-      },
-      'tables:updated'(payload) {
-        if (payload && Array.isArray(payload.tables)) {
-          applyTables(payload.tables);
-          render();
-        }
-      },
-      'invoice:paid'(payload) {
-        if (payload && payload.orderId) {
-          if (payload.remainingOrder && payload.remainingOrder.status === 'open') {
-            upsertOrder(payload.remainingOrder);
+      handlers: {
+        'order:created'(payload) {
+          if (payload && payload.order) {
+            upsertOrder(payload.order);
+            renderQueue();
           } else {
-            state.ordersById.delete(Number(payload.orderId));
+            loadHallState();
           }
-        }
-        if (payload && payload.table && payload.table.code) {
-          for (const [id, al] of state.alertsById.entries()) {
-            if (String(al.table_code) === String(payload.table.code)) {
-              state.alertsById.delete(id);
+        },
+        'order:updated'(payload) {
+          if (payload && payload.order) {
+            upsertOrder(payload.order);
+            renderQueue();
+          } else {
+            loadHallState();
+          }
+        },
+        'order:item_status'(payload) {
+          if (payload && payload.order) {
+            upsertOrder(payload.order);
+            const changed = payload.item || payload.orderItem;
+            if (
+              (changed && changed.status === 'ready_for_hall') ||
+              (Array.isArray(payload.items) && payload.items.some((i) => i.status === 'ready_for_hall'))
+            ) {
+              HV.playChime('ready');
+            }
+            renderQueue();
+          } else {
+            loadHallState();
+          }
+        },
+        'alert:created'(payload) {
+          const al = (payload && payload.alert) || payload;
+          if (al && al.id) {
+            upsertAlert(al);
+            HV.playChime('alert');
+            renderAlerts();
+          } else {
+            loadHallState();
+          }
+        },
+        'alert:resolved'(payload) {
+          const al = (payload && payload.alert) || payload;
+          if (al && al.id) {
+            state.alertsById.delete(Number(al.id));
+            renderAlerts();
+          } else if (payload && Array.isArray(payload.resolvedAlertIds)) {
+            for (const id of payload.resolvedAlertIds) state.alertsById.delete(Number(id));
+            renderAlerts();
+          } else {
+            loadHallState();
+          }
+        },
+        'tables:updated'(payload) {
+          if (payload && Array.isArray(payload.tables)) {
+            applyTables(payload.tables);
+            render();
+          }
+        },
+        'invoice:paid'(payload) {
+          if (payload && payload.orderId) {
+            if (payload.remainingOrder && payload.remainingOrder.status === 'open') {
+              upsertOrder(payload.remainingOrder);
+            } else {
+              state.ordersById.delete(Number(payload.orderId));
             }
           }
-        }
-        render();
+          if (payload && payload.table && payload.table.code) {
+            for (const [id, al] of state.alertsById.entries()) {
+              if (String(al.table_code) === String(payload.table.code)) {
+                state.alertsById.delete(id);
+              }
+            }
+          }
+          render();
+        },
       },
-    },
-  });
+    });
+  })();
 })();

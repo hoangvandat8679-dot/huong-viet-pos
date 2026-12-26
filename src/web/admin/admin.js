@@ -174,10 +174,17 @@
     custSearch: '',
     custTier: 'all',
 
-    // Staff & Promotions
+    // Staff, Attendance & Promotions
+    staffSubtab: 'list',
     staff: [],
     staffSearch: '',
     staffRole: 'all',
+    attendance: [],
+    attendanceLive: [],
+    attendanceSummary: {},
+    attDate: '',
+    attStaffId: 'all',
+    anomalies: [],
     promotions: [],
 
     // Dialog / Guard state
@@ -285,6 +292,7 @@
       loadCustomers({ silent: true });
     } else if (target === 'staff') {
       loadStaff({ silent: true });
+      loadAttendance({ silent: true });
     } else if (target === 'promos') {
       loadPromotions({ silent: true });
     } else if (target === 'settings') {
@@ -304,7 +312,10 @@
     if ($('inv-pane-ledger')) $('inv-pane-ledger').hidden = state.invSubtab !== 'ledger';
     if ($('inv-pane-shifts')) $('inv-pane-shifts').hidden = state.invSubtab !== 'shifts';
     if ($('inv-pane-audit')) $('inv-pane-audit').hidden = state.invSubtab !== 'audit';
-    if (state.invSubtab === 'audit') loadAuditLogs({ silent: true });
+    if (state.invSubtab === 'audit') {
+      loadAuditLogs({ silent: true });
+      loadAnomalies({ silent: true });
+    }
   }
 
   function switchMenuSubtab(sub) {
@@ -332,6 +343,23 @@
     if ($('crm-pane-cust')) $('crm-pane-cust').hidden = state.crmSubtab !== 'customers';
     if ($('btn-add-reservation')) $('btn-add-reservation').hidden = state.crmSubtab !== 'reservations';
     if ($('btn-add-customer')) $('btn-add-customer').hidden = state.crmSubtab !== 'customers';
+  }
+
+  function switchStaffSubtab(sub) {
+    state.staffSubtab = ['live', 'attendance'].includes(sub) ? sub : 'list';
+    $('subtab-staff-list')?.classList.toggle('is-active', state.staffSubtab === 'list');
+    $('subtab-staff-list')?.setAttribute('aria-selected', state.staffSubtab === 'list' ? 'true' : 'false');
+    $('subtab-staff-live')?.classList.toggle('is-active', state.staffSubtab === 'live');
+    $('subtab-staff-live')?.setAttribute('aria-selected', state.staffSubtab === 'live' ? 'true' : 'false');
+    $('subtab-staff-attendance')?.classList.toggle('is-active', state.staffSubtab === 'attendance');
+    $('subtab-staff-attendance')?.setAttribute('aria-selected', state.staffSubtab === 'attendance' ? 'true' : 'false');
+    if ($('staff-pane-list')) $('staff-pane-list').hidden = state.staffSubtab !== 'list';
+    if ($('staff-pane-live')) $('staff-pane-live').hidden = state.staffSubtab !== 'live';
+    if ($('staff-pane-attendance')) $('staff-pane-attendance').hidden = state.staffSubtab !== 'attendance';
+    if ($('btn-export-payroll-csv')) $('btn-export-payroll-csv').hidden = state.staffSubtab !== 'attendance';
+    if (state.staffSubtab === 'live' || state.staffSubtab === 'attendance') {
+      loadAttendance({ silent: true });
+    }
   }
 
   function updateSidebarBadges() {
@@ -1777,10 +1805,24 @@
     try {
       const res = await HV.get('/api/admin/staff');
       state.staff = Array.isArray(res.staff) ? res.staff : Array.isArray(res.items) ? res.items : [];
+      populateAttStaffFilter();
       renderStaff();
     } catch (err) {
       if (!opts.silent) HV.toast(err.message || 'Không thể tải danh sách nhân viên', 'error');
     }
+  }
+
+  function populateAttStaffFilter() {
+    const sel = $('att-staff-filter');
+    if (!sel) return;
+    const prev = state.attStaffId || 'all';
+    sel.innerHTML =
+      `<option value="all">Tất cả nhân viên</option>` +
+      state.staff
+        .map((s) => `<option value="${esc(s.id)}">${esc(s.staff_code ? `${s.staff_code} · ${s.name}` : s.name)}</option>`)
+        .join('');
+    sel.value = state.staff.some((s) => String(s.id) === String(prev)) ? String(prev) : 'all';
+    state.attStaffId = sel.value;
   }
 
   function renderStaff() {
@@ -1804,7 +1846,7 @@
         if (state.staffRole === 'chef' && s.role !== 'chef' && s.role !== 'kitchen') return false;
         else if (state.staffRole !== 'chef' && s.role !== state.staffRole) return false;
       }
-      if (qFold && !HV.fold(`${s.name} ${s.phone || ''} ${ROLE_LABELS[s.role] || ''}`).includes(qFold)) return false;
+      if (qFold && !HV.fold(`${s.staff_code || ''} ${s.name} ${s.phone || ''} ${ROLE_LABELS[s.role] || ''}`).includes(qFold)) return false;
       return true;
     });
 
@@ -1817,23 +1859,38 @@
       .map((s) => {
         const on = isAvail(s.active);
         const role = s.role || 'hall';
+        const code = s.staff_code || `NV${String(s.id).padStart(2, '0')}`;
+        const defaultPin = isAvail(s.must_change_pin);
+        const locked = s.locked_until && Date.parse(s.locked_until) > Date.now();
         return `
           <tr data-staff-id="${s.id}" class="${on ? '' : 'is-sold-out'}">
+            <td><span class="adm-staff-code-pill">${esc(code)}</span></td>
             <td>
               <div class="adm-avatar-cell">
                 <span class="adm-avatar-circle">${esc(initials(s.name))}</span>
-                <strong>${esc(s.name)}</strong>
+                <div>
+                  <strong>${esc(s.name)}</strong>
+                  <div class="adm-muted-sm hv-num">${esc(s.phone || '—')}${s.salary_note ? ` · ${esc(s.salary_note)}` : ''}</div>
+                </div>
               </div>
             </td>
             <td><span class="adm-role-badge role-${esc(role)}">${esc(ROLE_LABELS[role] || role)}</span></td>
-            <td class="hv-num">${esc(s.phone || '—')}</td>
             <td>${esc(SHIFT_LABELS[s.shift] || s.shift || '—')}</td>
-            <td>${esc(s.salary_note || '—')}</td>
+            <td>
+              ${
+                locked
+                  ? `<span class="adm-status-pill st-danger">Đang khoá PIN</span>`
+                  : defaultPin
+                  ? `<span class="adm-pin-warn-pill">PIN mặc định</span>`
+                  : `<span class="adm-pin-ok-pill">Đã đổi PIN</span>`
+              }
+            </td>
             <td>
               <button type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" data-act="toggle-staff" data-id="${s.id}" class="adm-stock-switch">${on ? 'Đang làm' : 'Tạm nghỉ'}</button>
             </td>
             <td class="is-end">
               <div class="adm-row-actions">
+                <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="reset-pin" data-id="${s.id}">Đặt lại PIN</button>
                 <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-staff" data-id="${s.id}">Sửa</button>
                 <button type="button" class="adm-more-btn" data-act="delete-staff" data-id="${s.id}" aria-label="Xoá ${esc(s.name)}">${icon('trash', 14) || '×'}</button>
               </div>
@@ -1848,8 +1905,14 @@
     state.editingStaff = s;
     $('dlg-staff-title').textContent = s ? `Chỉnh sửa: ${s.name}` : 'Thêm nhân viên mới';
     $('staff-edit-id').value = s ? String(s.id) : '';
+    if ($('staff-code')) {
+      $('staff-code').value = s ? String(s.staff_code || '') : '';
+      $('staff-code').readOnly = Boolean(s);
+    }
+    if ($('staff-pin-wrap')) $('staff-pin-wrap').hidden = Boolean(s);
+    if ($('staff-pin')) $('staff-pin').value = '';
     $('staff-name').value = s ? String(s.name || '') : '';
-    $('staff-role').value = s && s.role ? (s.role === 'kitchen' ? 'chef' : s.role) : 'hall';
+    $('staff-role').value = s && s.role ? s.role : 'hall';
     $('staff-shift').value = s && s.shift ? s.shift : 'morning';
     $('staff-phone').value = s ? String(s.phone || '') : '';
     $('staff-salary-note').value = s ? String(s.salary_note || '') : '';
@@ -1858,6 +1921,8 @@
 
   async function submitStaffForm() {
     const id = $('staff-edit-id').value.trim();
+    const code = ($('staff-code')?.value || '').trim().toUpperCase();
+    const pin = ($('staff-pin')?.value || '').trim();
     const payload = {
       name: $('staff-name').value.trim(),
       role: $('staff-role').value,
@@ -1869,19 +1934,262 @@
       HV.toast('Vui lòng nhập họ tên nhân viên', 'error');
       return;
     }
+    if (!id) {
+      if (!code) {
+        HV.toast('Vui lòng nhập mã nhân viên (ví dụ NV09)', 'error');
+        return;
+      }
+      if (!/^\d{4,8}$/.test(pin)) {
+        HV.toast('Mã PIN khởi tạo phải gồm 4–8 chữ số', 'error');
+        return;
+      }
+      payload.staff_code = code;
+      payload.pin = pin;
+    }
     try {
       if (id) {
         await HV.patch(`/api/admin/staff/${encodeURIComponent(id)}`, payload);
         HV.toast(`Đã cập nhật nhân viên "${payload.name}"`, 'success');
       } else {
         await HV.post('/api/admin/staff', payload);
-        HV.toast(`Đã thêm nhân viên "${payload.name}"`, 'success');
+        HV.toast(`Đã thêm nhân viên "${code} · ${payload.name}"`, 'success');
       }
       closeDialog($('dlg-adm-staff'));
       await loadStaff();
     } catch (err) {
       HV.toast(err.message || 'Không thể lưu thông tin nhân viên', 'error');
     }
+  }
+
+  function openResetPinDialog(s) {
+    if (!s) return;
+    $('reset-pin-staff-id').value = String(s.id);
+    if ($('reset-pin-target')) {
+      $('reset-pin-target').innerHTML = `Nhân viên: <strong>${esc(s.staff_code || `#${s.id}`)} · ${esc(s.name)}</strong> (${esc(ROLE_LABELS[s.role] || s.role)})`;
+    }
+    if ($('reset-pin-value')) $('reset-pin-value').value = '';
+    openDialog($('dlg-adm-reset-pin'));
+    setTimeout(() => $('reset-pin-value')?.focus(), 30);
+  }
+
+  async function submitResetPin() {
+    const id = $('reset-pin-staff-id').value.trim();
+    const pin = ($('reset-pin-value')?.value || '').trim();
+    if (!/^\d{4,8}$/.test(pin)) {
+      HV.toast('Mã PIN mới phải gồm 4–8 chữ số', 'error');
+      return;
+    }
+    try {
+      await HV.patch(`/api/admin/staff/${encodeURIComponent(id)}`, { pin });
+      closeDialog($('dlg-adm-reset-pin'));
+      HV.toast('Đã đặt lại PIN & thu hồi các phiên đăng nhập cũ', 'success');
+      await Promise.all([loadStaff({ silent: true }), loadAnomalies({ silent: true })]);
+    } catch (err) {
+      HV.toast(err.message || 'Không thể đặt lại PIN', 'error');
+    }
+  }
+
+  function fmtMinutes(mins) {
+    const m = Math.max(0, Math.round(num(mins)));
+    if (m === 0) return '0p';
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    if (h === 0) return `${rem}p`;
+    return rem > 0 ? `${h}g ${rem}p` : `${h}g`;
+  }
+
+  function fmtHours(mins) {
+    return `${(Math.max(0, num(mins)) / 60).toFixed(1)}g`;
+  }
+
+  function safeCsvCell(val) {
+    let s = String(val ?? '');
+    if (/^[=+\-@\t\r]/.test(s) && !/^-\d+(\.\d+)?$/.test(s)) s = "'" + s;
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+
+  async function loadAttendance(opts = {}) {
+    try {
+      const params = {};
+      if (state.attDate) params.date = state.attDate;
+      if (state.attStaffId && state.attStaffId !== 'all') params.staff_id = state.attStaffId;
+      const res = await HV.get('/api/admin/attendance', params);
+      state.attendance = Array.isArray(res.items) ? res.items : [];
+      state.attendanceLive = Array.isArray(res.live) ? res.live : state.attendance.filter((r) => r.status === 'working' || r.status === 'on_break');
+      state.attendanceSummary = res.summary || {};
+      renderAttendanceLive();
+      renderAttendanceTable();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải dữ liệu chấm công', 'error');
+    }
+  }
+
+  function renderAttendanceLive() {
+    const grid = $('att-live-grid');
+    if (!grid) return;
+    const live = state.attendanceLive || [];
+    if (!live.length) {
+      grid.innerHTML = `<div class="hv-card hv-empty" style="grid-column:1/-1;padding:28px;text-align:center;">Hiện chưa có nhân viên nào chấm công vào ca.</div>`;
+      return;
+    }
+    grid.innerHTML = live
+      .map((r) => {
+        const isBreak = r.status === 'on_break';
+        const elapsedMin = r.clock_in ? Math.max(0, Math.floor((Date.now() - Date.parse(r.clock_in)) / 60000)) : 0;
+        const longWarn = elapsedMin >= 720;
+        return `
+          <article class="adm-live-card ${isBreak ? 'is-break' : ''}">
+            <div class="adm-live-head">
+              <div class="adm-avatar-cell">
+                <span class="adm-avatar-circle">${esc(initials(r.staff_name))}</span>
+                <div>
+                  <strong>${esc(r.staff_name)}</strong>
+                  <div class="adm-muted-sm hv-num">${esc(r.staff_code || '')} · ${esc(ROLE_LABELS[r.role] || r.role || '')}</div>
+                </div>
+              </div>
+              <span class="adm-status-pill ${isBreak ? 'st-warn' : 'st-ok'}">${isBreak ? 'Nghỉ giữa ca' : 'Đang làm'}</span>
+            </div>
+            <div class="adm-live-meta hv-num">
+              <div>Vào ca: <strong>${esc(r.clock_in ? HV.formatDateTime(r.clock_in) : '—')}</strong></div>
+              <div>Thời lượng: <strong style="color:${longWarn ? 'var(--hv-danger-text)' : 'var(--hv-ink)'}">${esc(fmtMinutes(elapsedMin))}</strong>${longWarn ? ' (quá 12g)' : ''}</div>
+              <div>IP máy chấm: <code>${esc(r.ip_address || '—')}</code></div>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  function renderAttendanceTable() {
+    const tbody = $('att-tbody');
+    const sum = state.attendanceSummary || {};
+    const totalMins = sum.totalMinutes !== undefined
+      ? num(sum.totalMinutes)
+      : num(sum.totalHours) * 60 || state.attendance.reduce((a, r) => a + num(r.worked_minutes), 0);
+    const otMins = sum.overtimeMinutes !== undefined
+      ? num(sum.overtimeMinutes)
+      : num(sum.overtimeHours) * 60 || state.attendance.reduce((a, r) => a + num(r.overtime_minutes), 0);
+
+    if ($('att-kpi-working')) $('att-kpi-working').textContent = String(num(sum.workingCount ?? state.attendanceLive.filter((r) => r.status === 'working').length));
+    if ($('att-kpi-break')) $('att-kpi-break').textContent = String(num(sum.onBreakCount ?? state.attendanceLive.filter((r) => r.status === 'on_break').length));
+    if ($('att-kpi-hours')) $('att-kpi-hours').textContent = fmtHours(totalMins);
+    if ($('att-kpi-ot')) $('att-kpi-ot').textContent = fmtHours(otMins);
+
+    if (!tbody) return;
+    if (!state.attendance.length) {
+      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:24px;" class="hv-muted">Không có bản ghi chấm công khớp bộ lọc.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = state.attendance
+      .map((r) => {
+        const stCls = r.status === 'working' ? 'st-ok' : r.status === 'on_break' ? 'st-warn' : 'st-empty';
+        const stLbl = r.status === 'working' ? 'Đang làm' : r.status === 'on_break' ? 'Nghỉ giữa ca' : 'Đã tan ca';
+        const brkText = r.break_start
+          ? `${String(r.break_start).slice(11, 16)}${r.break_end ? `–${String(r.break_end).slice(11, 16)}` : '…'}`
+          : '—';
+        return `
+          <tr data-att-id="${r.id}">
+            <td>
+              <strong>${esc(r.staff_name)}</strong>
+              <div class="adm-muted-sm hv-num">${esc(r.staff_code || '')} · ${esc(ROLE_LABELS[r.role] || r.role || '')}</div>
+            </td>
+            <td class="hv-num" style="font-size:0.79rem">${esc(r.clock_in ? HV.formatDateTime(r.clock_in) : '—')}</td>
+            <td class="hv-num" style="font-size:0.79rem">${esc(brkText)}</td>
+            <td class="hv-num" style="font-size:0.79rem">${esc(r.clock_out ? HV.formatDateTime(r.clock_out) : '—')}</td>
+            <td class="is-num hv-num"><strong>${esc(fmtMinutes(r.worked_minutes))}</strong></td>
+            <td class="is-num hv-num">${num(r.overtime_minutes) > 0 ? `<span class="adm-status-pill st-warn">${esc(fmtMinutes(r.overtime_minutes))}</span>` : '—'}</td>
+            <td><span class="adm-status-pill ${stCls}">${stLbl}</span></td>
+            <td style="font-size:0.75rem">
+              <div class="hv-num">${esc(r.ip_address || '—')}</div>
+              ${r.adjusted_by_name ? `<div class="adm-muted-sm">Sửa bởi: ${esc(r.adjusted_by_name)}</div>` : ''}
+            </td>
+            <td class="is-end">
+              <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="att-edit" data-id="${r.id}">Điều chỉnh</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  function toDatetimeLocalValue(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function openAttEditDialog(r) {
+    if (!r) return;
+    $('att-edit-id').value = String(r.id);
+    if ($('att-edit-info')) {
+      $('att-edit-info').innerHTML = `<strong>${esc(r.staff_code || '')} · ${esc(r.staff_name)}</strong> (${esc(ROLE_LABELS[r.role] || r.role || '')})`;
+    }
+    if ($('att-edit-in')) $('att-edit-in').value = toDatetimeLocalValue(r.clock_in);
+    if ($('att-edit-out')) $('att-edit-out').value = toDatetimeLocalValue(r.clock_out);
+    if ($('att-edit-status')) $('att-edit-status').value = r.status || 'done';
+    if ($('att-edit-note')) $('att-edit-note').value = '';
+    openDialog($('dlg-adm-att-edit'));
+  }
+
+  async function submitAttEdit() {
+    const id = $('att-edit-id').value.trim();
+    const note = ($('att-edit-note')?.value || '').trim();
+    if (!note) {
+      HV.toast('Vui lòng nhập lý do điều chỉnh chấm công để lưu nhật ký kiểm toán', 'error');
+      return;
+    }
+    const clockInRaw = $('att-edit-in')?.value || '';
+    const clockOutRaw = $('att-edit-out')?.value || '';
+    const payload = {
+      status: $('att-edit-status')?.value || 'done',
+      note,
+    };
+    if (clockInRaw) payload.clock_in = new Date(clockInRaw).toISOString();
+    if (clockOutRaw) payload.clock_out = new Date(clockOutRaw).toISOString();
+    try {
+      await HV.patch(`/api/admin/attendance/${encodeURIComponent(id)}`, payload);
+      closeDialog($('dlg-adm-att-edit'));
+      HV.toast('Đã điều chỉnh chấm công và ghi nhật ký kiểm toán', 'success');
+      await Promise.all([loadAttendance({ silent: true }), loadAuditLogs({ silent: true })]);
+    } catch (err) {
+      HV.toast(err.message || 'Không thể điều chỉnh bản ghi chấm công', 'error');
+    }
+  }
+
+  function exportPayrollCsv() {
+    const rows = [
+      ['Mã NV', 'Họ tên', 'Vai trò', 'Giờ vào ca', 'Bắt đầu nghỉ', 'Kết thúc nghỉ', 'Giờ tan ca', 'Phút công', 'Phút tăng ca', 'Trạng thái', 'IP', 'Người sửa', 'Ghi chú'],
+      ...state.attendance.map((r) => [
+        r.staff_code || '',
+        r.staff_name || '',
+        ROLE_LABELS[r.role] || r.role || '',
+        r.clock_in || '',
+        r.break_start || '',
+        r.break_end || '',
+        r.clock_out || '',
+        num(r.worked_minutes),
+        num(r.overtime_minutes),
+        r.status || '',
+        r.ip_address || '',
+        r.adjusted_by_name || '',
+        r.note || '',
+      ]),
+    ];
+    const csv = '\uFEFF' + rows.map((row) => row.map(safeCsvCell).join(',')).join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `huong-viet-bang-cong-${state.attDate || state.businessDate || 'all'}.csv`;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    HV.toast('Đã xuất bảng công CSV (an toàn công thức Excel)', 'success');
   }
 
   function promptDeleteStaff(s) {
@@ -2549,6 +2857,8 @@
       if (menuSub) switchMenuSubtab(menuSub.dataset.menuSubtab);
       const crmSub = e.target.closest('[data-crm-subtab]');
       if (crmSub) switchCrmSubtab(crmSub.dataset.crmSubtab);
+      const staffSub = e.target.closest('[data-staff-subtab]');
+      if (staffSub) switchStaffSubtab(staffSub.dataset.staffSubtab);
 
       const closeBtn = e.target.closest('[data-close-dialog]');
       if (closeBtn) closeDialog($(closeBtn.getAttribute('data-close-dialog')) || closeBtn.closest('dialog'));
@@ -2915,9 +3225,28 @@
         } catch (err) {
           HV.toast(err.message || 'Không thể cập nhật trạng thái nhân viên', 'error');
         }
-      } else if (btn.dataset.act === 'edit-staff') openStaffDialog(s);
+      } else if (btn.dataset.act === 'reset-pin') openResetPinDialog(s);
+      else if (btn.dataset.act === 'edit-staff') openStaffDialog(s);
       else if (btn.dataset.act === 'delete-staff') promptDeleteStaff(s);
     });
+    $('btn-submit-reset-pin')?.addEventListener('click', submitResetPin);
+    $('btn-refresh-att-live')?.addEventListener('click', () => loadAttendance({ silent: false }));
+    $('btn-refresh-attendance')?.addEventListener('click', () => loadAttendance({ silent: false }));
+    $('att-date-filter')?.addEventListener('change', (e) => { state.attDate = e.target.value; loadAttendance({ silent: true }); });
+    $('btn-att-clear-date')?.addEventListener('click', () => {
+      state.attDate = '';
+      if ($('att-date-filter')) $('att-date-filter').value = '';
+      loadAttendance({ silent: true });
+    });
+    $('att-staff-filter')?.addEventListener('change', (e) => { state.attStaffId = e.target.value; loadAttendance({ silent: true }); });
+    $('att-tbody')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-act="att-edit"]');
+      if (!btn) return;
+      const r = state.attendance.find((x) => String(x.id) === btn.dataset.id);
+      if (r) openAttEditDialog(r);
+    });
+    $('btn-submit-att-edit')?.addEventListener('click', submitAttEdit);
+    $('btn-export-payroll-csv')?.addEventListener('click', exportPayrollCsv);
 
     // Module 7: Promotions
     $('btn-add-promo')?.addEventListener('click', () => openPromoDialog(null));
@@ -3003,8 +3332,12 @@
     $('btn-refresh-health')?.addEventListener('click', () => loadHealth({ silent: false }));
     $('btn-download-backup')?.addEventListener('click', downloadBackupJson);
 
-    // Wave-4: Audit Logs listeners
-    $('btn-refresh-audit')?.addEventListener('click', () => loadAuditLogs({ silent: false }));
+    // Wave-4/5: Audit Logs & Security Anomalies listeners
+    $('btn-refresh-audit')?.addEventListener('click', () => {
+      loadAuditLogs({ silent: false });
+      loadAnomalies({ silent: true });
+    });
+    $('btn-refresh-anomalies')?.addEventListener('click', () => loadAnomalies({ silent: false }));
     $('audit-search')?.addEventListener('input', (e) => { state.auditSearch = e.target.value; renderAuditLogs(); });
     $('audit-action-chips')?.addEventListener('click', (e) => {
       const chip = e.target.closest('[data-audit-cat]');
@@ -3070,6 +3403,18 @@
      13. WAVE-4: AUDIT LOGS, BOM RECIPES & SYSTEM HEALTH / BACKUP
      ======================================================================== */
   const AUDIT_ACTION_META = {
+    'auth.login_ok': { label: 'Đăng nhập', cat: 'auth', cls: 'st-ok' },
+    'auth.login_fail': { label: 'Sai PIN', cat: 'auth', cls: 'st-warn' },
+    'auth.lockout': { label: 'Khoá PIN', cat: 'auth', cls: 'st-danger' },
+    'auth.logout': { label: 'Đăng xuất', cat: 'auth', cls: 'st-empty' },
+    'auth.pin_change': { label: 'Đổi PIN', cat: 'auth', cls: 'st-info' },
+    'auth.pin_reset': { label: 'Đặt lại PIN', cat: 'auth', cls: 'st-warn' },
+    'auth.override': { label: 'Duyệt Override', cat: 'auth', cls: 'st-info' },
+    'attendance.clock_in': { label: 'Vào ca', cat: 'attendance', cls: 'st-ok' },
+    'attendance.break_start': { label: 'Nghỉ giữa ca', cat: 'attendance', cls: 'st-warn' },
+    'attendance.break_end': { label: 'Quay lại ca', cat: 'attendance', cls: 'st-info' },
+    'attendance.clock_out': { label: 'Tan ca', cat: 'attendance', cls: 'st-empty' },
+    'attendance.adjust': { label: 'Sửa chấm công', cat: 'attendance', cls: 'st-warn' },
     'dish.create': { label: 'Thêm món', cat: 'menu', cls: 'st-ok' },
     'dish.update': { label: 'Sửa món', cat: 'menu', cls: 'st-info' },
     'dish.delete': { label: 'Xoá món', cat: 'menu', cls: 'st-danger' },
@@ -3084,9 +3429,60 @@
     'settings.update': { label: 'Đổi cài đặt', cat: 'settings', cls: 'st-info' },
   };
 
+  async function loadAnomalies(opts = {}) {
+    try {
+      const res = await HV.get('/api/admin/security/anomalies');
+      state.anomalies = Array.isArray(res.anomalies)
+        ? res.anomalies
+        : Array.isArray(res.items)
+        ? res.items
+        : [];
+      renderAnomalies();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể quét cảnh báo bảo mật', 'error');
+    }
+  }
+
+  function renderAnomalies() {
+    const listEl = $('audit-anomalies-list');
+    const badge = $('anomaly-count-badge');
+    const items = state.anomalies || [];
+    if (badge) {
+      if (!items.length) {
+        badge.className = 'adm-status-pill st-ok hv-num';
+        badge.textContent = '0 cảnh báo — An toàn';
+      } else {
+        const high = items.filter((a) => a.severity === 'high').length;
+        badge.className = `adm-status-pill ${high > 0 ? 'st-danger' : 'st-warn'} hv-num`;
+        badge.textContent = `${items.length} cảnh báo${high > 0 ? ` (${high} mức Cao)` : ''}`;
+      }
+    }
+    if (!listEl) return;
+    if (!items.length) {
+      listEl.innerHTML = `<div class="adm-muted-sm" style="padding:6px 2px">Hệ thống không phát hiện bất thường (PIN mặc định, khoá brute-force, huỷ đơn cao hoặc lệch két).</div>`;
+      return;
+    }
+    const sevLabel = { high: 'Cao', medium: 'Trung bình', low: 'Thấp' };
+    const sevCls = { high: 'st-danger', medium: 'st-warn', low: 'st-info' };
+    listEl.innerHTML = items
+      .map((a) => {
+        const sev = a.severity === 'high' || a.severity === 'low' ? a.severity : 'medium';
+        return `
+          <div class="adm-anomaly-row is-${sev}">
+            <div style="min-width:0;flex:1 1 260px">
+              <strong style="color:var(--hv-ink);font-size:0.86rem">${esc(a.title || a.type || 'Cảnh báo bảo mật')}</strong>
+              <div class="adm-muted-sm" style="margin-top:2px">${esc(a.detail || a.message || '')}</div>
+            </div>
+            <span class="adm-status-pill ${sevCls[sev]}">${esc(sevLabel[sev])}</span>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
   async function loadAuditLogs(opts = {}) {
     try {
-      const res = await HV.get('/api/admin/audit-logs', { limit: 100 });
+      const res = await HV.get('/api/admin/audit-logs', { limit: 150 });
       state.auditLogs = Array.isArray(res.items) ? res.items : [];
       renderAuditLogs();
     } catch (err) {
@@ -3101,23 +3497,36 @@
     const list = state.auditLogs.filter((lg) => {
       const meta = AUDIT_ACTION_META[lg.action] || { label: lg.action, cat: 'other', cls: 'st-empty' };
       if (state.auditFilter !== 'all' && meta.cat !== state.auditFilter) return false;
-      if (qFold && !HV.fold(`${lg.actor || ''} ${lg.action || ''} ${meta.label} ${lg.entity_type || ''} ${lg.entity_id || ''} ${lg.detail || ''}`).includes(qFold)) {
+      if (
+        qFold &&
+        !HV.fold(
+          `${lg.actor || ''} ${lg.actor_code || ''} ${lg.actor_name || ''} ${lg.authorizer_name || ''} ${lg.ip_address || ''} ${lg.action || ''} ${meta.label} ${lg.entity_type || ''} ${lg.entity_id || ''} ${lg.detail || ''}`
+        ).includes(qFold)
+      ) {
         return false;
       }
       return true;
     });
     if (list.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:24px;" class="hv-muted">Chưa có nhật ký hoạt động khớp bộ lọc.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;" class="hv-muted">Chưa có nhật ký hoạt động khớp bộ lọc.</td></tr>`;
       return;
     }
     tbody.innerHTML = list
       .map((lg) => {
         const meta = AUDIT_ACTION_META[lg.action] || { label: lg.action || 'Thao tác', cls: 'st-empty' };
         const ent = [lg.entity_type, lg.entity_id].filter(Boolean).join(' #');
+        const actorDisplay = lg.actor_code
+          ? `${lg.actor_code} · ${lg.actor_name || lg.actor || ''}`
+          : lg.actor_name || lg.actor || 'Hệ thống';
+        const authDisplay = lg.authorizer_name
+          ? `<span class="adm-status-pill st-info">${esc(lg.authorizer_name)}</span>`
+          : '<span class="adm-muted-sm">—</span>';
         return `
           <tr>
             <td class="hv-num" style="font-size:0.78rem;white-space:nowrap">${esc(HV.formatDateTime(lg.created_at))}</td>
-            <td><strong>${esc(lg.actor || 'Hệ thống')}</strong></td>
+            <td><strong>${esc(actorDisplay)}</strong>${lg.actor_role ? `<div class="adm-muted-sm">${esc(ROLE_LABELS[lg.actor_role] || lg.actor_role)}</div>` : ''}</td>
+            <td>${authDisplay}</td>
+            <td class="hv-num" style="font-size:0.76rem"><code>${esc(lg.ip_address || '—')}</code></td>
             <td><span class="adm-status-pill ${meta.cls}">${esc(meta.label)}</span></td>
             <td class="hv-num" style="font-size:0.78rem">${esc(ent || '—')}</td>
             <td style="font-size:0.82rem">${esc(lg.detail || '—')}</td>
@@ -3395,6 +3804,17 @@
       if (qTab && ALL_TABS.includes(qTab)) switchTab(qTab);
     } catch (_) {}
 
+    // Enforce RBAC Manager PIN gate before fetching /api/admin/*
+    if (HV.auth && typeof HV.auth.requireRole === 'function') {
+      try {
+        const staff = await HV.auth.requireRole(['manager']);
+        if (!staff) return;
+      } catch (err) {
+        HV.toast(err.message || 'Cần đăng nhập tài khoản Quản lý để truy cập', 'error');
+        return;
+      }
+    }
+
     try {
       const boot = await HV.get('/api/bootstrap');
       state.settings = boot.settings || {};
@@ -3417,6 +3837,7 @@
         loadStoreSettings({ silent: true }),
         loadRecipes({ silent: true }),
         loadHealth({ silent: true }),
+        loadAnomalies({ silent: true }),
       ]);
       updateSidebarBadges();
     } catch (err) {

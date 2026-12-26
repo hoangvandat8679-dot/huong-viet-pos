@@ -9,6 +9,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { normalizeAllergens } = require('./modifiers');
+const { hashPin } = require('./security');
 
 const DEFAULT_SETTINGS = Object.freeze({
   qr_base_url: '',
@@ -627,15 +628,110 @@ const SEED_INGREDIENTS = Object.freeze([
 ]);
 
 const SEED_STAFF = Object.freeze([
-  { name: 'Nguyễn Hoàng Nam', role: 'manager', phone: '0901 234 501', shift: 'full', salary_note: '18.000.000đ/tháng', active: 1 },
-  { name: 'Trần Thị Lan', role: 'cashier', phone: '0902 345 602', shift: 'morning', salary_note: '9.500.000đ/tháng', active: 1 },
-  { name: 'Lê Minh Quân', role: 'cashier', phone: '0903 456 703', shift: 'evening', salary_note: '9.500.000đ/tháng', active: 1 },
-  { name: 'Phạm Quốc Hùng', role: 'chef', phone: '0904 567 804', shift: 'full', salary_note: '22.000.000đ/tháng', active: 1 },
-  { name: 'Vũ Đức Anh', role: 'kitchen', phone: '0905 678 905', shift: 'morning', salary_note: '11.000.000đ/tháng', active: 1 },
-  { name: 'Hoàng Thị Mai', role: 'kitchen', phone: '0906 789 006', shift: 'afternoon', salary_note: '10.500.000đ/tháng', active: 1 },
-  { name: 'Đặng Thảo Vy', role: 'hall', phone: '0907 890 107', shift: 'morning', salary_note: '8.500.000đ/tháng', active: 1 },
-  { name: 'Bùi Tuấn Kiệt', role: 'hall', phone: '0908 901 208', shift: 'evening', salary_note: '8.500.000đ/tháng', active: 1 },
+  { staff_code: 'NV01', demo_pin: '123456', name: 'Nguyễn Minh Anh', role: 'manager', phone: '0901 234 501', shift: 'full', salary_note: '18.000.000đ/tháng', active: 1 },
+  { staff_code: 'NV02', demo_pin: '234567', name: 'Trần Thu Hà', role: 'cashier', phone: '0902 345 602', shift: 'morning', salary_note: '9.500.000đ/tháng', active: 1 },
+  { staff_code: 'NV03', demo_pin: '345678', name: 'Lê Hoàng Nam', role: 'chef', phone: '0904 567 804', shift: 'full', salary_note: '22.000.000đ/tháng', active: 1 },
+  { staff_code: 'NV04', demo_pin: '456789', name: 'Phạm Gia Huy', role: 'kitchen', phone: '0905 678 905', shift: 'morning', salary_note: '11.000.000đ/tháng', active: 1 },
+  { staff_code: 'NV05', demo_pin: '567890', name: 'Vũ Ngọc Lan', role: 'hall', phone: '0907 890 107', shift: 'morning', salary_note: '8.500.000đ/tháng', active: 1 },
+  { staff_code: 'NV06', demo_pin: '678901', name: 'Lê Minh Quân', role: 'cashier', phone: '0903 456 703', shift: 'evening', salary_note: '9.500.000đ/tháng', active: 1 },
+  { staff_code: 'NV07', demo_pin: '789012', name: 'Hoàng Thị Mai', role: 'kitchen', phone: '0906 789 006', shift: 'afternoon', salary_note: '10.500.000đ/tháng', active: 1 },
+  { staff_code: 'NV08', demo_pin: '890123', name: 'Bùi Tuấn Kiệt', role: 'hall', phone: '0908 901 208', shift: 'evening', salary_note: '8.500.000đ/tháng', active: 1 },
 ]);
+
+const DEMO_STAFF_PINS = Object.freeze(
+  SEED_STAFF.reduce((acc, s) => {
+    acc[s.staff_code] = s.demo_pin;
+    return acc;
+  }, {})
+);
+
+function sanitizeStaff(row) {
+  if (!row) return null;
+  const { pin_hash: _ph, pin_salt: _ps, ...safe } = row;
+  return {
+    ...safe,
+    staff_code: String(safe.staff_code || `NV${String(safe.id || 0).padStart(2, '0')}`).toUpperCase(),
+    must_change_pin: Number(safe.must_change_pin) ? 1 : 0,
+    failed_attempts: Math.max(0, Math.round(Number(safe.failed_attempts) || 0)),
+    locked_until: safe.locked_until || null,
+    active: Number(safe.active) ? 1 : 0,
+  };
+}
+
+function calcAttendanceMinutes({ clock_in, break_start = null, break_end = null, clock_out = null } = {}) {
+  const startMs = Date.parse(clock_in || '');
+  const endMs = clock_out ? Date.parse(clock_out) : Date.now();
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return { worked_minutes: 0, overtime_minutes: 0 };
+  }
+  let grossMin = (endMs - startMs) / 60000;
+  if (break_start) {
+    const bStart = Date.parse(break_start);
+    const bEnd = break_end ? Date.parse(break_end) : endMs;
+    if (Number.isFinite(bStart) && Number.isFinite(bEnd) && bEnd > bStart) {
+      grossMin -= (Math.min(bEnd, endMs) - Math.max(bStart, startMs)) / 60000;
+    }
+  }
+  const worked_minutes = Math.max(0, Math.round(grossMin));
+  const overtime_minutes = Math.max(0, worked_minutes - 480);
+  return { worked_minutes, overtime_minutes };
+}
+
+function buildInitialAttendance(staffRows = [], seedNow = new Date()) {
+  const nowDate = seedNow instanceof Date ? seedNow : new Date(seedNow);
+  const nowMs = nowDate.getTime();
+  const clk = getBusinessClock(nowDate);
+  const curY = parseInt(clk.business_year, 10);
+  const curM = parseInt(clk.business_month.slice(5, 7), 10);
+  const curD = parseInt(clk.business_date.slice(8, 10), 10);
+  const todayStartMs = vnLocalToUtcMs(curY, curM, curD, 0, 0, 0);
+  const ydayStartMs = todayStartMs - 86400 * 1000;
+  const byCode = new Map(staffRows.map((s) => [String(s.staff_code).toUpperCase(), s]));
+  const pick = (code) => byCode.get(code) || null;
+  const out = [];
+  const defs = [
+    // 3 yesterday completed shifts
+    { code: 'NV01', shift_label: 'Full', inMs: ydayStartMs + 8 * 3600000, bsMs: ydayStartMs + 13 * 3600000, beMs: ydayStartMs + 13.5 * 3600000, outMs: ydayStartMs + 17 * 3600000, status: 'done', note: 'Hoàn tất ca ngày hôm qua', ip: '192.168.1.10' },
+    { code: 'NV02', shift_label: 'Ca sáng', inMs: ydayStartMs + 7 * 3600000, bsMs: null, beMs: null, outMs: ydayStartMs + 15 * 3600000, status: 'done', note: '', ip: '192.168.1.12' },
+    { code: 'NV06', shift_label: 'Ca tối', inMs: ydayStartMs + 14 * 3600000, bsMs: null, beMs: null, outMs: ydayStartMs + 22.75 * 3600000, status: 'done', note: 'Tăng ca dọn quầy cuối ngày', ip: '192.168.1.12' },
+    // 3 today active working shifts
+    { code: 'NV01', shift_label: 'Full', inMs: Math.min(nowMs - 4 * 3600000, todayStartMs + 8 * 3600000), bsMs: null, beMs: null, outMs: null, status: 'working', note: '', ip: '192.168.1.10' },
+    { code: 'NV02', shift_label: 'Ca sáng', inMs: Math.min(nowMs - 3 * 3600000, todayStartMs + 7.5 * 3600000), bsMs: null, beMs: null, outMs: null, status: 'working', note: '', ip: '192.168.1.12' },
+    { code: 'NV04', shift_label: 'Ca sáng', inMs: Math.min(nowMs - 2.5 * 3600000, todayStartMs + 8.25 * 3600000), bsMs: null, beMs: null, outMs: null, status: 'working', note: 'Chuẩn bị nước dùng phở', ip: '192.168.1.15' },
+  ];
+  for (const d of defs) {
+    const s = pick(d.code);
+    if (!s) continue;
+    const clock_in = new Date(d.inMs).toISOString();
+    const break_start = d.bsMs ? new Date(d.bsMs).toISOString() : null;
+    const break_end = d.beMs ? new Date(d.beMs).toISOString() : null;
+    const clock_out = d.outMs ? new Date(d.outMs).toISOString() : null;
+    const mins = d.status === 'done'
+      ? calcAttendanceMinutes({ clock_in, break_start, break_end, clock_out })
+      : { worked_minutes: 0, overtime_minutes: 0 };
+    out.push({
+      staff_id: s.id,
+      staff_code: s.staff_code,
+      staff_name: s.name,
+      role: s.role,
+      shift_label: d.shift_label,
+      clock_in,
+      break_start,
+      break_end,
+      clock_out,
+      worked_minutes: mins.worked_minutes,
+      overtime_minutes: mins.overtime_minutes,
+      ip_address: d.ip,
+      status: d.status,
+      note: d.note,
+      adjusted_by_id: null,
+      adjusted_by_name: null,
+      created_at: clock_in,
+      updated_at: clock_out || clock_in,
+    });
+  }
+  return out;
+}
 
 const SEED_CUSTOMERS = Object.freeze([
   { name: 'Nguyễn Minh Châu', phone: '0912 101 201', visits: 18, total_spent: 5420000, points: 542, tier: 'vip', favorite_dish: 'Phở bò tái', notes: 'Ưa bàn sân vườn yên tĩnh' },
@@ -1056,12 +1152,52 @@ CREATE TABLE IF NOT EXISTS inventory_logs (
 
 CREATE TABLE IF NOT EXISTS staff (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  staff_code TEXT UNIQUE,
   name TEXT NOT NULL CHECK (length(trim(name)) > 0),
   role TEXT NOT NULL DEFAULT 'hall' CHECK (role IN ('manager', 'cashier', 'chef', 'kitchen', 'hall')),
   phone TEXT NOT NULL DEFAULT '',
   shift TEXT NOT NULL DEFAULT 'morning' CHECK (shift IN ('morning', 'afternoon', 'evening', 'full')),
   salary_note TEXT NOT NULL DEFAULT '',
+  pin_hash TEXT DEFAULT NULL,
+  pin_salt TEXT DEFAULT NULL,
+  must_change_pin INTEGER NOT NULL DEFAULT 1 CHECK (must_change_pin IN (0, 1)),
+  failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
+  locked_until TEXT DEFAULT NULL,
   active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS staff_sessions (
+  token_hash TEXT PRIMARY KEY,
+  staff_id INTEGER NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+  staff_code TEXT NOT NULL,
+  role TEXT NOT NULL,
+  ip_address TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT DEFAULT NULL
+);
+
+CREATE TABLE IF NOT EXISTS attendance_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  staff_id INTEGER NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+  staff_code TEXT NOT NULL,
+  staff_name TEXT NOT NULL,
+  role TEXT NOT NULL,
+  shift_label TEXT NOT NULL DEFAULT '',
+  clock_in TEXT NOT NULL,
+  break_start TEXT DEFAULT NULL,
+  break_end TEXT DEFAULT NULL,
+  clock_out TEXT DEFAULT NULL,
+  worked_minutes INTEGER NOT NULL DEFAULT 0,
+  overtime_minutes INTEGER NOT NULL DEFAULT 0,
+  ip_address TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'working' CHECK (status IN ('working', 'on_break', 'done')),
+  note TEXT NOT NULL DEFAULT '',
+  adjusted_by_id INTEGER DEFAULT NULL,
+  adjusted_by_name TEXT DEFAULT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
@@ -1097,6 +1233,8 @@ CREATE TABLE IF NOT EXISTS promotions (
 
 CREATE TABLE IF NOT EXISTS shifts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  staff_id INTEGER DEFAULT NULL,
+  staff_code TEXT DEFAULT NULL,
   cashier_name TEXT NOT NULL DEFAULT 'Thu ngân',
   shift_label TEXT NOT NULL DEFAULT 'Ca sáng',
   opening_cash INTEGER NOT NULL DEFAULT 0 CHECK (opening_cash >= 0),
@@ -1123,6 +1261,9 @@ CREATE TABLE IF NOT EXISTS modifier_overrides (
 CREATE INDEX IF NOT EXISTS idx_ingredients_active ON ingredients(active, category, name);
 CREATE INDEX IF NOT EXISTS idx_inv_logs_ing ON inventory_logs(ingredient_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_staff_role ON staff(active, role);
+CREATE INDEX IF NOT EXISTS idx_sessions_staff ON staff_sessions(staff_id, revoked_at);
+CREATE INDEX IF NOT EXISTS idx_att_staff ON attendance_logs(staff_id, clock_in DESC);
+CREATE INDEX IF NOT EXISTS idx_att_status ON attendance_logs(status, clock_in DESC);
 CREATE INDEX IF NOT EXISTS idx_customers_tier ON customers(tier, total_spent DESC);
 CREATE INDEX IF NOT EXISTS idx_promotions_active ON promotions(active, code);
 CREATE INDEX IF NOT EXISTS idx_shifts_status ON shifts(status, opened_at DESC);
@@ -1137,7 +1278,14 @@ CREATE TABLE IF NOT EXISTS dish_recipes (
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  actor TEXT NOT NULL DEFAULT 'Quản lý',
+  actor TEXT NOT NULL DEFAULT 'Hệ thống',
+  actor_id INTEGER DEFAULT NULL,
+  actor_code TEXT NOT NULL DEFAULT '',
+  actor_name TEXT NOT NULL DEFAULT '',
+  actor_role TEXT NOT NULL DEFAULT '',
+  authorizer_id INTEGER DEFAULT NULL,
+  authorizer_name TEXT NOT NULL DEFAULT '',
+  ip_address TEXT NOT NULL DEFAULT '',
   action TEXT NOT NULL,
   entity_type TEXT NOT NULL DEFAULT '',
   entity_id TEXT NOT NULL DEFAULT '',
@@ -1148,6 +1296,18 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 CREATE INDEX IF NOT EXISTS idx_recipes_dish ON dish_recipes(dish_id);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action);
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_no_update
+BEFORE UPDATE ON audit_logs
+BEGIN
+  SELECT RAISE(ABORT, 'audit_logs is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_no_delete
+BEFORE DELETE ON audit_logs
+BEGIN
+  SELECT RAISE(ABORT, 'audit_logs is append-only');
+END;
 `;
 
 function sqlVal(v) {
@@ -1280,6 +1440,62 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     if (!cols.includes('allergens')) {
       rawDb.exec("ALTER TABLE order_items ADD COLUMN allergens TEXT NOT NULL DEFAULT '[]'");
     }
+  } catch (_) {}
+  try {
+    const sCols = rawDb.prepare("PRAGMA table_info('staff')").all().map((c) => c.name);
+    if (!sCols.includes('staff_code')) rawDb.exec('ALTER TABLE staff ADD COLUMN staff_code TEXT');
+    if (!sCols.includes('pin_hash')) rawDb.exec('ALTER TABLE staff ADD COLUMN pin_hash TEXT DEFAULT NULL');
+    if (!sCols.includes('pin_salt')) rawDb.exec('ALTER TABLE staff ADD COLUMN pin_salt TEXT DEFAULT NULL');
+    if (!sCols.includes('must_change_pin')) rawDb.exec('ALTER TABLE staff ADD COLUMN must_change_pin INTEGER NOT NULL DEFAULT 1');
+    if (!sCols.includes('failed_attempts')) rawDb.exec('ALTER TABLE staff ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0');
+    if (!sCols.includes('locked_until')) rawDb.exec('ALTER TABLE staff ADD COLUMN locked_until TEXT DEFAULT NULL');
+    const existingStaff = rawDb.prepare('SELECT id, staff_code, pin_hash FROM staff ORDER BY id ASC').all();
+    const usedCodes = new Set(existingStaff.map((x) => String(x.staff_code || '').toUpperCase()).filter(Boolean));
+    const updStaffAuth = rawDb.prepare(
+      'UPDATE staff SET staff_code = ?, pin_hash = ?, pin_salt = ?, must_change_pin = 1 WHERE id = ?'
+    );
+    const updStaffPin = rawDb.prepare(
+      'UPDATE staff SET pin_hash = ?, pin_salt = ?, must_change_pin = 1 WHERE id = ?'
+    );
+    for (let i = 0; i < existingStaff.length; i++) {
+      const row = existingStaff[i];
+      let code = row.staff_code ? String(row.staff_code).toUpperCase() : '';
+      if (!code) {
+        let seq = i + 1;
+        while (usedCodes.has(`NV${String(seq).padStart(2, '0')}`)) seq++;
+        code = `NV${String(seq).padStart(2, '0')}`;
+        usedCodes.add(code);
+      }
+      if (!row.pin_hash || !row.staff_code) {
+        const demoPin = DEMO_STAFF_PINS[code] || String(100000 + ((row.id * 7919) % 899999));
+        const { hash, salt } = hashPin(demoPin);
+        if (!row.staff_code) {
+          updStaffAuth.run(code, hash, salt, row.id);
+        } else {
+          updStaffPin.run(hash, salt, row.id);
+        }
+      }
+    }
+    rawDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_code ON staff(staff_code)');
+  } catch (_) {}
+  try {
+    const shCols = rawDb.prepare("PRAGMA table_info('shifts')").all().map((c) => c.name);
+    if (!shCols.includes('staff_id')) rawDb.exec('ALTER TABLE shifts ADD COLUMN staff_id INTEGER DEFAULT NULL');
+    if (!shCols.includes('staff_code')) rawDb.exec('ALTER TABLE shifts ADD COLUMN staff_code TEXT DEFAULT NULL');
+  } catch (_) {}
+  try {
+    const aCols = rawDb.prepare("PRAGMA table_info('audit_logs')").all().map((c) => c.name);
+    if (!aCols.includes('actor_id')) rawDb.exec('ALTER TABLE audit_logs ADD COLUMN actor_id INTEGER DEFAULT NULL');
+    if (!aCols.includes('actor_code')) rawDb.exec("ALTER TABLE audit_logs ADD COLUMN actor_code TEXT NOT NULL DEFAULT ''");
+    if (!aCols.includes('actor_name')) rawDb.exec("ALTER TABLE audit_logs ADD COLUMN actor_name TEXT NOT NULL DEFAULT ''");
+    if (!aCols.includes('actor_role')) rawDb.exec("ALTER TABLE audit_logs ADD COLUMN actor_role TEXT NOT NULL DEFAULT ''");
+    if (!aCols.includes('authorizer_id')) rawDb.exec('ALTER TABLE audit_logs ADD COLUMN authorizer_id INTEGER DEFAULT NULL');
+    if (!aCols.includes('authorizer_name')) rawDb.exec("ALTER TABLE audit_logs ADD COLUMN authorizer_name TEXT NOT NULL DEFAULT ''");
+    if (!aCols.includes('ip_address')) rawDb.exec("ALTER TABLE audit_logs ADD COLUMN ip_address TEXT NOT NULL DEFAULT ''");
+    rawDb.exec(`
+      CREATE TRIGGER IF NOT EXISTS trg_audit_no_update BEFORE UPDATE ON audit_logs BEGIN SELECT RAISE(ABORT, 'audit_logs is append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS trg_audit_no_delete BEFORE DELETE ON audit_logs BEGIN SELECT RAISE(ABORT, 'audit_logs is append-only'); END;
+    `);
   } catch (_) {}
 
   let txDepth = 0;
@@ -2362,7 +2578,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
 
   // --- Staff ---
   function listStaff({ role = '', active = '', q = '' } = {}) {
-    const all = allStmt('SELECT * FROM staff ORDER BY active DESC, id ASC');
+    const all = allStmt('SELECT * FROM staff ORDER BY active DESC, id ASC').map(sanitizeStaff);
     const byShift = { morning: 0, afternoon: 0, evening: 0, full: 0 };
     let activeCount = 0;
     for (const s of all) {
@@ -2377,24 +2593,55 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       if (rFilter && rFilter !== 'all' && s.role !== rFilter) return false;
       if (active === '1' && s.active !== 1) return false;
       if (active === '0' && s.active !== 0) return false;
-      if (qFold && !foldVi(`${s.name} ${s.phone} ${s.role}`).includes(qFold)) return false;
+      if (qFold && !foldVi(`${s.staff_code} ${s.name} ${s.phone} ${s.role}`).includes(qFold)) return false;
       return true;
     });
     return { items, summary: { totalCount: all.length, activeCount, byShift } };
   }
 
-  function getStaffById(id) {
+  function getStaffAuthById(id) {
     return normRow(getStmt('SELECT * FROM staff WHERE id = ?', Number(id)));
   }
 
+  function getStaffAuthByCode(staffCode) {
+    const code = String(staffCode || '').trim().toUpperCase();
+    if (!code) return null;
+    return normRow(getStmt('SELECT * FROM staff WHERE upper(staff_code) = ?', code));
+  }
+
+  function listManagerAuthRows() {
+    return allStmt("SELECT * FROM staff WHERE active = 1 AND role IN ('manager', 'admin') ORDER BY id ASC");
+  }
+
+  function getStaffById(id) {
+    return sanitizeStaff(getStaffAuthById(id));
+  }
+
+  function nextStaffCode() {
+    const rows = allStmt('SELECT staff_code FROM staff');
+    const used = new Set(rows.map((r) => String(r.staff_code || '').toUpperCase()));
+    let n = 1;
+    while (used.has(`NV${String(n).padStart(2, '0')}`)) n++;
+    return `NV${String(n).padStart(2, '0')}`;
+  }
+
   function insertStaff(data, nowIso = new Date().toISOString()) {
+    const staff_code = String(data.staff_code || nextStaffCode()).trim().toUpperCase();
+    const rawPin = data.pin || data.demo_pin || DEMO_STAFF_PINS[staff_code] || '123456';
+    const hashed = data.pin_hash && data.pin_salt
+      ? { hash: data.pin_hash, salt: data.pin_salt }
+      : hashPin(rawPin);
     const info = runStmt(
-      'INSERT INTO staff (name, role, phone, shift, salary_note, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO staff (staff_code, name, role, phone, shift, salary_note, pin_hash, pin_salt, must_change_pin, failed_attempts, locked_until, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)',
+      staff_code,
       String(data.name).trim(),
       String(data.role || 'hall'),
       String(data.phone || '').trim(),
       String(data.shift || 'morning'),
       String(data.salary_note || '').trim(),
+      hashed.hash,
+      hashed.salt,
+      data.must_change_pin === undefined ? 1 : data.must_change_pin ? 1 : 0,
       data.active === undefined ? 1 : data.active ? 1 : 0,
       nowIso,
       nowIso
@@ -2403,15 +2650,19 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
   }
 
   function updateStaff(id, patch, nowIso = new Date().toISOString()) {
-    const existing = getStaffById(id);
+    const existing = getStaffAuthById(id);
     if (!existing) return null;
-    const allowed = ['name', 'role', 'phone', 'shift', 'salary_note', 'active'];
+    const allowed = ['staff_code', 'name', 'role', 'phone', 'shift', 'salary_note', 'active', 'must_change_pin', 'failed_attempts', 'locked_until'];
     const sets = [];
     const vals = [];
     for (const col of allowed) {
       if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
         sets.push(`${col} = ?`);
-        vals.push(col === 'active' ? (patch[col] ? 1 : 0) : String(patch[col] ?? '').trim());
+        if (col === 'active' || col === 'must_change_pin') vals.push(patch[col] ? 1 : 0);
+        else if (col === 'failed_attempts') vals.push(Math.max(0, Math.round(Number(patch[col]) || 0)));
+        else if (col === 'locked_until') vals.push(patch[col] ? String(patch[col]) : null);
+        else if (col === 'staff_code') vals.push(String(patch[col]).trim().toUpperCase());
+        else vals.push(String(patch[col] ?? '').trim());
       }
     }
     sets.push('updated_at = ?');
@@ -2420,9 +2671,196 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     return getStaffById(id);
   }
 
+  function recordStaffLoginFailure(id, { maxAttempts = 5, lockMs = 5 * 60 * 1000, nowIso = new Date().toISOString() } = {}) {
+    const existing = getStaffAuthById(id);
+    if (!existing) return null;
+    const attempts = (Number(existing.failed_attempts) || 0) + 1;
+    const locked = attempts >= maxAttempts;
+    const locked_until = locked ? new Date(Date.parse(nowIso) + lockMs).toISOString() : null;
+    runStmt(
+      'UPDATE staff SET failed_attempts = ?, locked_until = ?, updated_at = ? WHERE id = ?',
+      attempts,
+      locked_until,
+      nowIso,
+      Number(id)
+    );
+    return { failed_attempts: attempts, locked_until, locked };
+  }
+
+  function resetStaffLoginFailures(id, nowIso = new Date().toISOString()) {
+    runStmt(
+      'UPDATE staff SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = ?',
+      nowIso,
+      Number(id)
+    );
+    return getStaffById(id);
+  }
+
+  function updateStaffPin(id, { pin_hash, pin_salt, must_change_pin = 0 }, nowIso = new Date().toISOString()) {
+    runStmt(
+      'UPDATE staff SET pin_hash = ?, pin_salt = ?, must_change_pin = ?, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = ?',
+      String(pin_hash),
+      String(pin_salt),
+      must_change_pin ? 1 : 0,
+      nowIso,
+      Number(id)
+    );
+    return getStaffById(id);
+  }
+
   function deleteStaff(id) {
     const info = runStmt('DELETE FROM staff WHERE id = ?', Number(id));
     return Number(info.changes) > 0;
+  }
+
+  // --- Sessions ---
+  function createSession({ token_hash, staff_id, staff_code, role, ip_address = '', user_agent = '', expires_at }, nowIso = new Date().toISOString()) {
+    runStmt(
+      'INSERT INTO staff_sessions (token_hash, staff_id, staff_code, role, ip_address, user_agent, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      String(token_hash),
+      Number(staff_id),
+      String(staff_code).toUpperCase(),
+      String(role),
+      String(ip_address || '').slice(0, 128),
+      String(user_agent || '').slice(0, 256),
+      nowIso,
+      String(expires_at)
+    );
+    return normRow(getStmt('SELECT * FROM staff_sessions WHERE token_hash = ?', String(token_hash)));
+  }
+
+  function getSessionByTokenHash(token_hash) {
+    if (!token_hash) return null;
+    const row = getStmt(
+      'SELECT * FROM staff_sessions WHERE token_hash = ? AND revoked_at IS NULL',
+      String(token_hash)
+    );
+    if (!row) return null;
+    if (Date.parse(row.expires_at) <= Date.now()) return null;
+    const staff = getStaffById(row.staff_id);
+    if (!staff || staff.active !== 1) return null;
+    return {
+      ...normRow(row),
+      staff,
+    };
+  }
+
+  function revokeSession(token_hash, nowIso = new Date().toISOString()) {
+    if (!token_hash) return false;
+    const info = runStmt(
+      'UPDATE staff_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL',
+      nowIso,
+      String(token_hash)
+    );
+    return Number(info.changes) > 0;
+  }
+
+  function revokeOtherSessionsForStaff(staffId, keepTokenHash, nowIso = new Date().toISOString()) {
+    const info = runStmt(
+      'UPDATE staff_sessions SET revoked_at = ? WHERE staff_id = ? AND token_hash != ? AND revoked_at IS NULL',
+      nowIso,
+      Number(staffId),
+      String(keepTokenHash || '')
+    );
+    return Number(info.changes);
+  }
+
+  function revokeAllSessionsForStaff(staffId, nowIso = new Date().toISOString()) {
+    const info = runStmt(
+      'UPDATE staff_sessions SET revoked_at = ? WHERE staff_id = ? AND revoked_at IS NULL',
+      nowIso,
+      Number(staffId)
+    );
+    return Number(info.changes);
+  }
+
+  // --- Attendance Logs (Time Clock) ---
+  function listLiveAttendance() {
+    return allStmt(
+      "SELECT * FROM attendance_logs WHERE status IN ('working', 'on_break') ORDER BY clock_in ASC, id ASC"
+    ).map((r) => {
+      const mins = calcAttendanceMinutes(r);
+      return { ...r, elapsed_minutes: mins.worked_minutes };
+    });
+  }
+
+  function getOpenAttendanceForStaff(staffId) {
+    return normRow(
+      getStmt(
+        "SELECT * FROM attendance_logs WHERE staff_id = ? AND status IN ('working', 'on_break') ORDER BY id DESC LIMIT 1",
+        Number(staffId)
+      )
+    );
+  }
+
+  function getAttendanceById(id) {
+    return normRow(getStmt('SELECT * FROM attendance_logs WHERE id = ?', Number(id)));
+  }
+
+  function listAttendance({ date = '', staff_id = null, limit = 200 } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 200)));
+    let rows = allStmt('SELECT * FROM attendance_logs ORDER BY clock_in DESC, id DESC LIMIT ?', safeLimit);
+    if (date) {
+      rows = rows.filter((r) => {
+        const clk = getBusinessClock(new Date(r.clock_in));
+        return clk.business_date === String(date).trim();
+      });
+    }
+    if (staff_id !== null && staff_id !== undefined && staff_id !== '') {
+      rows = rows.filter((r) => Number(r.staff_id) === Number(staff_id));
+    }
+    return rows.map((r) => {
+      if (r.status === 'done') return normRow(r);
+      const mins = calcAttendanceMinutes(r);
+      return { ...r, worked_minutes: mins.worked_minutes, overtime_minutes: mins.overtime_minutes };
+    });
+  }
+
+  function insertAttendance(data, nowIso = new Date().toISOString()) {
+    const info = runStmt(
+      'INSERT INTO attendance_logs (staff_id, staff_code, staff_name, role, shift_label, clock_in, break_start, break_end, clock_out, worked_minutes, overtime_minutes, ip_address, status, note, adjusted_by_id, adjusted_by_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      Number(data.staff_id),
+      String(data.staff_code).toUpperCase(),
+      String(data.staff_name),
+      String(data.role),
+      String(data.shift_label || ''),
+      data.clock_in || nowIso,
+      data.break_start ?? null,
+      data.break_end ?? null,
+      data.clock_out ?? null,
+      Math.max(0, Math.round(Number(data.worked_minutes) || 0)),
+      Math.max(0, Math.round(Number(data.overtime_minutes) || 0)),
+      String(data.ip_address || ''),
+      String(data.status || 'working'),
+      String(data.note || '').trim(),
+      data.adjusted_by_id ?? null,
+      data.adjusted_by_name ?? null,
+      data.created_at || nowIso,
+      data.updated_at || nowIso
+    );
+    return getAttendanceById(Number(info.lastInsertRowid));
+  }
+
+  function updateAttendance(id, patch, nowIso = new Date().toISOString()) {
+    const existing = getAttendanceById(id);
+    if (!existing) return null;
+    const allowed = [
+      'shift_label', 'clock_in', 'break_start', 'break_end', 'clock_out',
+      'worked_minutes', 'overtime_minutes', 'ip_address', 'status', 'note',
+      'adjusted_by_id', 'adjusted_by_name',
+    ];
+    const sets = [];
+    const vals = [];
+    for (const col of allowed) {
+      if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
+        sets.push(`${col} = ?`);
+        vals.push(patch[col] === null ? null : patch[col]);
+      }
+    }
+    sets.push('updated_at = ?');
+    vals.push(nowIso, Number(id));
+    runStmt(`UPDATE attendance_logs SET ${sets.join(', ')} WHERE id = ?`, ...vals);
+    return getAttendanceById(id);
   }
 
   // --- Customers ---
@@ -2617,7 +3055,9 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
 
   function insertShift(data) {
     const info = runStmt(
-      'INSERT INTO shifts (cashier_name, shift_label, opening_cash, expected_cash, counted_cash, variance, total_cash, total_transfer, total_card, invoice_count, status, note, opened_at, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO shifts (staff_id, staff_code, cashier_name, shift_label, opening_cash, expected_cash, counted_cash, variance, total_cash, total_transfer, total_card, invoice_count, status, note, opened_at, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      data.staff_id ?? null,
+      data.staff_code ? String(data.staff_code).trim().toUpperCase() : null,
       String(data.cashier_name || 'Thu ngân').trim(),
       String(data.shift_label || 'Ca hiện tại').trim(),
       Math.min(MAX_CASH_VND, Math.max(0, Math.round(Number(data.opening_cash || 0)))),
@@ -2731,9 +3171,19 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
 
   // --- Audit Logs ---
   function insertAuditLog(entry, nowIso = new Date().toISOString()) {
+    const actorName = String(entry.actor_name || entry.actor || 'Hệ thống').trim() || 'Hệ thống';
+    const actorCode = String(entry.actor_code || '').trim().toUpperCase();
+    const actorDisplay = actorCode && !actorName.includes(actorCode) ? `${actorCode} · ${actorName}` : actorName;
     const info = runStmt(
-      'INSERT INTO audit_logs (actor, action, entity_type, entity_id, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      String(entry.actor || 'Quản lý').trim() || 'Quản lý',
+      'INSERT INTO audit_logs (actor, actor_id, actor_code, actor_name, actor_role, authorizer_id, authorizer_name, ip_address, action, entity_type, entity_id, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      actorDisplay,
+      entry.actor_id ?? null,
+      actorCode,
+      actorName,
+      String(entry.actor_role || '').trim(),
+      entry.authorizer_id ?? null,
+      String(entry.authorizer_name || '').trim(),
+      String(entry.ip_address || '').trim(),
       String(entry.action || 'system').trim(),
       String(entry.entity_type || '').trim(),
       String(entry.entity_id ?? '').trim(),
@@ -2875,6 +3325,13 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       const initLogs = buildInitialAuditLogs(seedNow || new Date());
       for (const al of initLogs) insertAuditLog(al, al.created_at);
     }
+
+    const attCount = getStmt('SELECT COUNT(*) AS c FROM attendance_logs');
+    if (!attCount || Number(attCount.c) === 0) {
+      const allStaff = listStaff().items;
+      const initAtt = buildInitialAttendance(allStaff, seedNow || new Date());
+      for (const a of initAtt) insertAttendance(a, a.created_at);
+    }
   });
 
   function close() {
@@ -2943,9 +3400,27 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     listInventoryLogs,
     listStaff,
     getStaffById,
+    getStaffAuthById,
+    getStaffAuthByCode,
+    listManagerAuthRows,
+    nextStaffCode,
     insertStaff,
     updateStaff,
+    recordStaffLoginFailure,
+    resetStaffLoginFailures,
+    updateStaffPin,
     deleteStaff,
+    createSession,
+    getSessionByTokenHash,
+    revokeSession,
+    revokeOtherSessionsForStaff,
+    revokeAllSessionsForStaff,
+    listLiveAttendance,
+    getOpenAttendanceForStaff,
+    getAttendanceById,
+    listAttendance,
+    insertAttendance,
+    updateAttendance,
     listCustomers,
     getCustomerById,
     insertCustomer,
@@ -2996,6 +3471,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
         shifts: 0,
         dish_recipes: 0,
         audit_logs: 0,
+        attendance_logs: 0,
       },
       settings: {},
       tables: [],
@@ -3009,6 +3485,8 @@ function createJsonFallbackStore(dbPath, seedNow) {
       ingredients: [],
       inventory_logs: [],
       staff: [],
+      staff_sessions: [],
+      attendance_logs: [],
       customers: [],
       promotions: [],
       shifts: [],
@@ -3052,9 +3530,25 @@ function createJsonFallbackStore(dbPath, seedNow) {
               : it
           );
         }
-        for (const key of ['ingredients', 'inventory_logs', 'staff', 'customers', 'promotions', 'shifts', 'modifier_overrides', 'dish_recipes', 'audit_logs']) {
+        for (const key of ['ingredients', 'inventory_logs', 'staff', 'staff_sessions', 'attendance_logs', 'customers', 'promotions', 'shifts', 'modifier_overrides', 'dish_recipes', 'audit_logs']) {
           if (!Array.isArray(state[key])) state[key] = [];
         }
+        const usedCodes = new Set(state.staff.map((s) => String(s?.staff_code || '').toUpperCase()).filter(Boolean));
+        state.staff = state.staff.map((s, idx) => {
+          if (!s) return s;
+          let code = s.staff_code ? String(s.staff_code).toUpperCase() : '';
+          if (!code) {
+            let seq = idx + 1;
+            while (usedCodes.has(`NV${String(seq).padStart(2, '0')}`)) seq++;
+            code = `NV${String(seq).padStart(2, '0')}`;
+            usedCodes.add(code);
+          }
+          if (!s.pin_hash || !s.pin_salt) {
+            const { hash, salt } = hashPin(DEMO_STAFF_PINS[code] || String(100000 + ((Number(s.id || idx + 1) * 7919) % 899999)));
+            return Object.assign({}, s, { staff_code: code, pin_hash: hash, pin_salt: salt, must_change_pin: 1, failed_attempts: 0, locked_until: null });
+          }
+          return Object.assign({}, s, { staff_code: code, must_change_pin: s.must_change_pin ?? 0, failed_attempts: s.failed_attempts ?? 0, locked_until: s.locked_until ?? null });
+        });
       }
     } catch (_) {}
   }
@@ -4057,7 +4551,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
 
   // --- Staff ---
   function listStaff({ role = '', active = '', q = '' } = {}) {
-    const all = state.staff.slice().sort((a, b) => b.active - a.active || a.id - b.id).map(normRow);
+    const all = state.staff.slice().sort((a, b) => b.active - a.active || a.id - b.id).map(sanitizeStaff);
     const byShift = { morning: 0, afternoon: 0, evening: 0, full: 0 };
     let activeCount = 0;
     for (const s of all) {
@@ -4072,31 +4566,68 @@ function createJsonFallbackStore(dbPath, seedNow) {
       if (rFilter && rFilter !== 'all' && s.role !== rFilter) return false;
       if (active === '1' && s.active !== 1) return false;
       if (active === '0' && s.active !== 0) return false;
-      if (qFold && !foldVi(`${s.name} ${s.phone} ${s.role}`).includes(qFold)) return false;
+      if (qFold && !foldVi(`${s.staff_code} ${s.name} ${s.phone} ${s.role}`).includes(qFold)) return false;
       return true;
     });
     return { items, summary: { totalCount: all.length, activeCount, byShift } };
   }
 
-  function getStaffById(id) {
+  function getStaffAuthById(id) {
     return normRow(state.staff.find((s) => s.id === Number(id)) || null);
+  }
+
+  function getStaffAuthByCode(staffCode) {
+    const code = String(staffCode || '').trim().toUpperCase();
+    if (!code) return null;
+    return normRow(state.staff.find((s) => String(s.staff_code || '').toUpperCase() === code) || null);
+  }
+
+  function listManagerAuthRows() {
+    return state.staff
+      .filter((s) => Number(s.active) === 1 && (s.role === 'manager' || s.role === 'admin'))
+      .map(normRow);
+  }
+
+  function getStaffById(id) {
+    return sanitizeStaff(getStaffAuthById(id));
+  }
+
+  function nextStaffCode() {
+    const used = new Set(state.staff.map((r) => String(r.staff_code || '').toUpperCase()));
+    let n = 1;
+    while (used.has(`NV${String(n).padStart(2, '0')}`)) n++;
+    return `NV${String(n).padStart(2, '0')}`;
   }
 
   function insertStaff(data, nowIso = new Date().toISOString()) {
     return autoPersist(() => {
+      const staff_code = String(data.staff_code || nextStaffCode()).trim().toUpperCase();
+      if (state.staff.some((s) => String(s.staff_code || '').toUpperCase() === staff_code)) {
+        throw new Error('UNIQUE constraint failed: staff.staff_code');
+      }
+      const rawPin = data.pin || data.demo_pin || DEMO_STAFF_PINS[staff_code] || '123456';
+      const hashed = data.pin_hash && data.pin_salt
+        ? { hash: data.pin_hash, salt: data.pin_salt }
+        : hashPin(rawPin);
       const row = {
         id: ++state.seq.staff,
+        staff_code,
         name: String(data.name).trim(),
         role: String(data.role || 'hall'),
         phone: String(data.phone || '').trim(),
         shift: String(data.shift || 'morning'),
         salary_note: String(data.salary_note || '').trim(),
+        pin_hash: hashed.hash,
+        pin_salt: hashed.salt,
+        must_change_pin: data.must_change_pin === undefined ? 1 : data.must_change_pin ? 1 : 0,
+        failed_attempts: 0,
+        locked_until: null,
         active: data.active === undefined ? 1 : data.active ? 1 : 0,
         created_at: nowIso,
         updated_at: nowIso,
       };
       state.staff.push(row);
-      return normRow(row);
+      return sanitizeStaff(row);
     });
   }
 
@@ -4104,14 +4635,57 @@ function createJsonFallbackStore(dbPath, seedNow) {
     return autoPersist(() => {
       const row = state.staff.find((s) => s.id === Number(id));
       if (!row) return null;
-      const allowed = ['name', 'role', 'phone', 'shift', 'salary_note', 'active'];
+      const allowed = ['staff_code', 'name', 'role', 'phone', 'shift', 'salary_note', 'active', 'must_change_pin', 'failed_attempts', 'locked_until'];
       for (const col of allowed) {
         if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
-          row[col] = col === 'active' ? (patch[col] ? 1 : 0) : String(patch[col] ?? '').trim();
+          if (col === 'active' || col === 'must_change_pin') row[col] = patch[col] ? 1 : 0;
+          else if (col === 'failed_attempts') row[col] = Math.max(0, Math.round(Number(patch[col]) || 0));
+          else if (col === 'locked_until') row[col] = patch[col] ? String(patch[col]) : null;
+          else if (col === 'staff_code') row[col] = String(patch[col]).trim().toUpperCase();
+          else row[col] = String(patch[col] ?? '').trim();
         }
       }
       row.updated_at = nowIso;
-      return normRow(row);
+      return sanitizeStaff(row);
+    });
+  }
+
+  function recordStaffLoginFailure(id, { maxAttempts = 5, lockMs = 5 * 60 * 1000, nowIso = new Date().toISOString() } = {}) {
+    return autoPersist(() => {
+      const row = state.staff.find((s) => s.id === Number(id));
+      if (!row) return null;
+      const attempts = (Number(row.failed_attempts) || 0) + 1;
+      const locked = attempts >= maxAttempts;
+      const locked_until = locked ? new Date(Date.parse(nowIso) + lockMs).toISOString() : null;
+      row.failed_attempts = attempts;
+      row.locked_until = locked_until;
+      row.updated_at = nowIso;
+      return { failed_attempts: attempts, locked_until, locked };
+    });
+  }
+
+  function resetStaffLoginFailures(id, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = state.staff.find((s) => s.id === Number(id));
+      if (!row) return null;
+      row.failed_attempts = 0;
+      row.locked_until = null;
+      row.updated_at = nowIso;
+      return sanitizeStaff(row);
+    });
+  }
+
+  function updateStaffPin(id, { pin_hash, pin_salt, must_change_pin = 0 }, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = state.staff.find((s) => s.id === Number(id));
+      if (!row) return null;
+      row.pin_hash = String(pin_hash);
+      row.pin_salt = String(pin_salt);
+      row.must_change_pin = must_change_pin ? 1 : 0;
+      row.failed_attempts = 0;
+      row.locked_until = null;
+      row.updated_at = nowIso;
+      return sanitizeStaff(row);
     });
   }
 
@@ -4120,7 +4694,160 @@ function createJsonFallbackStore(dbPath, seedNow) {
       const idx = state.staff.findIndex((s) => s.id === Number(id));
       if (idx === -1) return false;
       state.staff.splice(idx, 1);
+      state.staff_sessions = state.staff_sessions.filter((se) => se.staff_id !== Number(id));
       return true;
+    });
+  }
+
+  // --- Sessions ---
+  function createSession({ token_hash, staff_id, staff_code, role, ip_address = '', user_agent = '', expires_at }, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = {
+        token_hash: String(token_hash),
+        staff_id: Number(staff_id),
+        staff_code: String(staff_code).toUpperCase(),
+        role: String(role),
+        ip_address: String(ip_address || '').slice(0, 128),
+        user_agent: String(user_agent || '').slice(0, 256),
+        created_at: nowIso,
+        expires_at: String(expires_at),
+        revoked_at: null,
+      };
+      state.staff_sessions.push(row);
+      return normRow(row);
+    });
+  }
+
+  function getSessionByTokenHash(token_hash) {
+    if (!token_hash) return null;
+    const row = state.staff_sessions.find((se) => se.token_hash === String(token_hash) && !se.revoked_at);
+    if (!row) return null;
+    if (Date.parse(row.expires_at) <= Date.now()) return null;
+    const staff = getStaffById(row.staff_id);
+    if (!staff || staff.active !== 1) return null;
+    return { ...normRow(row), staff };
+  }
+
+  function revokeSession(token_hash, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = state.staff_sessions.find((se) => se.token_hash === String(token_hash) && !se.revoked_at);
+      if (!row) return false;
+      row.revoked_at = nowIso;
+      return true;
+    });
+  }
+
+  function revokeOtherSessionsForStaff(staffId, keepTokenHash, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      let count = 0;
+      for (const se of state.staff_sessions) {
+        if (se.staff_id === Number(staffId) && se.token_hash !== String(keepTokenHash || '') && !se.revoked_at) {
+          se.revoked_at = nowIso;
+          count++;
+        }
+      }
+      return count;
+    });
+  }
+
+  function revokeAllSessionsForStaff(staffId, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      let count = 0;
+      for (const se of state.staff_sessions) {
+        if (se.staff_id === Number(staffId) && !se.revoked_at) {
+          se.revoked_at = nowIso;
+          count++;
+        }
+      }
+      return count;
+    });
+  }
+
+  // --- Attendance Logs (Time Clock) ---
+  function listLiveAttendance() {
+    return state.attendance_logs
+      .filter((r) => r.status === 'working' || r.status === 'on_break')
+      .sort((a, b) => String(a.clock_in).localeCompare(String(b.clock_in)) || a.id - b.id)
+      .map((r) => {
+        const mins = calcAttendanceMinutes(r);
+        return { ...normRow(r), elapsed_minutes: mins.worked_minutes };
+      });
+  }
+
+  function getOpenAttendanceForStaff(staffId) {
+    const found = state.attendance_logs
+      .filter((r) => r.staff_id === Number(staffId) && (r.status === 'working' || r.status === 'on_break'))
+      .sort((a, b) => b.id - a.id)[0];
+    return normRow(found || null);
+  }
+
+  function getAttendanceById(id) {
+    return normRow(state.attendance_logs.find((r) => r.id === Number(id)) || null);
+  }
+
+  function listAttendance({ date = '', staff_id = null, limit = 200 } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 200)));
+    let rows = state.attendance_logs
+      .slice()
+      .sort((a, b) => String(b.clock_in).localeCompare(String(a.clock_in)) || b.id - a.id)
+      .slice(0, safeLimit);
+    if (date) {
+      rows = rows.filter((r) => getBusinessClock(new Date(r.clock_in)).business_date === String(date).trim());
+    }
+    if (staff_id !== null && staff_id !== undefined && staff_id !== '') {
+      rows = rows.filter((r) => Number(r.staff_id) === Number(staff_id));
+    }
+    return rows.map((r) => {
+      if (r.status === 'done') return normRow(r);
+      const mins = calcAttendanceMinutes(r);
+      return { ...normRow(r), worked_minutes: mins.worked_minutes, overtime_minutes: mins.overtime_minutes };
+    });
+  }
+
+  function insertAttendance(data, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = {
+        id: ++state.seq.attendance_logs,
+        staff_id: Number(data.staff_id),
+        staff_code: String(data.staff_code).toUpperCase(),
+        staff_name: String(data.staff_name),
+        role: String(data.role),
+        shift_label: String(data.shift_label || ''),
+        clock_in: data.clock_in || nowIso,
+        break_start: data.break_start ?? null,
+        break_end: data.break_end ?? null,
+        clock_out: data.clock_out ?? null,
+        worked_minutes: Math.max(0, Math.round(Number(data.worked_minutes) || 0)),
+        overtime_minutes: Math.max(0, Math.round(Number(data.overtime_minutes) || 0)),
+        ip_address: String(data.ip_address || ''),
+        status: String(data.status || 'working'),
+        note: String(data.note || '').trim(),
+        adjusted_by_id: data.adjusted_by_id ?? null,
+        adjusted_by_name: data.adjusted_by_name ?? null,
+        created_at: data.created_at || nowIso,
+        updated_at: data.updated_at || nowIso,
+      };
+      state.attendance_logs.push(row);
+      return normRow(row);
+    });
+  }
+
+  function updateAttendance(id, patch, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = state.attendance_logs.find((r) => r.id === Number(id));
+      if (!row) return null;
+      const allowed = [
+        'shift_label', 'clock_in', 'break_start', 'break_end', 'clock_out',
+        'worked_minutes', 'overtime_minutes', 'ip_address', 'status', 'note',
+        'adjusted_by_id', 'adjusted_by_name',
+      ];
+      for (const col of allowed) {
+        if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
+          row[col] = patch[col] === null ? null : patch[col];
+        }
+      }
+      row.updated_at = nowIso;
+      return normRow(row);
     });
   }
 
@@ -4336,6 +5063,8 @@ function createJsonFallbackStore(dbPath, seedNow) {
     return autoPersist(() => {
       const row = {
         id: ++state.seq.shifts,
+        staff_id: data.staff_id ?? null,
+        staff_code: data.staff_code ? String(data.staff_code).trim().toUpperCase() : null,
         cashier_name: String(data.cashier_name || 'Thu ngân').trim(),
         shift_label: String(data.shift_label || 'Ca hiện tại').trim(),
         opening_cash: Math.min(MAX_CASH_VND, Math.max(0, Math.round(Number(data.opening_cash || 0)))),
@@ -4453,9 +5182,19 @@ function createJsonFallbackStore(dbPath, seedNow) {
   // --- Audit Logs ---
   function insertAuditLog(entry, nowIso = new Date().toISOString()) {
     return autoPersist(() => {
+      const actorName = String(entry.actor_name || entry.actor || 'Hệ thống').trim() || 'Hệ thống';
+      const actorCode = String(entry.actor_code || '').trim().toUpperCase();
+      const actorDisplay = actorCode && !actorName.includes(actorCode) ? `${actorCode} · ${actorName}` : actorName;
       const row = {
         id: ++state.seq.audit_logs,
-        actor: String(entry.actor || 'Quản lý').trim() || 'Quản lý',
+        actor: actorDisplay,
+        actor_id: entry.actor_id ?? null,
+        actor_code: actorCode,
+        actor_name: actorName,
+        actor_role: String(entry.actor_role || '').trim(),
+        authorizer_id: entry.authorizer_id ?? null,
+        authorizer_name: String(entry.authorizer_name || '').trim(),
+        ip_address: String(entry.ip_address || '').trim(),
         action: String(entry.action || 'system').trim(),
         entity_type: String(entry.entity_type || '').trim(),
         entity_id: String(entry.entity_id ?? '').trim(),
@@ -4557,6 +5296,10 @@ function createJsonFallbackStore(dbPath, seedNow) {
       const initLogs = buildInitialAuditLogs(seedNow || new Date());
       for (const al of initLogs) insertAuditLog(al, al.created_at);
     }
+    if (state.attendance_logs.length === 0) {
+      const initAtt = buildInitialAttendance(listStaff().items, seedNow || new Date());
+      for (const a of initAtt) insertAttendance(a, a.created_at);
+    }
   });
 
   function close() {}
@@ -4622,9 +5365,27 @@ function createJsonFallbackStore(dbPath, seedNow) {
     listInventoryLogs,
     listStaff,
     getStaffById,
+    getStaffAuthById,
+    getStaffAuthByCode,
+    listManagerAuthRows,
+    nextStaffCode,
     insertStaff,
     updateStaff,
+    recordStaffLoginFailure,
+    resetStaffLoginFailures,
+    updateStaffPin,
     deleteStaff,
+    createSession,
+    getSessionByTokenHash,
+    revokeSession,
+    revokeOtherSessionsForStaff,
+    revokeAllSessionsForStaff,
+    listLiveAttendance,
+    getOpenAttendanceForStaff,
+    getAttendanceById,
+    listAttendance,
+    insertAttendance,
+    updateAttendance,
     listCustomers,
     getCustomerById,
     insertCustomer,
@@ -4674,6 +5435,9 @@ module.exports = {
   resolveDbPath,
   getBusinessClock,
   calcOrderTotals,
+  calcAttendanceMinutes,
+  sanitizeStaff,
+  DEMO_STAFF_PINS,
   chunkedInQuery,
   normalizeTableCode,
   foldVi,

@@ -86,6 +86,7 @@
         method,
         headers,
         body: method === 'GET' || method === 'HEAD' ? undefined : body,
+        credentials: 'same-origin',
         signal: options.signal || (controller ? controller.signal : undefined),
         cache: 'no-store',
       });
@@ -948,6 +949,11 @@
     more: '<circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/><circle cx="5" cy="12" r="1.4"/>',
     shieldAlert: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
     eyeOff: '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>',
+    lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/>',
+    logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+    user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   });
 
   function morphIcon(name, opts = {}) {
@@ -1094,12 +1100,946 @@
     card: 'Thẻ ngân hàng',
   });
 
+  /* ==========================================================================
+     Wave-5 Authentication, RBAC Gate, Staff Identity Pill & Override PIN Pad
+     NEVER trusts localStorage for identity — always queries /api/auth/me!
+     ========================================================================== */
+  const ROLE_LABELS = Object.freeze({
+    manager: 'Quản lý',
+    admin: 'Quản lý',
+    cashier: 'Thu ngân',
+    chef: 'Bếp trưởng',
+    kitchen: 'Nhân viên bếp',
+    hall: 'Phục vụ',
+  });
+
+  const SCREEN_TITLES = Object.freeze({
+    kitchen: 'Màn hình Bếp · KDS',
+    hall: 'Màn hình Phục vụ · Hall',
+    pos: 'Quầy Thu ngân · POS',
+    admin: 'Bảng Quản trị · Admin',
+  });
+
+  function roleLabel(role) {
+    const r = String(role || '').trim().toLowerCase();
+    return ROLE_LABELS[r] || role || 'Nhân viên';
+  }
+
+  function normalizeRole(role) {
+    const r = String(role || '').trim().toLowerCase();
+    return r === 'admin' ? 'manager' : r;
+  }
+
+  function isManager(staff) {
+    const target = staff !== undefined ? staff : currentStaff;
+    if (!target) return false;
+    return normalizeRole(target.role) === 'manager';
+  }
+
+  function hasRole(role, allowedRoles) {
+    if (!role) return false;
+    const norm = normalizeRole(role);
+    if (norm === 'manager') return true; // Manager has full operational access
+    if (!Array.isArray(allowedRoles) || allowedRoles.length === 0) return true;
+    return allowedRoles.some((allowed) => {
+      const a = normalizeRole(allowed);
+      if (a === norm) return true;
+      // Chef can operate kitchen screens seamlessly
+      if (a === 'kitchen' && norm === 'chef') return true;
+      return false;
+    });
+  }
+
+  function initialsOf(name) {
+    const parts = String(name || 'NV').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return 'NV';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  }
+
+  let currentStaff = null;
+  let lastRequiredRoles = null;
+  let staffPillMenuOpen = false;
+  let activeGateCleanup = null;
+  let authListeners = new Set();
+
+  function emitAuthChange() {
+    renderIdentityPill();
+    for (const fn of authListeners) {
+      try { fn(currentStaff); } catch (_) {}
+    }
+  }
+
+  function onAuthChange(fn) {
+    if (typeof fn !== 'function') return () => {};
+    authListeners.add(fn);
+    return () => authListeners.delete(fn);
+  }
+
+  function getStaff() {
+    return currentStaff;
+  }
+
+  function isAuthModalOpen() {
+    if (typeof document === 'undefined') return false;
+    const gate = document.getElementById('hv-auth-gate');
+    if (gate && !gate.hidden) return true;
+    const ov = document.getElementById('dlg-hv-override');
+    if (ov && ov.open) return true;
+    const cp = document.getElementById('dlg-hv-change-pin');
+    if (cp && cp.open) return true;
+    return false;
+  }
+
+  async function me(force = false) {
+    if (!force && currentStaff) return currentStaff;
+    try {
+      const res = await get('/api/auth/me');
+      if (res && res.serverTime) syncServerTime(res.serverTime);
+      if (res && res.authenticated && res.staff) {
+        currentStaff = res.staff;
+      } else {
+        currentStaff = null;
+      }
+    } catch (_) {
+      currentStaff = null;
+    }
+    emitAuthChange();
+    return currentStaff;
+  }
+
+  async function login(staff_code, pin) {
+    const code = String(staff_code || '').trim().toUpperCase();
+    const res = await post('/api/auth/login', {
+      staff_code: code,
+      pin: String(pin || '').trim(),
+    });
+    if (res && res.staff) {
+      currentStaff = res.staff;
+      emitAuthChange();
+    }
+    return res && res.staff ? res.staff : null;
+  }
+
+  async function logout(opts = {}) {
+    try {
+      await post('/api/auth/logout', {});
+    } catch (_) {}
+    currentStaff = null;
+    staffPillMenuOpen = false;
+    emitAuthChange();
+    if (opts.reprompt !== false && lastRequiredRoles) {
+      await requireRole(lastRequiredRoles);
+    } else if (opts.reload) {
+      try { global.location.reload(); } catch (_) {}
+    }
+  }
+
+  async function submitChangePin(current_pin, new_pin) {
+    const res = await post('/api/auth/change-pin', {
+      current_pin: String(current_pin || '').trim(),
+      new_pin: String(new_pin || '').trim(),
+    });
+    if (currentStaff) {
+      currentStaff = Object.assign({}, currentStaff, { must_change_pin: 0 });
+      emitAuthChange();
+    }
+    return res;
+  }
+
+  /* ---------------- Active Staff Identity Pill in Topbar ---------------- */
+  function closeStaffMenu() {
+    staffPillMenuOpen = false;
+    const menu = document.getElementById('hv-staff-menu');
+    const btn = document.getElementById('hv-staff-pill-btn');
+    if (menu) menu.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function renderIdentityPill() {
+    if (typeof document === 'undefined' || !document.body) return;
+    const topbarEnd = document.querySelector('.hv-topbar-end, .hv-topbar-right');
+    if (!topbarEnd) return;
+
+    let wrap = document.getElementById('hv-staff-wrap');
+    if (!currentStaff) {
+      if (wrap) wrap.remove();
+      return;
+    }
+
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.id = 'hv-staff-wrap';
+      wrap.className = 'hv-staff-wrap';
+      topbarEnd.appendChild(wrap);
+    }
+
+    const st = currentStaff;
+    const rLabel = roleLabel(st.role);
+    const shortName = String(st.name || 'Nhân viên').trim().split(/\s+/).slice(-2).join(' ');
+    const needsPinChange = Number(st.must_change_pin) === 1;
+    const attText =
+      st.attendance_status === 'on_break'
+        ? 'Đang nghỉ giữa ca'
+        : st.clocked_in || st.attendance_status === 'working'
+        ? 'Đang trong ca'
+        : 'Chưa vào ca';
+
+    wrap.innerHTML = `
+      <button type="button" id="hv-staff-pill-btn" class="hv-staff-pill" aria-haspopup="menu" aria-expanded="${staffPillMenuOpen ? 'true' : 'false'}" aria-label="Tài khoản nhân viên đang đăng nhập">
+        <span class="hv-staff-avatar">${escapeHtml(initialsOf(st.name))}</span>
+        <span class="hv-staff-pill-text">
+          <span class="hv-staff-code">${escapeHtml(st.staff_code || 'NV')}</span>
+          <span>· ${escapeHtml(shortName)}</span>
+        </span>
+        <span class="hv-staff-role-chip">${escapeHtml(rLabel)}</span>
+        ${needsPinChange ? '<span class="hv-staff-dot-warn" title="Đang dùng mã PIN mặc định"></span>' : ''}
+      </button>
+      <div id="hv-staff-menu" class="hv-staff-menu" role="menu" ${staffPillMenuOpen ? '' : 'hidden'}>
+        <div class="hv-staff-menu-head">
+          <strong class="hv-staff-menu-name">${escapeHtml(st.staff_code || '')} · ${escapeHtml(st.name || '')}</strong>
+          <div class="hv-staff-menu-meta">
+            <span class="hv-role-pill" style="background:#f0fdfa;border:1px solid #99f6e4;color:#0f766e;">${escapeHtml(rLabel)}</span>
+            <span>${escapeHtml(attText)}</span>
+          </div>
+        </div>
+        ${needsPinChange ? '<div class="hv-staff-menu-warn">Bạn đang dùng mã PIN mặc định. Hãy đổi mã PIN ngay để bảo mật.</div>' : ''}
+        <a href="/clock" class="hv-staff-menu-item" role="menuitem">
+          ${morphIcon('clock', { size: 15 })}
+          <span>Chấm công</span>
+        </a>
+        <button type="button" class="hv-staff-menu-item" data-hv-auth-act="change-pin" role="menuitem">
+          ${morphIcon('key', { size: 15 })}
+          <span>Đổi mã PIN</span>
+        </button>
+        <button type="button" class="hv-staff-menu-item is-danger" data-hv-auth-act="logout" role="menuitem">
+          ${morphIcon('logout', { size: 15 })}
+          <span>Đăng xuất</span>
+        </button>
+      </div>
+    `;
+
+    const btn = document.getElementById('hv-staff-pill-btn');
+    const menu = document.getElementById('hv-staff-menu');
+    if (btn && menu) {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        staffPillMenuOpen = !staffPillMenuOpen;
+        menu.hidden = !staffPillMenuOpen;
+        btn.setAttribute('aria-expanded', String(staffPillMenuOpen));
+      });
+    }
+    wrap.querySelector('[data-hv-auth-act="change-pin"]')?.addEventListener('click', () => {
+      closeStaffMenu();
+      openChangePinModal();
+    });
+    wrap.querySelector('[data-hv-auth-act="logout"]')?.addEventListener('click', () => {
+      closeStaffMenu();
+      logout({ reprompt: true });
+    });
+  }
+
+  if (typeof document !== 'undefined') {
+    const onDocClickCloseMenu = (e) => {
+      if (!staffPillMenuOpen) return;
+      const wrap = document.getElementById('hv-staff-wrap');
+      if (wrap && !wrap.contains(e.target)) closeStaffMenu();
+    };
+    const onDocKeyCloseMenu = (e) => {
+      if (staffPillMenuOpen && e.key === 'Escape') closeStaffMenu();
+    };
+    document.addEventListener('click', onDocClickCloseMenu);
+    document.addEventListener('keydown', onDocKeyCloseMenu);
+    if (typeof global.__HV_REGISTER_DISPOSE__ === 'function') {
+      global.__HV_REGISTER_DISPOSE__(() => {
+        document.removeEventListener('click', onDocClickCloseMenu);
+        document.removeEventListener('keydown', onDocKeyCloseMenu);
+      });
+    }
+  }
+
+  /* ---------------- Shared Keypad & PIN Dots Helper ---------------- */
+  function renderPinDotsHtml(len, minDots = 6) {
+    const total = Math.max(minDots, Math.min(8, len));
+    let out = '';
+    for (let i = 0; i < total; i++) {
+      out += `<span class="hv-pin-dot${i < len ? ' is-filled' : ''}"></span>`;
+    }
+    return out;
+  }
+
+  function buildKeypadHtml(prefix) {
+    const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
+    return `
+      <div class="hv-keypad" data-hv-keypad="${escapeHtml(prefix)}">
+        ${digits.map((d) => `<button type="button" class="hv-key" data-key="${d}">${d}</button>`).join('')}
+        <button type="button" class="hv-key is-fn" data-key="clear">Xoá</button>
+        <button type="button" class="hv-key" data-key="0">0</button>
+        <button type="button" class="hv-key is-fn" data-key="back" aria-label="Xoá một số">⌫</button>
+      </div>
+    `;
+  }
+
+  /* ---------------- Daylight Slate PIN Login Gate (#hv-auth-gate) ---------------- */
+  function removeAuthGate() {
+    if (activeGateCleanup) {
+      try { activeGateCleanup(); } catch (_) {}
+      activeGateCleanup = null;
+    }
+    const existing = document.getElementById('hv-auth-gate');
+    if (existing) existing.remove();
+  }
+
+  function showRoleDeniedGate(staff, allowedRoles) {
+    return new Promise((resolve) => {
+      removeAuthGate();
+      const gate = document.createElement('div');
+      gate.id = 'hv-auth-gate';
+      gate.className = 'hv-auth-gate';
+      gate.setAttribute('role', 'dialog');
+      gate.setAttribute('aria-modal', 'true');
+      gate.setAttribute('aria-labelledby', 'hv-denied-title');
+
+      const neededText = (allowedRoles || []).map(roleLabel).filter((v, i, a) => a.indexOf(v) === i).join(' / ');
+      const screenKey = document.body?.getAttribute('data-hv-screen') || '';
+      const screenLabel = SCREEN_TITLES[screenKey] || 'Màn hình vận hành';
+
+      gate.innerHTML = `
+        <div class="hv-auth-card">
+          <div class="hv-auth-head">
+            <div class="hv-denied-icon">${morphIcon('shieldAlert', { size: 28 })}</div>
+            <span class="hv-auth-logo">403 · Không đủ quyền</span>
+            <h1 id="hv-denied-title" class="hv-auth-title">Truy cập bị từ chối</h1>
+            <p class="hv-auth-subtitle">
+              Bạn đang đăng nhập với tài khoản <strong>${escapeHtml(staff.staff_code || '')} · ${escapeHtml(staff.name || '')}</strong>
+              (${escapeHtml(roleLabel(staff.role))}).<br>
+              ${escapeHtml(screenLabel)} yêu cầu quyền: <strong>${escapeHtml(neededText || 'Quản lý')}</strong>.
+            </p>
+          </div>
+          <div class="hv-denied-actions">
+            <button type="button" id="hv-denied-switch" class="hv-btn hv-btn-primary hv-auth-submit">
+              ${morphIcon('logout', { size: 16 })}
+              Đổi tài khoản khác
+            </button>
+            <div class="hv-denied-nav">
+              <a href="/clock" class="hv-btn hv-btn-sm hv-btn-outline">Chấm công</a>
+              <a href="/hall" class="hv-btn hv-btn-sm hv-btn-outline">Phục vụ Hall</a>
+              <a href="/kitchen" class="hv-btn hv-btn-sm hv-btn-outline">Màn hình Bếp</a>
+              <a href="/" class="hv-btn hv-btn-sm hv-btn-ghost">Trang khách</a>
+            </div>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(gate);
+
+      gate.querySelector('#hv-denied-switch')?.addEventListener('click', async () => {
+        try { await post('/api/auth/logout', {}); } catch (_) {}
+        currentStaff = null;
+        emitAuthChange();
+        removeAuthGate();
+        resolve(requireRole(allowedRoles));
+      });
+    });
+  }
+
+  function showLoginGate(allowedRoles) {
+    return new Promise((resolve) => {
+      removeAuthGate();
+
+      const gate = document.createElement('div');
+      gate.id = 'hv-auth-gate';
+      gate.className = 'hv-auth-gate';
+      gate.setAttribute('role', 'dialog');
+      gate.setAttribute('aria-modal', 'true');
+      gate.setAttribute('aria-labelledby', 'hv-login-title');
+
+      const screenKey = document.body?.getAttribute('data-hv-screen') || '';
+      const screenLabel = SCREEN_TITLES[screenKey] || 'Hệ thống Hương Việt';
+      const neededText = (allowedRoles || []).map(roleLabel).filter((v, i, a) => a.indexOf(v) === i).join(' / ');
+
+      let pin = '';
+      let busy = false;
+      let lockTimer = null;
+      let lockUntil = 0;
+
+      gate.innerHTML = `
+        <div class="hv-auth-card">
+          <div class="hv-auth-head">
+            <span class="hv-auth-logo">${morphIcon('lock', { size: 13 })} Hương Việt · Bảo mật</span>
+            <h1 id="hv-login-title" class="hv-auth-title">${escapeHtml(screenLabel)}</h1>
+            <p class="hv-auth-subtitle">Nhập mã nhân viên &amp; mã PIN${neededText ? ` (Quyền: <strong>${escapeHtml(neededText)}</strong>)` : ''}</p>
+          </div>
+
+          <div class="hv-auth-field">
+            <label class="hv-label" for="hv-login-code">Mã nhân viên</label>
+            <input type="text" id="hv-login-code" class="hv-input hv-auth-code-input" placeholder="VD: NV01" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          </div>
+
+          <div class="hv-auth-field">
+            <span class="hv-label">Mã PIN cá nhân</span>
+            <div id="hv-login-dots" class="hv-pin-display is-focused" aria-label="Đã nhập 0 chữ số">${renderPinDotsHtml(0, 6)}</div>
+          </div>
+
+          <div id="hv-login-msg" class="hv-auth-msg is-error" hidden></div>
+
+          ${buildKeypadHtml('login')}
+
+          <button type="button" id="hv-login-submit" class="hv-btn hv-btn-primary hv-auth-submit">
+            Đăng nhập
+          </button>
+
+          <div id="hv-demo-box" class="hv-demo-box" hidden>
+            <div class="hv-demo-label">
+              <span>Tài khoản Demo — đổi PIN ngay khi chạy thật</span>
+            </div>
+            <div id="hv-demo-chips" class="hv-demo-chips"></div>
+          </div>
+
+          <div class="hv-auth-foot-links">
+            <a href="/clock">${morphIcon('clock', { size: 13 })} Chấm công nhân viên</a>
+            <span>·</span>
+            <a href="/">← Trang khách</a>
+          </div>
+        </div>
+      `;
+
+      document.body.appendChild(gate);
+
+      const codeEl = gate.querySelector('#hv-login-code');
+      const dotsEl = gate.querySelector('#hv-login-dots');
+      const msgEl = gate.querySelector('#hv-login-msg');
+      const submitBtn = gate.querySelector('#hv-login-submit');
+      const keypadEl = gate.querySelector('[data-hv-keypad="login"]');
+      const demoBox = gate.querySelector('#hv-demo-box');
+      const demoChips = gate.querySelector('#hv-demo-chips');
+
+      const updateDots = (shake = false) => {
+        dotsEl.innerHTML = renderPinDotsHtml(pin.length, 6);
+        dotsEl.setAttribute('aria-label', `Đã nhập ${pin.length} chữ số`);
+        if (shake) {
+          dotsEl.classList.remove('is-error');
+          void dotsEl.offsetWidth;
+          dotsEl.classList.add('is-error');
+          setTimeout(() => dotsEl.classList.remove('is-error'), 420);
+        }
+      };
+
+      const setMsg = (text, kind = 'error') => {
+        if (!text) {
+          msgEl.hidden = true;
+          msgEl.textContent = '';
+          return;
+        }
+        msgEl.className = `hv-auth-msg is-${kind}`;
+        msgEl.textContent = text;
+        msgEl.hidden = false;
+      };
+
+      const setControlsDisabled = (disabled) => {
+        submitBtn.disabled = disabled;
+        for (const btn of keypadEl.querySelectorAll('button')) {
+          btn.disabled = disabled;
+        }
+      };
+
+      const stopLockCountdown = () => {
+        if (lockTimer) {
+          clearInterval(lockTimer);
+          lockTimer = null;
+        }
+      };
+
+      const startLockCountdown = (seconds) => {
+        stopLockCountdown();
+        const sec = Math.max(1, Math.ceil(Number(seconds) || 60));
+        lockUntil = Date.now() + sec * 1000;
+        setControlsDisabled(true);
+        const tick = () => {
+          const left = Math.max(0, Math.ceil((lockUntil - Date.now()) / 1000));
+          if (left <= 0) {
+            stopLockCountdown();
+            setControlsDisabled(false);
+            setMsg('Bạn có thể thử đăng nhập lại.', 'info');
+            return;
+          }
+          setMsg(`Tài khoản tạm khoá do nhập sai nhiều lần. Thử lại sau ${left}s.`, 'warn');
+        };
+        tick();
+        lockTimer = setInterval(tick, 1000);
+      };
+
+      const pressDigit = (d) => {
+        if (busy || Date.now() < lockUntil) return;
+        if (pin.length >= 8) return;
+        pin += d;
+        setMsg('');
+        updateDots(false);
+      };
+
+      const doSubmit = async () => {
+        if (busy || Date.now() < lockUntil) return;
+        const code = String(codeEl.value || '').trim().toUpperCase();
+        if (!code) {
+          setMsg('Vui lòng nhập mã nhân viên (VD: NV01).', 'error');
+          codeEl.focus();
+          return;
+        }
+        if (pin.length < 4) {
+          setMsg('Vui lòng nhập mã PIN từ 4 đến 8 chữ số.', 'error');
+          updateDots(true);
+          return;
+        }
+
+        busy = true;
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Đang xác thực…';
+        try {
+          const staff = await login(code, pin);
+          if (!staff) throw new HVApiError('Không nhận được thông tin tài khoản');
+          if (!hasRole(staff.role, allowedRoles)) {
+            removeAuthGate();
+            resolve(showRoleDeniedGate(staff, allowedRoles));
+            return;
+          }
+          removeAuthGate();
+          if (Number(staff.must_change_pin) === 1) {
+            toast('Đang dùng mã PIN mặc định — nên đổi PIN trong menu tài khoản.', 'warn', 5000);
+          }
+          resolve(staff);
+        } catch (err) {
+          pin = '';
+          updateDots(true);
+          if (err && (err.status === 423 || err.status === 429)) {
+            const retrySec = Number(err.data && (err.data.retryAfterSec || err.data.retry_after_sec)) || 60;
+            startLockCountdown(retrySec);
+          } else if (err && err.status === 401) {
+            const left = err.data && err.data.attemptsLeft;
+            const extra = typeof left === 'number' ? ` (còn ${left} lần thử)` : '';
+            setMsg((err.message || 'Sai mã nhân viên hoặc mã PIN') + extra, 'error');
+          } else {
+            setMsg((err && err.message) || 'Không thể đăng nhập, vui lòng thử lại', 'error');
+          }
+        } finally {
+          busy = false;
+          if (Date.now() >= lockUntil) {
+            submitBtn.disabled = false;
+          }
+          submitBtn.textContent = 'Đăng nhập';
+        }
+      };
+
+      keypadEl.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-key]');
+        if (!btn || busy || Date.now() < lockUntil) return;
+        const k = btn.getAttribute('data-key');
+        if (k === 'clear') {
+          pin = '';
+          setMsg('');
+          updateDots(false);
+        } else if (k === 'back') {
+          pin = pin.slice(0, -1);
+          updateDots(false);
+        } else if (/^\d$/.test(k)) {
+          pressDigit(k);
+        }
+      });
+
+      submitBtn.addEventListener('click', doSubmit);
+
+      const onKeydown = (e) => {
+        if (!gate.isConnected) return;
+        const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          doSubmit();
+          return;
+        }
+        if (tag === 'input' && e.target === codeEl) return;
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if (/^\d$/.test(e.key)) {
+          e.preventDefault();
+          pressDigit(e.key);
+        } else if (e.key === 'Backspace') {
+          e.preventDefault();
+          pin = pin.slice(0, -1);
+          updateDots(false);
+        } else if (e.key === 'Escape') {
+          pin = '';
+          updateDots(false);
+        }
+      };
+      document.addEventListener('keydown', onKeydown);
+
+      activeGateCleanup = () => {
+        stopLockCountdown();
+        document.removeEventListener('keydown', onKeydown);
+      };
+
+      // Fetch optional demo hints (only when backend exposes unchanged demo PINs)
+      get('/api/auth/demo-hints')
+        .then((res) => {
+          if (!gate.isConnected) return;
+          if (!res || !res.enabled || !Array.isArray(res.accounts) || !res.accounts.length) return;
+          demoBox.hidden = false;
+          demoChips.innerHTML = res.accounts
+            .map((acc) => {
+              const allowed = hasRole(acc.role, allowedRoles);
+              const cls = allowed ? 'is-recommended' : 'is-dim';
+              return `
+                <button type="button" class="hv-demo-chip ${cls}" data-demo-code="${escapeHtml(acc.staff_code)}" data-demo-pin="${escapeHtml(acc.demo_pin || '')}">
+                  <span class="hv-demo-chip-code">${escapeHtml(acc.staff_code)}</span>
+                  <span>${escapeHtml(roleLabel(acc.role))}</span>
+                  ${acc.demo_pin ? `<span class="hv-demo-chip-pin">· ${escapeHtml(acc.demo_pin)}</span>` : ''}
+                </button>
+              `;
+            })
+            .join('');
+          demoChips.addEventListener('click', (e) => {
+            const chip = e.target.closest('[data-demo-code]');
+            if (!chip || busy || Date.now() < lockUntil) return;
+            codeEl.value = chip.getAttribute('data-demo-code') || '';
+            const demoPin = chip.getAttribute('data-demo-pin') || '';
+            if (demoPin) {
+              pin = demoPin.replace(/\D/g, '').slice(0, 8);
+              updateDots(false);
+              setMsg(`Đã điền tài khoản demo ${codeEl.value} — nhấn Đăng nhập để vào.`, 'info');
+            } else {
+              pin = '';
+              updateDots(false);
+              setMsg(`Đã chọn ${codeEl.value}. Hãy nhập mã PIN trên bàn phím số.`, 'info');
+            }
+          });
+        })
+        .catch(() => {});
+
+      setTimeout(() => {
+        try { codeEl.focus(); } catch (_) {}
+      }, 60);
+    });
+  }
+
+  async function requireRole(allowedRoles = []) {
+    lastRequiredRoles = Array.isArray(allowedRoles) ? allowedRoles : [];
+    const staff = await me(true);
+    if (!staff) {
+      return showLoginGate(lastRequiredRoles);
+    }
+    if (!hasRole(staff.role, lastRequiredRoles)) {
+      return showRoleDeniedGate(staff, lastRequiredRoles);
+    }
+    return staff;
+  }
+
+  /* ---------------- Change PIN Dialog (#dlg-hv-change-pin) ---------------- */
+  function openChangePinModal() {
+    if (typeof document === 'undefined' || !document.body) return;
+    let dlg = document.getElementById('dlg-hv-change-pin');
+    if (dlg) dlg.remove();
+
+    const needsChange = currentStaff && Number(currentStaff.must_change_pin) === 1;
+    dlg = document.createElement('dialog');
+    dlg.id = 'dlg-hv-change-pin';
+    dlg.className = 'hv-dialog hv-auth-dialog hv-no-print';
+    dlg.setAttribute('closedby', 'any');
+    dlg.setAttribute('aria-labelledby', 'dlg-hv-cp-title');
+    dlg.innerHTML = `
+      <div class="hv-dialog-head">
+        <h2 id="dlg-hv-cp-title">Đổi mã PIN cá nhân</h2>
+        <button type="button" class="hv-round-btn" data-cp-close="1" aria-label="Đóng">✕</button>
+      </div>
+      <div class="hv-dialog-body">
+        ${needsChange ? '<div class="hv-pin-warn-banner">⚠️ Tài khoản đang dùng mã PIN mặc định. Vui lòng đổi sang mã PIN riêng (4–8 số, không lặp đơn giản).</div>' : ''}
+        <div class="hv-field">
+          <label class="hv-label" for="hv-cp-current">Mã PIN hiện tại</label>
+          <input type="password" id="hv-cp-current" class="hv-input" inputmode="numeric" maxlength="8" placeholder="••••••" autocomplete="off">
+        </div>
+        <div class="hv-field">
+          <label class="hv-label" for="hv-cp-new">Mã PIN mới (4–8 chữ số)</label>
+          <input type="password" id="hv-cp-new" class="hv-input" inputmode="numeric" maxlength="8" placeholder="Nhập PIN mới" autocomplete="off">
+        </div>
+        <div class="hv-field">
+          <label class="hv-label" for="hv-cp-confirm">Nhập lại mã PIN mới</label>
+          <input type="password" id="hv-cp-confirm" class="hv-input" inputmode="numeric" maxlength="8" placeholder="Xác nhận PIN mới" autocomplete="off">
+        </div>
+        <div id="hv-cp-msg" class="hv-auth-msg is-error" hidden></div>
+      </div>
+      <div class="hv-dialog-foot">
+        <button type="button" class="hv-btn hv-btn-outline" data-cp-close="1">Huỷ</button>
+        <button type="button" id="hv-cp-save" class="hv-btn hv-btn-primary">Cập nhật mã PIN</button>
+      </div>
+    `;
+    document.body.appendChild(dlg);
+
+    const curEl = dlg.querySelector('#hv-cp-current');
+    const newEl = dlg.querySelector('#hv-cp-new');
+    const confEl = dlg.querySelector('#hv-cp-confirm');
+    const msgEl = dlg.querySelector('#hv-cp-msg');
+    const saveBtn = dlg.querySelector('#hv-cp-save');
+
+    const close = () => {
+      if (typeof dlg.close === 'function' && dlg.open) dlg.close();
+      dlg.remove();
+    };
+    const showErr = (text) => {
+      msgEl.textContent = text;
+      msgEl.hidden = !text;
+    };
+
+    dlg.querySelectorAll('[data-cp-close]').forEach((b) => b.addEventListener('click', close));
+    dlg.addEventListener('cancel', () => setTimeout(() => dlg.remove(), 0));
+
+    const handleSave = async () => {
+      const cur = String(curEl.value || '').trim();
+      const np = String(newEl.value || '').trim();
+      const cf = String(confEl.value || '').trim();
+      if (!/^\d{4,8}$/.test(cur)) {
+        showErr('Vui lòng nhập mã PIN hiện tại hợp lệ (4–8 chữ số).');
+        return;
+      }
+      if (!/^\d{4,8}$/.test(np)) {
+        showErr('Mã PIN mới phải gồm 4–8 chữ số.');
+        return;
+      }
+      if (/^(\d)\1+$/.test(np)) {
+        showErr('Không dùng mã PIN lặp cùng một chữ số (VD: 111111).');
+        return;
+      }
+      if (np !== cf) {
+        showErr('Mã PIN mới và xác nhận không khớp.');
+        return;
+      }
+      if (np === cur) {
+        showErr('Mã PIN mới phải khác mã PIN hiện tại.');
+        return;
+      }
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Đang lưu…';
+      showErr('');
+      try {
+        await submitChangePin(cur, np);
+        toast('Đã cập nhật mã PIN mới thành công!', 'success');
+        close();
+      } catch (err) {
+        showErr((err && err.message) || 'Không thể đổi mã PIN');
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Cập nhật mã PIN';
+      }
+    };
+
+    saveBtn.addEventListener('click', handleSave);
+    [curEl, newEl, confEl].forEach((inp) => {
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          handleSave();
+        }
+      });
+    });
+
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', '');
+    setTimeout(() => { try { curEl.focus(); } catch (_) {} }, 50);
+  }
+
+  function changePin(current_pin, new_pin) {
+    if (current_pin === undefined && new_pin === undefined) {
+      openChangePinModal();
+      return Promise.resolve(null);
+    }
+    return submitChangePin(current_pin, new_pin);
+  }
+
+  /* ---------------- Manager Override PIN Dialog (#dlg-hv-override) ---------------- */
+  function requestManagerOverride(reason = 'Thao tác yêu cầu quyền Quản lý') {
+    return new Promise((resolve) => {
+      if (typeof document === 'undefined' || !document.body) {
+        resolve(null);
+        return;
+      }
+      const old = document.getElementById('dlg-hv-override');
+      if (old) old.remove();
+
+      const dlg = document.createElement('dialog');
+      dlg.id = 'dlg-hv-override';
+      dlg.className = 'hv-dialog hv-auth-dialog hv-no-print';
+      dlg.setAttribute('aria-labelledby', 'dlg-hv-ov-title');
+
+      let pin = '';
+      let busy = false;
+      let resolved = false;
+
+      dlg.innerHTML = `
+        <div class="hv-dialog-head">
+          <h2 id="dlg-hv-ov-title">Xác nhận quyền Quản lý</h2>
+          <button type="button" class="hv-round-btn" data-ov-cancel="1" aria-label="Đóng">✕</button>
+        </div>
+        <div class="hv-dialog-body">
+          <div class="hv-override-reason">
+            ${morphIcon('shieldAlert', { size: 15 })}
+            <strong>Yêu cầu duyệt:</strong> ${escapeHtml(reason)}
+          </div>
+          <p class="hv-muted" style="font-size:0.78rem;text-align:center;">
+            Nhờ Quản lý nhập mã PIN để phê duyệt thao tác này. Hệ thống sẽ ghi nhận cả nhân viên thực hiện và người duyệt.
+          </p>
+          <div id="hv-ov-dots" class="hv-pin-display is-focused" aria-label="Đã nhập 0 chữ số">${renderPinDotsHtml(0, 6)}</div>
+          <div id="hv-ov-msg" class="hv-auth-msg is-error" hidden></div>
+          ${buildKeypadHtml('override')}
+        </div>
+        <div class="hv-dialog-foot">
+          <button type="button" class="hv-btn hv-btn-outline" data-ov-cancel="1">Huỷ bỏ</button>
+          <button type="button" id="hv-ov-confirm" class="hv-btn hv-btn-primary">Phê duyệt</button>
+        </div>
+      `;
+
+      document.body.appendChild(dlg);
+
+      const dotsEl = dlg.querySelector('#hv-ov-dots');
+      const msgEl = dlg.querySelector('#hv-ov-msg');
+      const confirmBtn = dlg.querySelector('#hv-ov-confirm');
+      const keypadEl = dlg.querySelector('[data-hv-keypad="override"]');
+
+      const updateDots = (shake = false) => {
+        dotsEl.innerHTML = renderPinDotsHtml(pin.length, 6);
+        dotsEl.setAttribute('aria-label', `Đã nhập ${pin.length} chữ số`);
+        if (shake) {
+          dotsEl.classList.remove('is-error');
+          void dotsEl.offsetWidth;
+          dotsEl.classList.add('is-error');
+          setTimeout(() => dotsEl.classList.remove('is-error'), 420);
+        }
+      };
+
+      const finish = (val) => {
+        if (resolved) return;
+        resolved = true;
+        document.removeEventListener('keydown', onOvKeydown, true);
+        if (typeof dlg.close === 'function' && dlg.open) dlg.close();
+        dlg.remove();
+        resolve(val);
+      };
+
+      const doVerify = async () => {
+        if (busy) return;
+        if (pin.length < 4) {
+          msgEl.textContent = 'Vui lòng nhập mã PIN Quản lý (4–8 số).';
+          msgEl.hidden = false;
+          updateDots(true);
+          return;
+        }
+        busy = true;
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'Đang kiểm tra…';
+        msgEl.hidden = true;
+        try {
+          const res = await post('/api/auth/verify-override', { pin });
+          if (res && res.ok && res.manager) {
+            toast(`Đã phê duyệt bởi Quản lý ${res.manager.name || res.manager.staff_code}`, 'success');
+            finish({ ok: true, pin, manager: res.manager });
+            return;
+          }
+          throw new HVApiError('Mã PIN Quản lý không hợp lệ');
+        } catch (err) {
+          pin = '';
+          updateDots(true);
+          msgEl.textContent = (err && err.message) || 'Mã PIN Quản lý không chính xác';
+          msgEl.hidden = false;
+        } finally {
+          busy = false;
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = 'Phê duyệt';
+        }
+      };
+
+      const onOvKeydown = (e) => {
+        if (!dlg.isConnected) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          finish(null);
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          doVerify();
+          return;
+        }
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if (/^\d$/.test(e.key)) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (pin.length < 8) {
+            pin += e.key;
+            msgEl.hidden = true;
+            updateDots(false);
+          }
+        } else if (e.key === 'Backspace') {
+          e.preventDefault();
+          e.stopPropagation();
+          pin = pin.slice(0, -1);
+          updateDots(false);
+        }
+      };
+
+      keypadEl.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-key]');
+        if (!btn || busy) return;
+        const k = btn.getAttribute('data-key');
+        if (k === 'clear') {
+          pin = '';
+          msgEl.hidden = true;
+          updateDots(false);
+        } else if (k === 'back') {
+          pin = pin.slice(0, -1);
+          updateDots(false);
+        } else if (/^\d$/.test(k) && pin.length < 8) {
+          pin += k;
+          msgEl.hidden = true;
+          updateDots(false);
+        }
+      });
+
+      dlg.querySelectorAll('[data-ov-cancel]').forEach((b) => b.addEventListener('click', () => finish(null)));
+      confirmBtn.addEventListener('click', doVerify);
+      dlg.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        finish(null);
+      });
+      document.addEventListener('keydown', onOvKeydown, true);
+
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', '');
+    });
+  }
+
+  const auth = {
+    ROLE_LABELS,
+    roleLabel,
+    isManager,
+    hasRole,
+    getStaff,
+    me,
+    login,
+    logout,
+    changePin,
+    openChangePinModal,
+    requestManagerOverride,
+    requireRole,
+    renderIdentityPill,
+    isAuthModalOpen,
+    onChange: onAuthChange,
+  };
+
   const apiExport = {
     HVApiError,
     STATUS_LABELS,
     TABLE_STATUS_LABELS,
     PAYMENT_LABELS,
     ALLERGEN_META,
+    ROLE_LABELS,
+    auth,
+    requestManagerOverride,
     api,
     get,
     post,
