@@ -9,7 +9,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { normalizeAllergens } = require('./modifiers');
-const { hashPin } = require('./security');
+const security = require('./security');
+const { hashPin } = security;
 
 const DEFAULT_SETTINGS = Object.freeze({
   qr_base_url: '',
@@ -674,6 +675,7 @@ const SEED_INGREDIENTS = Object.freeze([
 ]);
 
 const SEED_STAFF = Object.freeze([
+  { staff_code: 'NV00', demo_pin: '999999', name: 'Chủ quán Hương Việt', role: 'owner', phone: '0900 000 001', shift: 'full', salary_note: 'Chủ sở hữu', active: 1 },
   { staff_code: 'NV01', demo_pin: '123456', name: 'Nguyễn Minh Anh', role: 'manager', phone: '0901 234 501', shift: 'full', salary_note: '18.000.000đ/tháng', active: 1 },
   { staff_code: 'NV02', demo_pin: '234567', name: 'Trần Thu Hà', role: 'cashier', phone: '0902 345 602', shift: 'morning', salary_note: '9.500.000đ/tháng', active: 1 },
   { staff_code: 'NV03', demo_pin: '345678', name: 'Lê Hoàng Nam', role: 'chef', phone: '0904 567 804', shift: 'full', salary_note: '22.000.000đ/tháng', active: 1 },
@@ -691,16 +693,45 @@ const DEMO_STAFF_PINS = Object.freeze(
   }, {})
 );
 
-function sanitizeStaff(row) {
+function parseCustomPermissionsJson(raw) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return typeof security.sanitizeCustomPermissions === 'function'
+      ? security.sanitizeCustomPermissions(raw)
+      : Object.assign({}, raw);
+  }
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return typeof security.sanitizeCustomPermissions === 'function'
+      ? security.sanitizeCustomPermissions(parsed)
+      : (parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {});
+  } catch (_) {
+    return {};
+  }
+}
+
+function sanitizeStaff(row, rolePermsMap = null) {
   if (!row) return null;
   const { pin_hash: _ph, pin_salt: _ps, ...safe } = row;
+  const custom_permissions = parseCustomPermissionsJson(safe.custom_permissions_json ?? safe.custom_permissions);
+  const role = String(safe.role || 'hall').toLowerCase();
+  const is_owner = role === 'owner';
+  const effective_permissions =
+    typeof security.resolveEffectivePermissions === 'function'
+      ? security.resolveEffectivePermissions(role, rolePermsMap || undefined, custom_permissions)
+      : [];
   return {
     ...safe,
+    role,
+    is_owner,
     staff_code: String(safe.staff_code || `NV${String(safe.id || 0).padStart(2, '0')}`).toUpperCase(),
     must_change_pin: Number(safe.must_change_pin) ? 1 : 0,
     failed_attempts: Math.max(0, Math.round(Number(safe.failed_attempts) || 0)),
     locked_until: safe.locked_until || null,
     active: Number(safe.active) ? 1 : 0,
+    custom_permissions,
+    effective_permissions,
+    permissions: effective_permissions,
   };
 }
 
@@ -1207,7 +1238,7 @@ CREATE TABLE IF NOT EXISTS staff (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   staff_code TEXT UNIQUE,
   name TEXT NOT NULL CHECK (length(trim(name)) > 0),
-  role TEXT NOT NULL DEFAULT 'hall' CHECK (role IN ('manager', 'cashier', 'chef', 'kitchen', 'hall')),
+  role TEXT NOT NULL DEFAULT 'hall' CHECK (role IN ('owner', 'manager', 'cashier', 'chef', 'kitchen', 'hall')),
   phone TEXT NOT NULL DEFAULT '',
   shift TEXT NOT NULL DEFAULT 'morning' CHECK (shift IN ('morning', 'afternoon', 'evening', 'full')),
   salary_note TEXT NOT NULL DEFAULT '',
@@ -1216,9 +1247,17 @@ CREATE TABLE IF NOT EXISTS staff (
   must_change_pin INTEGER NOT NULL DEFAULT 1 CHECK (must_change_pin IN (0, 1)),
   failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
   locked_until TEXT DEFAULT NULL,
+  custom_permissions_json TEXT NOT NULL DEFAULT '{}',
   active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS role_permissions (
+  role TEXT PRIMARY KEY,
+  permissions_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_by_name TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS staff_sessions (
@@ -1619,6 +1658,45 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     if (!sCols.includes('must_change_pin')) rawDb.exec('ALTER TABLE staff ADD COLUMN must_change_pin INTEGER NOT NULL DEFAULT 1');
     if (!sCols.includes('failed_attempts')) rawDb.exec('ALTER TABLE staff ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0');
     if (!sCols.includes('locked_until')) rawDb.exec('ALTER TABLE staff ADD COLUMN locked_until TEXT DEFAULT NULL');
+    if (!sCols.includes('custom_permissions_json')) rawDb.exec("ALTER TABLE staff ADD COLUMN custom_permissions_json TEXT NOT NULL DEFAULT '{}'");
+    const stSqlRow = rawDb.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'staff'").get();
+    if (stSqlRow && typeof stSqlRow.sql === 'string' && !stSqlRow.sql.includes("'owner'")) {
+      rawDb.exec('PRAGMA foreign_keys = OFF;');
+      rawDb.exec('BEGIN;');
+      try {
+        rawDb.exec(`
+          CREATE TABLE staff_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            staff_code TEXT UNIQUE,
+            name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+            role TEXT NOT NULL DEFAULT 'hall' CHECK (role IN ('owner', 'manager', 'cashier', 'chef', 'kitchen', 'hall')),
+            phone TEXT NOT NULL DEFAULT '',
+            shift TEXT NOT NULL DEFAULT 'morning' CHECK (shift IN ('morning', 'afternoon', 'evening', 'full')),
+            salary_note TEXT NOT NULL DEFAULT '',
+            pin_hash TEXT DEFAULT NULL,
+            pin_salt TEXT DEFAULT NULL,
+            must_change_pin INTEGER NOT NULL DEFAULT 1 CHECK (must_change_pin IN (0, 1)),
+            failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
+            locked_until TEXT DEFAULT NULL,
+            custom_permissions_json TEXT NOT NULL DEFAULT '{}',
+            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+          );
+          INSERT INTO staff_new (id, staff_code, name, role, phone, shift, salary_note, pin_hash, pin_salt, must_change_pin, failed_attempts, locked_until, custom_permissions_json, active, created_at, updated_at)
+            SELECT id, staff_code, name, role, phone, shift, salary_note, pin_hash, pin_salt, must_change_pin, failed_attempts, locked_until, COALESCE(custom_permissions_json, '{}'), active, created_at, updated_at FROM staff;
+          DROP TABLE staff;
+          ALTER TABLE staff_new RENAME TO staff;
+          CREATE INDEX IF NOT EXISTS idx_staff_role ON staff(active, role);
+        `);
+        rawDb.exec('COMMIT;');
+      } catch (migErr) {
+        try { rawDb.exec('ROLLBACK;'); } catch (_) {}
+        throw migErr;
+      } finally {
+        rawDb.exec('PRAGMA foreign_keys = ON;');
+      }
+    }
     const existingStaff = rawDb.prepare('SELECT id, staff_code, pin_hash FROM staff ORDER BY id ASC').all();
     const usedCodes = new Set(existingStaff.map((x) => String(x.staff_code || '').toUpperCase()).filter(Boolean));
     const updStaffAuth = rawDb.prepare(
@@ -2847,9 +2925,64 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     );
   }
 
+  // --- Role Permissions & Staff Overrides ---
+  function getRolePermissionsMap() {
+    const out = {};
+    const defaults = security.DEFAULT_ROLE_PERMISSIONS || {};
+    const roles = security.CONFIGURABLE_ROLES || ['manager', 'cashier', 'chef', 'kitchen', 'hall'];
+    for (const r of roles) {
+      out[r] = Array.isArray(defaults[r]) ? defaults[r].slice() : [];
+    }
+    const rows = allStmt('SELECT role, permissions_json FROM role_permissions');
+    for (const row of rows) {
+      if (!row || !row.role || row.role === 'owner') continue;
+      if (!roles.includes(row.role)) continue;
+      try {
+        const parsed = JSON.parse(row.permissions_json || '[]');
+        if (Array.isArray(parsed)) {
+          const valid = new Set(security.ALL_PERMISSION_KEYS || []);
+          out[row.role] = Array.from(new Set(parsed.filter((k) => valid.has(k)))).sort();
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  function setRolePermissions(role, permsArray, { updated_by_name = '', nowIso = new Date().toISOString() } = {}) {
+    const r = String(role || '').trim().toLowerCase();
+    const valid = new Set(security.ALL_PERMISSION_KEYS || []);
+    const clean = Array.from(new Set((Array.isArray(permsArray) ? permsArray : []).filter((k) => valid.has(k)))).sort();
+    runStmt(
+      'INSERT INTO role_permissions (role, permissions_json, updated_at, updated_by_name) VALUES (?, ?, ?, ?) ON CONFLICT(role) DO UPDATE SET permissions_json = excluded.permissions_json, updated_at = excluded.updated_at, updated_by_name = excluded.updated_by_name',
+      r,
+      JSON.stringify(clean),
+      nowIso,
+      String(updated_by_name || '').trim()
+    );
+    return getRolePermissionsMap();
+  }
+
+  function updateStaffCustomPermissions(id, customPermsObj, nowIso = new Date().toISOString()) {
+    const existing = getStaffAuthById(id);
+    if (!existing) return null;
+    const clean = typeof security.sanitizeCustomPermissions === 'function'
+      ? security.sanitizeCustomPermissions(customPermsObj)
+      : {};
+    runStmt(
+      'UPDATE staff SET custom_permissions_json = ?, updated_at = ? WHERE id = ?',
+      JSON.stringify(clean),
+      nowIso,
+      Number(id)
+    );
+    return getStaffById(id);
+  }
+
   // --- Staff ---
   function listStaff({ role = '', active = '', q = '' } = {}) {
-    const all = allStmt('SELECT * FROM staff ORDER BY active DESC, id ASC').map(sanitizeStaff);
+    const rolePermsMap = getRolePermissionsMap();
+    const all = allStmt("SELECT * FROM staff ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END ASC, active DESC, id ASC").map((r) =>
+      sanitizeStaff(r, rolePermsMap)
+    );
     const byShift = { morning: 0, afternoon: 0, evening: 0, full: 0 };
     let activeCount = 0;
     for (const s of all) {
@@ -2881,11 +3014,11 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
   }
 
   function listManagerAuthRows() {
-    return allStmt("SELECT * FROM staff WHERE active = 1 AND role IN ('manager', 'admin') ORDER BY id ASC");
+    return allStmt("SELECT * FROM staff WHERE active = 1 AND role IN ('owner', 'manager', 'admin') ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END ASC, id ASC");
   }
 
   function getStaffById(id) {
-    return sanitizeStaff(getStaffAuthById(id));
+    return sanitizeStaff(getStaffAuthById(id), getRolePermissionsMap());
   }
 
   function nextStaffCode() {
@@ -2902,17 +3035,21 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     const hashed = data.pin_hash && data.pin_salt
       ? { hash: data.pin_hash, salt: data.pin_salt }
       : hashPin(rawPin);
+    const customJson = typeof data.custom_permissions_json === 'string'
+      ? data.custom_permissions_json
+      : JSON.stringify(parseCustomPermissionsJson(data.custom_permissions));
     const info = runStmt(
-      'INSERT INTO staff (staff_code, name, role, phone, shift, salary_note, pin_hash, pin_salt, must_change_pin, failed_attempts, locked_until, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)',
+      'INSERT INTO staff (staff_code, name, role, phone, shift, salary_note, pin_hash, pin_salt, must_change_pin, failed_attempts, locked_until, custom_permissions_json, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?)',
       staff_code,
       String(data.name).trim(),
-      String(data.role || 'hall'),
+      String(data.role || 'hall').toLowerCase(),
       String(data.phone || '').trim(),
       String(data.shift || 'morning'),
       String(data.salary_note || '').trim(),
       hashed.hash,
       hashed.salt,
       data.must_change_pin === undefined ? 1 : data.must_change_pin ? 1 : 0,
+      customJson,
       data.active === undefined ? 1 : data.active ? 1 : 0,
       nowIso,
       nowIso
@@ -2923,7 +3060,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
   function updateStaff(id, patch, nowIso = new Date().toISOString()) {
     const existing = getStaffAuthById(id);
     if (!existing) return null;
-    const allowed = ['staff_code', 'name', 'role', 'phone', 'shift', 'salary_note', 'active', 'must_change_pin', 'failed_attempts', 'locked_until'];
+    const allowed = ['staff_code', 'name', 'role', 'phone', 'shift', 'salary_note', 'active', 'must_change_pin', 'failed_attempts', 'locked_until', 'custom_permissions_json'];
     const sets = [];
     const vals = [];
     for (const col of allowed) {
@@ -2933,6 +3070,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
         else if (col === 'failed_attempts') vals.push(Math.max(0, Math.round(Number(patch[col]) || 0)));
         else if (col === 'locked_until') vals.push(patch[col] ? String(patch[col]) : null);
         else if (col === 'staff_code') vals.push(String(patch[col]).trim().toUpperCase());
+        else if (col === 'role') vals.push(String(patch[col]).trim().toLowerCase());
         else vals.push(String(patch[col] ?? '').trim());
       }
     }
@@ -3937,6 +4075,30 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     const staffCount = getStmt('SELECT COUNT(*) AS c FROM staff');
     if (!staffCount || Number(staffCount.c) === 0) {
       for (const s of SEED_STAFF) insertStaff(s, nowIso);
+    } else {
+      const ownerRow = getStmt("SELECT id FROM staff WHERE role = 'owner' LIMIT 1");
+      if (!ownerRow) {
+        const nv00Seed = SEED_STAFF.find((s) => s.role === 'owner');
+        if (nv00Seed) {
+          const codeTaken = getStmt('SELECT id FROM staff WHERE upper(staff_code) = ?', nv00Seed.staff_code);
+          insertStaff(
+            {
+              ...nv00Seed,
+              staff_code: codeTaken ? nextStaffCode() : nv00Seed.staff_code,
+            },
+            nowIso
+          );
+        }
+      }
+    }
+
+    const rpCount = getStmt('SELECT COUNT(*) AS c FROM role_permissions');
+    if (!rpCount || Number(rpCount.c) === 0) {
+      const defaults = security.DEFAULT_ROLE_PERMISSIONS || {};
+      const roles = security.CONFIGURABLE_ROLES || ['manager', 'cashier', 'chef', 'kitchen', 'hall'];
+      for (const r of roles) {
+        setRolePermissions(r, defaults[r] || [], { updated_by_name: 'system', nowIso });
+      }
     }
 
     const custCount = getStmt('SELECT COUNT(*) AS c FROM customers');
@@ -4041,6 +4203,9 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     nextStaffCode,
     insertStaff,
     updateStaff,
+    getRolePermissionsMap,
+    setRolePermissions,
+    updateStaffCustomPermissions,
     recordStaffLoginFailure,
     resetStaffLoginFailures,
     updateStaffPin,
@@ -4162,6 +4327,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
       kitchen_stations: [],
       table_guest_sessions: [],
       qr_payments: [],
+      role_permissions: [],
       modifier_overrides: [],
       dish_recipes: [],
       audit_logs: [],
@@ -4229,7 +4395,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
               : it
           );
         }
-        for (const key of ['ingredients', 'inventory_logs', 'staff', 'staff_sessions', 'attendance_logs', 'customers', 'promotions', 'shifts', 'cash_movements', 'drawer_events', 'invoice_adjustments', 'kitchen_stations', 'table_guest_sessions', 'qr_payments', 'modifier_overrides', 'dish_recipes', 'audit_logs']) {
+        for (const key of ['ingredients', 'inventory_logs', 'staff', 'staff_sessions', 'attendance_logs', 'customers', 'promotions', 'shifts', 'cash_movements', 'drawer_events', 'invoice_adjustments', 'kitchen_stations', 'table_guest_sessions', 'qr_payments', 'role_permissions', 'modifier_overrides', 'dish_recipes', 'audit_logs']) {
           if (!Array.isArray(state[key])) state[key] = [];
         }
         const usedCodes = new Set(state.staff.map((s) => String(s?.staff_code || '').toUpperCase()).filter(Boolean));
@@ -5277,9 +5443,64 @@ function createJsonFallbackStore(dbPath, seedNow) {
       });
   }
 
+  // --- Role Permissions & Staff Overrides ---
+  function getRolePermissionsMap() {
+    const out = {};
+    const defaults = security.DEFAULT_ROLE_PERMISSIONS || {};
+    const roles = security.CONFIGURABLE_ROLES || ['manager', 'cashier', 'chef', 'kitchen', 'hall'];
+    for (const r of roles) {
+      out[r] = Array.isArray(defaults[r]) ? defaults[r].slice() : [];
+    }
+    const valid = new Set(security.ALL_PERMISSION_KEYS || []);
+    for (const row of state.role_permissions) {
+      if (!row || !row.role || row.role === 'owner' || !roles.includes(row.role)) continue;
+      try {
+        const parsed = JSON.parse(row.permissions_json || '[]');
+        if (Array.isArray(parsed)) {
+          out[row.role] = Array.from(new Set(parsed.filter((k) => valid.has(k)))).sort();
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  function setRolePermissions(role, permsArray, { updated_by_name = '', nowIso = new Date().toISOString() } = {}) {
+    return autoPersist(() => {
+      const r = String(role || '').trim().toLowerCase();
+      const valid = new Set(security.ALL_PERMISSION_KEYS || []);
+      const clean = Array.from(new Set((Array.isArray(permsArray) ? permsArray : []).filter((k) => valid.has(k)))).sort();
+      let row = state.role_permissions.find((x) => x.role === r);
+      if (!row) {
+        row = { role: r, permissions_json: '[]', updated_at: nowIso, updated_by_name: '' };
+        state.role_permissions.push(row);
+      }
+      row.permissions_json = JSON.stringify(clean);
+      row.updated_at = nowIso;
+      row.updated_by_name = String(updated_by_name || '').trim();
+      return getRolePermissionsMap();
+    });
+  }
+
+  function updateStaffCustomPermissions(id, customPermsObj, nowIso = new Date().toISOString()) {
+    return autoPersist(() => {
+      const row = state.staff.find((s) => s.id === Number(id));
+      if (!row) return null;
+      const clean = typeof security.sanitizeCustomPermissions === 'function'
+        ? security.sanitizeCustomPermissions(customPermsObj)
+        : {};
+      row.custom_permissions_json = JSON.stringify(clean);
+      row.updated_at = nowIso;
+      return sanitizeStaff(row, getRolePermissionsMap());
+    });
+  }
+
   // --- Staff ---
   function listStaff({ role = '', active = '', q = '' } = {}) {
-    const all = state.staff.slice().sort((a, b) => b.active - a.active || a.id - b.id).map(sanitizeStaff);
+    const rolePermsMap = getRolePermissionsMap();
+    const all = state.staff
+      .slice()
+      .sort((a, b) => (a.role === 'owner' ? 0 : 1) - (b.role === 'owner' ? 0 : 1) || b.active - a.active || a.id - b.id)
+      .map((r) => sanitizeStaff(r, rolePermsMap));
     const byShift = { morning: 0, afternoon: 0, evening: 0, full: 0 };
     let activeCount = 0;
     for (const s of all) {
@@ -5312,12 +5533,13 @@ function createJsonFallbackStore(dbPath, seedNow) {
 
   function listManagerAuthRows() {
     return state.staff
-      .filter((s) => Number(s.active) === 1 && (s.role === 'manager' || s.role === 'admin'))
+      .filter((s) => Number(s.active) === 1 && (s.role === 'owner' || s.role === 'manager' || s.role === 'admin'))
+      .sort((a, b) => (a.role === 'owner' ? 0 : 1) - (b.role === 'owner' ? 0 : 1) || a.id - b.id)
       .map(normRow);
   }
 
   function getStaffById(id) {
-    return sanitizeStaff(getStaffAuthById(id));
+    return sanitizeStaff(getStaffAuthById(id), getRolePermissionsMap());
   }
 
   function nextStaffCode() {
@@ -5337,11 +5559,14 @@ function createJsonFallbackStore(dbPath, seedNow) {
       const hashed = data.pin_hash && data.pin_salt
         ? { hash: data.pin_hash, salt: data.pin_salt }
         : hashPin(rawPin);
+      const customJson = typeof data.custom_permissions_json === 'string'
+        ? data.custom_permissions_json
+        : JSON.stringify(parseCustomPermissionsJson(data.custom_permissions));
       const row = {
         id: ++state.seq.staff,
         staff_code,
         name: String(data.name).trim(),
-        role: String(data.role || 'hall'),
+        role: String(data.role || 'hall').toLowerCase(),
         phone: String(data.phone || '').trim(),
         shift: String(data.shift || 'morning'),
         salary_note: String(data.salary_note || '').trim(),
@@ -5350,12 +5575,13 @@ function createJsonFallbackStore(dbPath, seedNow) {
         must_change_pin: data.must_change_pin === undefined ? 1 : data.must_change_pin ? 1 : 0,
         failed_attempts: 0,
         locked_until: null,
+        custom_permissions_json: customJson,
         active: data.active === undefined ? 1 : data.active ? 1 : 0,
         created_at: nowIso,
         updated_at: nowIso,
       };
       state.staff.push(row);
-      return sanitizeStaff(row);
+      return sanitizeStaff(row, getRolePermissionsMap());
     });
   }
 
@@ -5363,13 +5589,14 @@ function createJsonFallbackStore(dbPath, seedNow) {
     return autoPersist(() => {
       const row = state.staff.find((s) => s.id === Number(id));
       if (!row) return null;
-      const allowed = ['staff_code', 'name', 'role', 'phone', 'shift', 'salary_note', 'active', 'must_change_pin', 'failed_attempts', 'locked_until'];
+      const allowed = ['staff_code', 'name', 'role', 'phone', 'shift', 'salary_note', 'active', 'must_change_pin', 'failed_attempts', 'locked_until', 'custom_permissions_json'];
       for (const col of allowed) {
         if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
           if (col === 'active' || col === 'must_change_pin') row[col] = patch[col] ? 1 : 0;
           else if (col === 'failed_attempts') row[col] = Math.max(0, Math.round(Number(patch[col]) || 0));
           else if (col === 'locked_until') row[col] = patch[col] ? String(patch[col]) : null;
           else if (col === 'staff_code') row[col] = String(patch[col]).trim().toUpperCase();
+          else if (col === 'role') row[col] = String(patch[col]).trim().toLowerCase();
           else row[col] = String(patch[col] ?? '').trim();
         }
       }
@@ -6428,6 +6655,25 @@ function createJsonFallbackStore(dbPath, seedNow) {
     }
     if (state.staff.length === 0) {
       for (const s of SEED_STAFF) insertStaff(s, nowIso);
+    } else if (!state.staff.some((s) => s.role === 'owner')) {
+      const nv00Seed = SEED_STAFF.find((s) => s.role === 'owner');
+      if (nv00Seed) {
+        const codeTaken = state.staff.some((s) => String(s.staff_code || '').toUpperCase() === nv00Seed.staff_code);
+        insertStaff(
+          {
+            ...nv00Seed,
+            staff_code: codeTaken ? nextStaffCode() : nv00Seed.staff_code,
+          },
+          nowIso
+        );
+      }
+    }
+    if (state.role_permissions.length === 0) {
+      const defaults = security.DEFAULT_ROLE_PERMISSIONS || {};
+      const roles = security.CONFIGURABLE_ROLES || ['manager', 'cashier', 'chef', 'kitchen', 'hall'];
+      for (const r of roles) {
+        setRolePermissions(r, defaults[r] || [], { updated_by_name: 'system', nowIso });
+      }
     }
     if (state.customers.length === 0) {
       for (const c of SEED_CUSTOMERS) insertCustomer(c, nowIso);
@@ -6518,6 +6764,9 @@ function createJsonFallbackStore(dbPath, seedNow) {
     nextStaffCode,
     insertStaff,
     updateStaff,
+    getRolePermissionsMap,
+    setRolePermissions,
+    updateStaffCustomPermissions,
     recordStaffLoginFailure,
     resetStaffLoginFailures,
     updateStaffPin,

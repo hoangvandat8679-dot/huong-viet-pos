@@ -176,6 +176,12 @@
     </aside>
 
     <main class="hv-main adm-main">
+      <!-- Shown when user has view:admin but 0 permitted admin:* tabs -->
+      <section id="adm-no-perms-card" class="adm-section-card hv-card adm-no-perms" hidden>
+        <h2 class="adm-section-title">Chưa được cấp quyền mục Quản trị</h2>
+        <p class="adm-subtext">Tài khoản của bạn hiện chưa được bật quyền xem mục nào trong khu vực Quản trị. Vui lòng liên hệ <strong>Chủ quán</strong> để được cấp quyền phù hợp.</p>
+      </section>
+
       <!-- ===================================================================
            MODULE 1 (DEFAULT): DOANH THU & BÁO CÁO
            =================================================================== -->
@@ -937,6 +943,7 @@
             <button type="button" role="tab" id="subtab-staff-list" class="adm-subtab is-active" data-staff-subtab="list" aria-selected="true" aria-controls="staff-pane-list">Danh sách &amp; Phân quyền</button>
             <button type="button" role="tab" id="subtab-staff-live" class="adm-subtab" data-staff-subtab="live" aria-selected="false" aria-controls="staff-pane-live">Đang trong ca (Live)</button>
             <button type="button" role="tab" id="subtab-staff-attendance" class="adm-subtab" data-staff-subtab="attendance" aria-selected="false" aria-controls="staff-pane-attendance">Bảng Chấm công &amp; Giờ làm</button>
+            <button type="button" role="tab" id="subtab-staff-perms" class="adm-subtab adm-subtab-owner" data-staff-subtab="perms" aria-selected="false" aria-controls="staff-pane-perms" hidden>Phân quyền (Chủ quán)</button>
           </div>
 
           <!-- Sub-tab 1: Danh sách & Phân quyền -->
@@ -1049,6 +1056,37 @@
                   </tr>
                 </thead>
                 <tbody id="att-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Sub-tab 4: Phân quyền (Chủ quán) — Role Matrix -->
+          <div id="staff-pane-perms" class="adm-subpane" hidden>
+            <div class="adm-net-head" style="margin-bottom:10px">
+              <div>
+                <h3 style="margin:0 0 2px;font-size:1rem;color:var(--hv-ink)">Ma trận Phân quyền theo Vai trò (32 quyền)</h3>
+                <span class="adm-muted-sm">Cột <strong>Chủ quán</strong> luôn khoá Toàn quyền (100%). Thay đổi áp dụng tức thì cho toàn bộ nhân viên thuộc vai trò đó.</span>
+              </div>
+              <div class="adm-head-actions">
+                <button type="button" id="btn-perms-reset-default" class="hv-btn hv-btn-sm hv-btn-outline">Khôi phục mặc định</button>
+                <button type="button" id="btn-perms-save-roles" class="hv-btn hv-btn-sm hv-btn-gold">Lưu phân quyền vai trò</button>
+              </div>
+            </div>
+            <div id="role-perms-dirty-hint" class="adm-inline-hint" style="margin-bottom:10px" hidden>Bạn có thay đổi chưa lưu — nhấn <strong>Lưu phân quyền vai trò</strong> để áp dụng.</div>
+            <div class="adm-table-wrap adm-perms-table-wrap">
+              <table class="adm-data-table adm-perms-matrix" aria-label="Ma trận phân quyền theo vai trò">
+                <thead>
+                  <tr>
+                    <th class="adm-perms-sticky-col">Quyền hạn / Chức năng</th>
+                    <th class="adm-col-owner">Chủ quán</th>
+                    <th>Quản lý</th>
+                    <th>Thu ngân</th>
+                    <th>Bếp trưởng</th>
+                    <th>Bếp</th>
+                    <th>Phục vụ</th>
+                  </tr>
+                </thead>
+                <tbody id="role-perms-tbody"></tbody>
               </table>
             </div>
           </div>
@@ -2136,6 +2174,7 @@
           <div class="adm-form-field">
             <label for="staff-role" class="hv-label">Vai trò</label>
             <select id="staff-role" class="hv-select">
+              <option value="owner" id="staff-role-opt-owner" hidden>Chủ quán</option>
               <option value="manager">Quản lý</option>
               <option value="cashier">Thu ngân</option>
               <option value="chef">Bếp trưởng</option>
@@ -2406,6 +2445,31 @@
         <button type="button" id="btn-submit-station" class="hv-btn hv-btn-gold">Lưu khu bếp</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- DIALOG 15: PER-STAFF CUSTOM PERMISSION OVERRIDES (OWNER ONLY) -->
+  <dialog id="dlg-staff-perms" class="hv-dialog is-wide hv-no-print" closedby="any" aria-labelledby="dlg-staff-perms-title">
+    <div class="adm-dialog-box adm-dialog-wide">
+      <div class="adm-dialog-head">
+        <div>
+          <h2 id="dlg-staff-perms-title">Phân quyền chi tiết nhân viên</h2>
+          <p id="dlg-staff-perms-sub" class="adm-muted-sm" style="margin:2px 0 0">—</p>
+        </div>
+        <button type="button" class="hv-icon-btn" data-close-dialog="dlg-staff-perms" aria-label="Đóng">✕</button>
+      </div>
+      <div class="adm-dialog-body">
+        <input type="hidden" id="sperm-staff-id" value="">
+        <div id="sperm-summary-strip" class="adm-callout-teal hv-num">Đang tính quyền…</div>
+        <div id="sperm-groups-wrap" class="adm-sperm-groups"></div>
+      </div>
+      <div class="adm-dialog-foot" style="justify-content:space-between;flex-wrap:wrap">
+        <button type="button" id="btn-sperm-reset-role" class="hv-btn hv-btn-outline">Đặt lại theo vai trò</button>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="hv-btn hv-btn-ghost" data-close-dialog="dlg-staff-perms">Huỷ</button>
+          <button type="button" id="btn-sperm-save" class="hv-btn hv-btn-gold">Lưu phân quyền riêng</button>
+        </div>
+      </div>
+    </div>
   </dialog>
 
   <!-- DEDICATED @MEDIA PRINT SURFACE -->

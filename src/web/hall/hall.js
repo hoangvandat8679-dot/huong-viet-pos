@@ -448,6 +448,10 @@
   }
 
   async function handleServeItem(itemId) {
+    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:hall_serve')) {
+      HV.toast('Tài khoản của bạn chưa được cấp quyền xác nhận đáp món Hall.', 'warn');
+      return;
+    }
     const key = `serve:${itemId}`;
     if (state.busyKeys.has(key)) return;
     state.busyKeys.add(key);
@@ -471,6 +475,10 @@
   }
 
   async function handleServeTray(orderId, tableCode) {
+    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:hall_serve')) {
+      HV.toast('Tài khoản của bạn chưa được cấp quyền xác nhận đáp món Hall.', 'warn');
+      return;
+    }
     const key = `tray:${orderId}`;
     if (state.busyKeys.has(key)) return;
     state.busyKeys.add(key);
@@ -614,6 +622,10 @@
   });
 
   async function handleQrApproval(orderId, action) {
+    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:qr_approve')) {
+      HV.toast('Tài khoản của bạn chưa được cấp quyền duyệt/từ chối đơn QR.', 'warn');
+      return;
+    }
     const key = `qr-${action}:${orderId}`;
     if (state.busyKeys.has(key)) return;
     state.busyKeys.add(key);
@@ -651,9 +663,18 @@
   if (HV.notifications && typeof HV.notifications.mountAudioControls === 'function') {
     HV.notifications.mountAudioControls(dom.soundBtn, { sampleKind: 'ready' });
   }
+  const onHallPermUpdated = () => {
+    if (HV.auth && typeof HV.auth.applyNavVisibility === 'function') HV.auth.applyNavVisibility();
+    render();
+  };
+  window.addEventListener('hv:permissions-updated', onHallPermUpdated);
+  if (typeof window.__HV_REGISTER_DISPOSE__ === 'function') {
+    window.__HV_REGISTER_DISPOSE__(() => window.removeEventListener('hv:permissions-updated', onHallPermUpdated));
+  }
   (async function bootHall() {
     if (HV.auth && typeof HV.auth.requireRole === 'function') {
-      await HV.auth.requireRole(['hall', 'cashier', 'manager']);
+      await HV.auth.requireRole(['hall', 'cashier', 'manager'], { permission: 'view:hall' });
+      if (typeof HV.auth.applyNavVisibility === 'function') HV.auth.applyNavVisibility();
     }
     loadHallState();
     HV.startTicker(updateLiveWaitTimers, 1000);

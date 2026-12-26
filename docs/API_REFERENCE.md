@@ -1,53 +1,37 @@
-# Tài liệu API & WebSocket (API Reference) — Hương Việt v2.3
+# Tài liệu API & WebSocket (API Reference) — Hương Việt v2.4
 
 Trong chế độ **Dual-Port (`SPLIT_INTERNAL_SERVER=1`)**, mọi endpoint **Internal** gọi trên cổng Public (`8080`) trả về **stealth `404 Not Found`**.
 
 ---
 
-## 1. Khu bếp / Chia màn hình (`kitchen_stations` — *Internal*)
+## 1. Phân quyền Chủ quán & Ma trận 32 Quyền (`/api/admin/permissions*` — *Internal*)
 
 | Phương thức | Đường dẫn | Quyền | Mô tả |
 | :--- | :--- | :---: | :--- |
-| `GET` | `/api/stations` | `kitchen` / `hall` / `cashier` / `manager` | Danh sách khu bếp (`hot`, `drink`, `cold`, `dessert`, custom) |
-| `POST` | `/api/admin/stations` | `manager` | Tạo khu bếp mới (`id`, `name`, `short_name`, `color`, `sort_order`) |
-| `PATCH` | `/api/admin/stations/:id` | `manager` | Sửa / bật-tắt khu bếp |
-| `DELETE` | `/api/admin/stations/:id` | `manager` | Xoá khu custom (bảo vệ `hot`; tự chuyển mọi món về `hot`) |
-| `POST` | `/api/admin/stations/assign` | `manager` | Gán hàng loạt `item_ids` hoặc `category` sang `station_id` |
+| `GET` | `/api/admin/permissions` | `owner` hoặc `action:permissions_manage` | Trả `{ ok, catalog (32 keys), configurable_roles (5), role_permissions, default_role_permissions, staff }` |
+| `PUT` / `PATCH` | `/api/admin/permissions/roles/:role` | **`owner` ONLY** (`403 OWNER_ONLY`) | `{ permissions: string[] }`. Chặn sửa `'owner'` (`403 OWNER_PROTECTED`). Ghi `audit_logs` `permissions.role_update`, phát WS `permissions:updated` |
+| `PUT` / `PATCH` | `/api/admin/permissions/staff/:id` | **`owner` ONLY** (`403 OWNER_ONLY`) | `{ custom_permissions: { [key]: 'allow' \| 'deny' \| 'inherit' } }`. Chặn sửa tài khoản `role === 'owner'` (`403 OWNER_PROTECTED`). Ghi `permissions.staff_update`, phát `permissions:updated` + `staff:updated` |
 
-## 2. Điều khiển Giọng nói Bếp (`Voice Bump` — *Internal*)
+## 2. Xác thực & Chống leo thang đặc quyền (`/api/auth/*`, `/api/admin/staff*`)
 
 | Phương thức | Đường dẫn | Quyền | Mô tả |
 | :--- | :--- | :---: | :--- |
-| `POST` | `/api/kitchen/voice-bump` | `kitchen` / `chef` / `hall` / `manager` | `{ transcript, confidence?, station_id? }`. Kiểm tra `kds_voice_enabled` (`403 FEATURE_DISABLED`), chạy `voice.matchVoiceCommand()`. Không khớp trả `200 { matched: false, reason, candidates }` (`NO_WAKE_PHRASE`, `LOW_CONFIDENCE`, `NO_TABLE`, `NO_DISH_MATCH`, `AMBIGUOUS`). Khớp duy nhất → chuyển `'ready_for_hall'`, audit `kitchen.voice_bump`, broadcast `order:item_status` + `item:ready` |
+| `GET` | `/api/auth/me` | Internal | Trả `authenticated`, `staff`, **`is_owner`**, **`permissions: string[]`** (tính live từ `role_permissions` + `custom_permissions`) |
+| `POST` | `/api/auth/login` | Internal | `{ staff_code, pin }` (`NV00`/`999999` Chủ quán đầu tiên trong `demo-hints`). Trả cookie `HttpOnly` + `is_owner` + `permissions[]`; sai 5 lần → `423` + `auth.lockout` |
+| `POST` | `/api/auth/verify-override` | Đã đăng nhập | Chấp nhận PIN của **`owner`** hoặc **`manager`** đang hoạt động |
+| `POST` / `PATCH` / `DELETE` | `/api/admin/staff` · `/:id` | `admin:staff` | Người không phải `owner` nhận **`403 OWNER_ONLY`** nếu gán `role: 'owner'` và **`403 OWNER_PROTECTED`** nếu sửa/xoá/reset PIN tài khoản `owner`. `owner` không thể tự hạ quyền hoặc tự xoá chính mình (`403 OWNER_PROTECTED`) |
 
-## 3. Group QR Session (Ẩn danh tạm thời — *Public token-gated*)
+## 3. Các nhóm Endpoint Vận hành & Bảo mật (`v2.1` → `v2.4`)
 
-| Phương thức | Đường dẫn | Quyền | Mô tả |
-| :--- | :--- | :---: | :--- |
-| `GET` | `/api/qr/session?ban=XX&t=...&gt=...` | Public (HMAC) | Trạng thái nhóm bàn (`party_size`, `joined_count`, `is_full`, `members`, `order`, `shared_items`) |
-| `POST` | `/api/qr/session/join` | Public (HMAC) | `{ table_code, qr_token, guest_name, party_size? }`. Chặn `party_size` không hợp lệ (`400 INVALID_PARTY_SIZE`), chặn vượt sĩ số (`409 PARTY_FULL`), cấp `guest_token` (chỉ lưu băm SHA-256) |
-| `POST` | `/api/qr/session/update-qty` | Public (HMAC) | `{ table_code, qr_token, guest_token, order_item_id, delta\|qty }` cho món còn `pending`/`pending_approval`; broadcast `group:updated` |
-| `PATCH` | `/api/pos/tables/:code/party-size` | `hall` / `cashier` / `manager` *(Internal)* | Đổi giới hạn sĩ số của bàn đang mở |
+- **Checkout & Split-Checkout (`POST /api/orders/:id/checkout`, `/split-checkout`):** kiểm tra riêng **`action:pos_checkout`** (nếu Chủ quán đặt `deny`, trả `403` ngay cả khi có `action:pos_order`).
+- **Khu bếp (`GET /api/stations`, `/api/admin/stations*`, `/assign`):** `admin:features` cho CRUD/gán món.
+- **Giọng nói KDS (`POST /api/kitchen/voice-bump`):** `action:kitchen_bump` + `kds_voice_enabled`.
+- **Group QR (`GET /api/qr/session`, `POST /api/qr/session/join`, `/update-qty`, `PATCH /api/pos/tables/:code/party-size`):** ephemeral privacy wipe sau `paid`/`cancelled`.
+- **VietQR tại bàn (`GET /api/qr/bill`, `POST /api/qr/pay-claim`, `GET /api/pos/qr-payments`, `POST /api/pos/qr-payments/:id/{verify,reject}`, `POST /api/webhooks/vietqr`):** webhook fail-closed `503` nếu thiếu `HV_VIETQR_WEBHOOK_SECRET`.
+- **Két tiền & Điều chỉnh hoá đơn (`/api/admin/shifts/*`, `/api/admin/drawer/events`, `/api/admin/invoices/:id/adjust*`):** 9 mệnh giá VNĐ, `No-Sale` ESC/POS `1B 70 00 19 FA`, `invoice_adjustments` bất biến.
+- **Chấm công, Báo cáo & Hệ thống:** `/api/clock/*`, `/api/admin/attendance*`, `/api/admin/security/{posture,anomalies}`, `/api/admin/audit-logs`, `/api/admin/backup`, `/api/admin/revenue/export.xlsx`, `/api/settings/public`, `/api/health`, `/robots.txt`, `/shared/voice.js`.
 
-## 4. Thanh toán VietQR tại bàn & Webhook (`qr_payments`)
+## 4. Sự kiện WebSocket (`/ws`)
 
-| Phương thức | Đường dẫn | Quyền | Mô tả |
-| :--- | :--- | :---: | :--- |
-| `GET` | `/api/qr/bill?ban=XX&t=...&gt=...` | Public (HMAC) | Hoá đơn, `grand_total`, `verified_total`, `pending_total`, `remaining`, `by_guest`, `qr_payments`, `thank_you` template & cờ thanh toán |
-| `POST` | `/api/qr/pay-claim` | Public (HMAC) | `{ table_code, qr_token, split_mode: 'full'\|'equal'\|'by_item', amount?, parts?, item_ids?, part_label? }`. Luôn tạo `pending_verify` + mã `HVB...`, broadcast `payment:claimed` (`403 FEATURE_DISABLED` khi tắt) |
-| `GET` | `/api/pos/qr-payments` | `cashier` / `manager` *(Internal)* | Danh sách giao dịch + `summary` (`pendingCount`, `verifiedCount`, `rejectedCount`) + `remaining` |
-| `POST` | `/api/pos/qr-payments/:id/verify` | `cashier` / `manager` *(Internal)* | Xác nhận tiền vào; trả `speak_text` tiếng Việt; nếu `remaining <= 0` tự chốt đơn, tạo invoice, trừ BOM & **xoá sạch `table_guest_sessions` / `guest_label`** |
-| `POST` | `/api/pos/qr-payments/:id/reject` | `cashier` / `manager` *(Internal)* | Từ chối claim sai/chưa nhận tiền |
-| `POST` | `/api/webhooks/vietqr` | Public (Secret-gated) | Fail-closed **`503 WEBHOOK_NOT_CONFIGURED`** nếu thiếu `HV_VIETQR_WEBHOOK_SECRET`; `timingSafeEqual` trên `x-webhook-secret` / `Bearer`; khớp `transfer_ref` + số tiền → tự verify |
-
-## 5. Các nhóm endpoint khác (`v2.1` + `v2.2`)
-
-- **Auth (`/api/auth/*`):** `me`, `demo-hints`, `login`, `logout`, `change-pin`, `verify-override`.
-- **Két tiền & Hoá đơn (`/api/admin/shifts/*`, `/api/admin/drawer/events`, `/api/admin/invoices/:id/adjust*`):** `open`, `close`, `movement`, `open-drawer` (`no_sale` / `test_pulse`), `discount_adjust` / `method_change` / `partial_refund` / `full_refund` / `void_paid`.
-- **QR Anti-Abuse (`/api/tables/public`, `/api/admin/tables/:id/rotate-qr`, `/api/admin/tables/rotate-all-qr`, `/api/orders/:id/{approve-qr,reject-qr}`):** ký HMAC, xoay mã, honeypot, hàng đợi duyệt.
-- **Chấm công, Bảo mật & Báo cáo:** `/api/clock/*`, `/api/admin/attendance*`, `/api/admin/security/{posture,anomalies}`, `/api/admin/audit-logs`, `/api/admin/recipes*`, `/api/admin/inventory*`, `/api/admin/backup`, `/api/admin/revenue/export.xlsx`, `/api/settings/public` (trả 16 cờ Wave-7 không lộ bí mật), `/api/health`, `/robots.txt`, `/shared/voice.js`.
-
-## 6. Sự kiện WebSocket (`/ws`)
-
-- **Công khai:** `menu:updated`, `tables:updated`, `modifiers:updated`, `promotions:updated`, `settings:updated`, **`group:updated`**.
-- **Nội bộ (`staffOnly`):** `order:*`, `item:ready`, **`stations:updated`**, `qr:approval_needed`, **`payment:claimed`**, **`payment:verified`**, **`payment:rejected`**, `invoice:paid`, `invoices:updated`, `alert:*`, `reservation:*`, `recipes:updated`, `inventory:updated`, `shifts:updated`, `attendance:updated`, `staff:updated`, `audit:updated`, `security:alert`.
+- **Công khai:** `menu:updated`, `tables:updated`, `modifiers:updated`, `promotions:updated`, `settings:updated`, `group:updated`.
+- **Nội bộ (`staffOnly`):** **`permissions:updated`**, `order:*`, `item:ready`, `stations:updated`, `qr:approval_needed`, `payment:claimed`, `payment:verified`, `payment:rejected`, `invoice:paid`, `invoices:updated`, `alert:*`, `reservation:*`, `recipes:updated`, `inventory:updated`, `shifts:updated`, `attendance:updated`, `staff:updated`, `audit:updated`, `security:alert`.

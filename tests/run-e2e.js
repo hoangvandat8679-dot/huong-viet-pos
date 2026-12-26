@@ -367,23 +367,23 @@ function parseCliArgs(argv) {
       }
     } else {
       throw new Error(
-        `Unknown CLI flag '${arg}'. Supported flags: --tier=1|2|3|4|5|6|7|all --filter=<substr> --audit-suite`
+        `Unknown CLI flag '${arg}'. Supported flags: --tier=1|2|3|4|5|6|7|8|all --filter=<substr> --audit-suite`
       );
     }
   }
 
   let selectedTiers;
   if (tierArg === 'all') {
-    selectedTiers = [1, 2, 3, 4, 5, 6, 7];
+    selectedTiers = [1, 2, 3, 4, 5, 6, 7, 8];
   } else {
     const parts = tierArg.split(',').map((s) => s.trim()).filter(Boolean);
     if (parts.length === 0) {
-      throw new Error(`Invalid --tier='${tierArg}'. Expected 1, 2, 3, 4, 5, 6, 7, or all.`);
+      throw new Error(`Invalid --tier='${tierArg}'. Expected 1, 2, 3, 4, 5, 6, 7, 8, or all.`);
     }
     selectedTiers = [];
     for (const p of parts) {
-      if (!['1', '2', '3', '4', '5', '6', '7'].includes(p)) {
-        throw new Error(`Invalid --tier='${tierArg}'. Expected 1, 2, 3, 4, 5, 6, 7, or all.`);
+      if (!['1', '2', '3', '4', '5', '6', '7', '8'].includes(p)) {
+        throw new Error(`Invalid --tier='${tierArg}'. Expected 1, 2, 3, 4, 5, 6, 7, 8, or all.`);
       }
       const num = Number(p);
       if (!selectedTiers.includes(num)) selectedTiers.push(num);
@@ -402,6 +402,7 @@ function loadTierModules() {
     { tier: 5, file: 'tier5-security.js', mod: require('./tier5-security.js') },
     { tier: 6, file: 'tier6-pos-netsec.js', mod: require('./tier6-pos-netsec.js') },
     { tier: 7, file: 'tier7-stations-voice-pay.js', mod: require('./tier7-stations-voice-pay.js') },
+    { tier: 8, file: 'tier8-owner-rbac.js', mod: require('./tier8-owner-rbac.js') },
   ];
 
   return modules.map(({ tier, file, mod }) => {
@@ -428,6 +429,7 @@ async function runAuditSuite() {
     'tier5-security.js',
     'tier6-pos-netsec.js',
     'tier7-stations-voice-pay.js',
+    'tier8-owner-rbac.js',
     path.join('vendor', 'jsqr.js'),
   ];
 
@@ -470,7 +472,7 @@ async function runAuditSuite() {
 
     for (const t of tm.tests) {
       assert.ok(
-        typeof t.id === 'string' && /^T[1-7]-[A-Z0-9-]+$/.test(t.id),
+        typeof t.id === 'string' && /^T[1-8]-[A-Z0-9-]+$/.test(t.id),
         `Invalid test ID '${t.id}' in ${tm.file}`
       );
       assert.ok(!seenIds.has(t.id), `Duplicate test ID '${t.id}' across test suite`);
@@ -509,7 +511,8 @@ async function runAuditSuite() {
   assert.ok(tierCounts[5] >= 10, `Tier 5 requires >= 10 security tests, found ${tierCounts[5]}`);
   assert.ok(tierCounts[6] >= 6, `Tier 6 requires >= 6 POS/netsec tests, found ${tierCounts[6]}`);
   assert.ok(tierCounts[7] >= 6, `Tier 7 requires >= 6 stations/voice/pay tests, found ${tierCounts[7]}`);
-  assert.ok(totalTests >= 160, `Suite requires >= 160 total tests, found ${totalTests}`);
+  assert.ok(tierCounts[8] >= 5, `Tier 8 requires >= 5 owner/RBAC tests, found ${tierCounts[8]}`);
+  assert.ok(totalTests >= 165, `Suite requires >= 165 total tests, found ${totalTests}`);
 
   const t1ByFeature = {};
   const t2ByFeature = {};
@@ -526,7 +529,7 @@ async function runAuditSuite() {
     );
   }
   console.log(
-    `[PASS] Gate 2 — Registry thresholds: T1=${tierCounts[1]}, T2=${tierCounts[2]}, T3=${tierCounts[3]}, T4=${tierCounts[4]}, T5=${tierCounts[5]}, T6=${tierCounts[6]}, T7=${tierCounts[7]}, Total=${totalTests} (>= 160)`
+    `[PASS] Gate 2 — Registry thresholds: T1=${tierCounts[1]}, T2=${tierCounts[2]}, T3=${tierCounts[3]}, T4=${tierCounts[4]}, T5=${tierCounts[5]}, T6=${tierCounts[6]}, T7=${tierCounts[7]}, T8=${tierCounts[8]}, Total=${totalTests} (>= 165)`
   );
   console.log(`       Tier 1 per-feature: ${JSON.stringify(t1ByFeature)}`);
   console.log(`       Tier 2 per-feature: ${JSON.stringify(t2ByFeature)}`);
@@ -936,7 +939,7 @@ async function runLiveSuite({ selectedTiers, filter }) {
         const openedWs = [];
         const openedPages = [];
         const openedContexts = [];
-        const autoAuth = ![5, 6, 7].includes(tm.tier);
+        const autoAuth = ![5, 6, 7, 8].includes(tm.tier);
 
         const hasHeader = (hdrs, name) =>
           hdrs && Object.keys(hdrs).some((k) => k.toLowerCase() === name.toLowerCase());

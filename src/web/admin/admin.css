@@ -1969,3 +1969,189 @@ dialog#dlg-adm-station {
 @media (max-width: 600px) {
   .adm-toggle-row { flex-direction: column; align-items: flex-start; }
 }
+
+/* ==========================================================================
+   Wave-8: Owner Role Badge, Role Permission Matrix & 3-State Overrides
+   ========================================================================== */
+.adm-role-badge.role-owner {
+  background: linear-gradient(135deg, #fef3c7, #fde68a);
+  color: #78350f;
+  border: 1px solid #d97706;
+  font-weight: 800;
+}
+
+.adm-subtab-owner {
+  color: #92400e;
+}
+.adm-subtab-owner.is-active,
+.adm-subtab-owner[aria-selected="true"] {
+  color: #b45309;
+  border-bottom-color: #d97706;
+}
+
+.adm-owner-full-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  background: linear-gradient(135deg, #fef3c7, #fde68a);
+  color: #78350f;
+  border: 1px solid #d97706;
+  white-space: nowrap;
+}
+
+.adm-no-perms {
+  text-align: center;
+  padding: 40px 24px;
+}
+
+.adm-perms-table-wrap {
+  max-height: 620px;
+}
+
+.adm-perms-matrix th.adm-col-owner,
+.adm-perms-matrix td.adm-col-owner {
+  background: #fffbeb;
+  text-align: center;
+}
+
+.adm-perms-matrix td:not(.adm-perms-sticky-col),
+.adm-perms-matrix th:not(.adm-perms-sticky-col) {
+  text-align: center;
+  white-space: nowrap;
+}
+
+.adm-perms-sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: #ffffff;
+  min-width: 240px;
+  max-width: 300px;
+}
+.adm-perms-matrix thead th.adm-perms-sticky-col {
+  z-index: 3;
+  background: #f8fafc;
+}
+
+.adm-perms-group-row td {
+  background: #f1f5f9 !important;
+  color: var(--hv-ink);
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 7px 12px;
+  text-align: left !important;
+}
+
+.adm-perm-cell-btn {
+  width: 34px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--hv-line-strong);
+  background: #f8fafc;
+  color: #94a3b8;
+  font-size: 0.85rem;
+  font-weight: 800;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.adm-perm-cell-btn[aria-pressed="true"] {
+  background: var(--hv-green-soft);
+  border-color: var(--hv-green);
+  color: var(--hv-green-text);
+}
+
+.adm-perm-cell-btn.is-locked {
+  background: linear-gradient(135deg, #fef3c7, #fde68a);
+  border-color: #d97706;
+  color: #92400e;
+  cursor: not-allowed;
+}
+
+/* Per-Staff 3-State Override Modal */
+dialog#dlg-staff-perms {
+  width: min(760px, 95vw);
+  max-width: 95vw;
+}
+
+.adm-sperm-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.adm-sperm-group {
+  border: 1px solid var(--hv-line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.adm-sperm-group-head {
+  background: #f8fafc;
+  padding: 7px 12px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--hv-ink);
+  border-bottom: 1px solid var(--hv-line);
+}
+
+.adm-sperm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #f1f5f9;
+  flex-wrap: wrap;
+}
+.adm-sperm-row:last-child { border-bottom: 0; }
+
+.adm-sperm-info {
+  min-width: 200px;
+  flex: 1 1 240px;
+}
+.adm-sperm-info strong { display: block; font-size: 0.83rem; color: var(--hv-ink); }
+.adm-sperm-info small { color: var(--hv-muted); font-size: 0.73rem; }
+
+.adm-tri-seg {
+  display: inline-flex;
+  border: 1px solid var(--hv-line-strong);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #f8fafc;
+  flex: 0 0 auto;
+}
+
+.adm-tri-btn {
+  padding: 5px 9px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--hv-muted);
+  border: 0;
+  border-right: 1px solid var(--hv-line);
+  background: transparent;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.adm-tri-btn:last-child { border-right: 0; }
+
+.adm-tri-btn[data-state="inherit"].is-active { background: #e2e8f0; color: #0f172a; }
+.adm-tri-btn[data-state="allow"].is-active { background: var(--hv-green-soft); color: var(--hv-green-text); }
+.adm-tri-btn[data-state="deny"].is-active { background: var(--hv-danger-soft); color: var(--hv-danger-text); }
+
+@media (max-width: 640px) {
+  .adm-perms-sticky-col { min-width: 170px; max-width: 190px; }
+  .adm-sperm-row { flex-direction: column; align-items: flex-start; }
+  .adm-tri-seg { width: 100%; }
+  .adm-tri-btn { flex: 1 1 0; text-align: center; }
+}

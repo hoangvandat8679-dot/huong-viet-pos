@@ -389,7 +389,115 @@ function sanitizeSpreadsheetCell(val) {
   return str;
 }
 
+const PERMISSIONS_CATALOG = Object.freeze([
+  // --- view (Hiển thị màn hình · 5) ---
+  Object.freeze({ key: 'view:kitchen', group: 'view', label: 'Màn hình Bếp (KDS)', desc: 'Truy cập giao diện chế biến món tại bếp (/kitchen)' }),
+  Object.freeze({ key: 'view:hall', group: 'view', label: 'Màn hình Phục vụ (Hall)', desc: 'Truy cập giao diện chạy bàn & nhận món (/hall)' }),
+  Object.freeze({ key: 'view:pos', group: 'view', label: 'Màn hình Thu ngân (POS)', desc: 'Truy cập giao diện bán hàng & thu ngân (/pos)' }),
+  Object.freeze({ key: 'view:admin', group: 'view', label: 'Trang Quản trị (Admin)', desc: 'Truy cập khu vực quản trị quán (/admin)' }),
+  Object.freeze({ key: 'view:clock', group: 'view', label: 'Màn hình Chấm công', desc: 'Truy cập kiosk chấm công nhân viên (/clock)' }),
+
+  // --- admin (Tab con Quản trị · 11) ---
+  Object.freeze({ key: 'admin:reports', group: 'admin', label: 'Báo cáo & Doanh thu', desc: 'Xem KPI doanh thu, biểu đồ và thống kê bán hàng' }),
+  Object.freeze({ key: 'admin:invoices', group: 'admin', label: 'Sổ Hoá đơn & Ca làm', desc: 'Xem lịch sử hoá đơn, Z-Report và biến động két tiền' }),
+  Object.freeze({ key: 'admin:menu', group: 'admin', label: 'Thực đơn, Topping & BOM', desc: 'Thêm/sửa món ăn, tuỳ chọn, allergen và định lượng công thức' }),
+  Object.freeze({ key: 'admin:inventory', group: 'admin', label: 'Kho nguyên liệu', desc: 'Quản lý tồn kho, nhập/xuất và kiểm kê nguyên liệu' }),
+  Object.freeze({ key: 'admin:crm', group: 'admin', label: 'Khách hàng & Đặt bàn', desc: 'Quản lý danh sách khách hàng CRM và lịch đặt bàn' }),
+  Object.freeze({ key: 'admin:staff', group: 'admin', label: 'Nhân viên & Chấm công', desc: 'Quản lý hồ sơ nhân sự, lịch làm và bảng chấm công' }),
+  Object.freeze({ key: 'admin:promos', group: 'admin', label: 'Khuyến mãi & Voucher', desc: 'Tạo và quản lý mã giảm giá, chương trình ưu đãi' }),
+  Object.freeze({ key: 'admin:features', group: 'admin', label: 'Công tắc tính năng', desc: 'Bật/tắt khu bếp, giọng nói KDS, gọi món nhóm và thanh toán tại bàn' }),
+  Object.freeze({ key: 'admin:tables', group: 'admin', label: 'Sơ đồ bàn & Mã QR', desc: 'Cấu hình khu vực bàn, in và xoay mã QR HMAC' }),
+  Object.freeze({ key: 'admin:settings', group: 'admin', label: 'Cài đặt quán & Két tiền', desc: 'Chỉnh thông tin quán, VietQR, máy in ESC/POS và bảo mật QR' }),
+  Object.freeze({ key: 'admin:audit', group: 'admin', label: 'Nhật ký & Bảo mật', desc: 'Xem audit_logs bất biến, cảnh báo bất thường và cách ly mạng' }),
+
+  // --- action (Thao tác vận hành & nhạy cảm · 16) ---
+  Object.freeze({ key: 'action:kitchen_bump', group: 'action', label: 'Ra món / Đáp món (KDS)', desc: 'Chuyển trạng thái nấu, đáp món sẵn sàng và ra lệnh giọng nói' }),
+  Object.freeze({ key: 'action:hall_serve', group: 'action', label: 'Bưng món / Phục vụ (Hall)', desc: 'Đánh dấu món đã bưng ra bàn và xử lý chuông gọi phục vụ' }),
+  Object.freeze({ key: 'action:qr_approve', group: 'action', label: 'Duyệt đơn QR từ xa', desc: 'Chấp nhận hoặc từ chối đơn gọi món QR trong hàng đợi duyệt' }),
+  Object.freeze({ key: 'action:pos_order', group: 'action', label: 'Tạo đơn & thêm món (POS)', desc: 'Lập đơn tại quầy, chuyển/gộp/tách bàn và sửa số lượng khách' }),
+  Object.freeze({ key: 'action:pos_checkout', group: 'action', label: 'Thanh toán hoá đơn (POS)', desc: 'Thu tiền mặt, chuyển khoản QR hoặc thẻ và xuất hoá đơn' }),
+  Object.freeze({ key: 'action:pos_qr_verify', group: 'action', label: 'Xác nhận VietQR tại bàn', desc: 'Duyệt hoặc từ chối yêu cầu xác nhận chuyển khoản của khách' }),
+  Object.freeze({ key: 'action:pos_discount_high', group: 'action', label: 'Giảm giá cao (> 20%)', desc: 'Áp mức chiết khấu trên 20% mà không cần PIN duyệt của Quản lý' }),
+  Object.freeze({ key: 'action:pos_void_cancel', group: 'action', label: 'Huỷ món / Huỷ đơn', desc: 'Huỷ món đã gửi bếp hoặc huỷ đơn mở không cần PIN duyệt' }),
+  Object.freeze({ key: 'action:pos_invoice_adjust', group: 'action', label: 'Điều chỉnh / Hoàn hoá đơn', desc: 'Áp giảm giá bù, đổi PT thanh toán, hoàn tiền hoặc huỷ HĐ đã TT' }),
+  Object.freeze({ key: 'action:shift_open_close', group: 'action', label: 'Mở / Đóng ca thu ngân', desc: 'Mở ca, đếm mệnh giá tiền VNĐ và chốt Z-Report cuối ca' }),
+  Object.freeze({ key: 'action:cash_movement_high', group: 'action', label: 'Nộp két / Chi vặt > 200k', desc: 'Ghi nhận nộp két an toàn hoặc chi vặt lớn không cần PIN duyệt' }),
+  Object.freeze({ key: 'action:drawer_no_sale', group: 'action', label: 'Mở két không bán hàng', desc: 'Kích xung mở két tiền mặt thủ công (No-Sale / Test Pulse)' }),
+  Object.freeze({ key: 'action:staff_reset_pin', group: 'action', label: 'Đặt lại PIN nhân viên', desc: 'Reset mã PIN và thu hồi phiên đăng nhập của nhân viên' }),
+  Object.freeze({ key: 'action:attendance_adjust', group: 'action', label: 'Điều chỉnh chấm công', desc: 'Sửa giờ vào/ra, tăng ca kèm lý do bắt buộc trong nhật ký' }),
+  Object.freeze({ key: 'action:backup_export', group: 'action', label: 'Xuất sao lưu dữ liệu', desc: 'Tải file backup JSON toàn hệ thống và xuất báo cáo Excel (.xlsx)' }),
+  Object.freeze({ key: 'action:permissions_manage', group: 'action', label: 'Quản lý phân quyền', desc: 'Cấu hình quyền mặc định theo vai trò và ghi đè quyền từng nhân viên' }),
+]);
+
+const ALL_PERMISSION_KEYS = Object.freeze(PERMISSIONS_CATALOG.map((p) => p.key));
+const ALL_PERMISSION_KEYS_SET = new Set(ALL_PERMISSION_KEYS);
+
+const CONFIGURABLE_ROLES = Object.freeze(['manager', 'cashier', 'chef', 'kitchen', 'hall']);
+
+const DEFAULT_ROLE_PERMISSIONS = Object.freeze({
+  owner: Object.freeze([...ALL_PERMISSION_KEYS]),
+  manager: Object.freeze(ALL_PERMISSION_KEYS.filter((k) => k !== 'action:permissions_manage')),
+  cashier: Object.freeze([
+    'view:pos',
+    'view:clock',
+    'action:pos_order',
+    'action:pos_checkout',
+    'action:pos_qr_verify',
+    'action:qr_approve',
+    'action:shift_open_close',
+  ]),
+  chef: Object.freeze([
+    'view:kitchen',
+    'view:hall',
+    'view:clock',
+    'action:kitchen_bump',
+    'action:hall_serve',
+  ]),
+  kitchen: Object.freeze([
+    'view:kitchen',
+    'view:clock',
+    'action:kitchen_bump',
+  ]),
+  hall: Object.freeze([
+    'view:hall',
+    'view:clock',
+    'action:hall_serve',
+    'action:qr_approve',
+  ]),
+});
+
 const ROLE_PERMISSIONS = Object.freeze({
+  owner: Object.freeze([
+    'owner',
+    'manager',
+    'admin',
+    'cashier',
+    'chef',
+    'kitchen',
+    'hall',
+    'orders:read',
+    'orders:write',
+    'orders:cancel',
+    'orders:void_item',
+    'orders:checkout',
+    'orders:kitchen',
+    'orders:serve',
+    'discount:high',
+    'tables:manage',
+    'shifts:manage',
+    'alerts:resolve',
+    'admin:menu',
+    'admin:inventory',
+    'admin:recipes',
+    'admin:staff',
+    'admin:attendance',
+    'admin:settings',
+    'admin:reports',
+    'admin:audit',
+    'admin:security',
+    'admin:backup',
+    ...ALL_PERMISSION_KEYS,
+  ]),
   manager: Object.freeze([
     'manager',
     'admin',
@@ -449,6 +557,7 @@ const ROLE_PERMISSIONS = Object.freeze({
 
 /**
  * Normalizes a role string, mapping legacy 'admin' alias to 'manager'.
+ * 'owner' stays 'owner' at the top of the hierarchy.
  */
 function normalizeRole(role) {
   const r = String(role || '').trim().toLowerCase();
@@ -458,7 +567,7 @@ function normalizeRole(role) {
 
 /**
  * Checks whether `role` satisfies at least one entry in `allowedRoles`.
- * Hierarchy: manager (alias admin) > cashier / chef / kitchen / hall; chef >= kitchen.
+ * Hierarchy: owner > manager (alias admin) > cashier / chef / kitchen / hall; chef >= kitchen.
  */
 function hasRole(role, allowedRoles) {
   const userRole = normalizeRole(role);
@@ -467,6 +576,7 @@ function hasRole(role, allowedRoles) {
   }
   const list = Array.isArray(allowedRoles) ? allowedRoles : [allowedRoles];
   if (list.length === 0) return false;
+  if (userRole === 'owner') return true;
 
   const userPerms = ROLE_PERMISSIONS[userRole];
   for (let i = 0; i < list.length; i++) {
@@ -477,6 +587,115 @@ function hasRole(role, allowedRoles) {
     }
   }
   return false;
+}
+
+/**
+ * Filters a custom permission override map so only valid keys with 'allow' | 'deny' remain.
+ * Any 'inherit', null, undefined, or unknown key is omitted/deleted cleanly.
+ */
+function sanitizeCustomPermissions(input) {
+  const out = {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return out;
+  }
+  const keys = Object.keys(input);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (!ALL_PERMISSION_KEYS_SET.has(key)) continue;
+    const rawVal = input[key];
+    if (typeof rawVal !== 'string') continue;
+    const val = rawVal.trim().toLowerCase();
+    if (val === 'allow' || val === 'deny') {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves the sorted effective permission key list for a role plus optional
+ * per-role defaults map and per-staff custom allow/deny overrides.
+ * - `owner` always receives all 32 permissions immutably.
+ * - `action:permissions_manage` is excluded by default for non-owners unless explicitly allowed.
+ */
+function resolveEffectivePermissions(role, rolePermsMap, customPerms) {
+  const normRole = normalizeRole(role);
+  if (normRole === 'owner') {
+    return [...ALL_PERMISSION_KEYS].sort();
+  }
+
+  const hasCustomRoleList =
+    rolePermsMap &&
+    typeof rolePermsMap === 'object' &&
+    Object.prototype.hasOwnProperty.call(rolePermsMap, normRole) &&
+    Array.isArray(rolePermsMap[normRole]);
+
+  const base = hasCustomRoleList
+    ? rolePermsMap[normRole]
+    : Object.prototype.hasOwnProperty.call(DEFAULT_ROLE_PERMISSIONS, normRole)
+    ? DEFAULT_ROLE_PERMISSIONS[normRole]
+    : [];
+
+  const effective = new Set();
+  for (let i = 0; i < base.length; i++) {
+    const key = base[i];
+    if (!ALL_PERMISSION_KEYS_SET.has(key)) continue;
+    if (key === 'action:permissions_manage') continue;
+    effective.add(key);
+  }
+
+  const cleanOverrides = sanitizeCustomPermissions(customPerms);
+  const overrideKeys = Object.keys(cleanOverrides);
+  for (let i = 0; i < overrideKeys.length; i++) {
+    const key = overrideKeys[i];
+    if (cleanOverrides[key] === 'allow') {
+      effective.add(key);
+    } else if (cleanOverrides[key] === 'deny') {
+      effective.delete(key);
+    }
+  }
+
+  return Array.from(effective).sort();
+}
+
+/**
+ * Safely checks whether a user object or role string holds `permKey`.
+ * `owner` always returns true. Never throws on malformed input.
+ */
+function hasPermission(userOrRole, permKey, rolePermsMap) {
+  if (typeof permKey !== 'string' || !permKey) return false;
+
+  if (typeof userOrRole === 'string') {
+    const normRole = normalizeRole(userOrRole);
+    if (normRole === 'owner') return true;
+    return resolveEffectivePermissions(normRole, rolePermsMap, {}).includes(permKey);
+  }
+
+  if (!userOrRole || typeof userOrRole !== 'object') {
+    return false;
+  }
+
+  const normRole = normalizeRole(userOrRole.role);
+  if (normRole === 'owner' || userOrRole.is_owner === true) {
+    return true;
+  }
+
+  if (Array.isArray(userOrRole.permissions)) {
+    return userOrRole.permissions.includes(permKey);
+  }
+  if (Array.isArray(userOrRole.effective_permissions)) {
+    return userOrRole.effective_permissions.includes(permKey);
+  }
+
+  let custom = userOrRole.custom_permissions;
+  if (!custom && typeof userOrRole.custom_permissions_json === 'string') {
+    try {
+      custom = JSON.parse(userOrRole.custom_permissions_json);
+    } catch (_) {
+      custom = {};
+    }
+  }
+  return resolveEffectivePermissions(normRole, rolePermsMap, custom).includes(permKey);
 }
 
 const DEFAULT_QR_SECRET_FILE = path.join(__dirname, '..', '..', 'data', '.qr_secret');
@@ -600,6 +819,10 @@ function verifyTableQrToken(tableCode, token, version = 1) {
 module.exports = {
   SESSION_COOKIE_NAME,
   CONTENT_SECURITY_POLICY,
+  PERMISSIONS_CATALOG,
+  ALL_PERMISSION_KEYS,
+  CONFIGURABLE_ROLES,
+  DEFAULT_ROLE_PERMISSIONS,
   ROLE_PERMISSIONS,
   isValidPin,
   hashPin,
@@ -618,6 +841,9 @@ module.exports = {
   sanitizeSpreadsheetCell,
   normalizeRole,
   hasRole,
+  sanitizeCustomPermissions,
+  resolveEffectivePermissions,
+  hasPermission,
   setQrSecretFile,
   getQrSecret,
   getQrSecretSource,

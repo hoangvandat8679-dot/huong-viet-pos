@@ -740,6 +740,10 @@
   }
 
   async function handleSingleItemAction(itemId, act) {
+    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:kitchen_bump')) {
+      HV.toast('Tài khoản của bạn chưa được cấp quyền thao tác ra món Bếp.', 'warn');
+      return;
+    }
     const key = `item:${itemId}`;
     if (state.busyKeys.has(key)) return;
     state.busyKeys.add(key);
@@ -771,6 +775,10 @@
   }
 
   async function handleBatchAction(action, payload) {
+    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:kitchen_bump')) {
+      HV.toast('Tài khoản của bạn chưa được cấp quyền thao tác ra món Bếp.', 'warn');
+      return;
+    }
     const key = `batch:${JSON.stringify(payload)}`;
     if (state.busyKeys.has(key)) return;
     state.busyKeys.add(key);
@@ -1028,6 +1036,10 @@
   }
 
   async function processVoiceTranscript(transcript, confidence = 1) {
+    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:kitchen_bump')) {
+      setVoiceStatus('⚠ Tài khoản chưa có quyền thao tác ra món Bếp (action:kitchen_bump).', false);
+      return;
+    }
     const raw = String(transcript || '').trim();
     if (!raw) return;
     setVoiceStatus(`Đang xử lý: “${raw}”…`);
@@ -1187,9 +1199,18 @@
   if (HV.notifications && typeof HV.notifications.mountAudioControls === 'function') {
     HV.notifications.mountAudioControls(dom.soundBtn, { sampleKind: 'order' });
   }
+  const onKdsPermUpdated = () => {
+    if (HV.auth && typeof HV.auth.applyNavVisibility === 'function') HV.auth.applyNavVisibility();
+    render();
+  };
+  window.addEventListener('hv:permissions-updated', onKdsPermUpdated);
+  if (typeof window.__HV_REGISTER_DISPOSE__ === 'function') {
+    window.__HV_REGISTER_DISPOSE__(() => window.removeEventListener('hv:permissions-updated', onKdsPermUpdated));
+  }
   (async function bootKitchen() {
     if (HV.auth && typeof HV.auth.requireRole === 'function') {
-      await HV.auth.requireRole(['kitchen', 'chef', 'manager']);
+      await HV.auth.requireRole(['kitchen', 'chef', 'manager'], { permission: 'view:kitchen' });
+      if (typeof HV.auth.applyNavVisibility === 'function') HV.auth.applyNavVisibility();
     }
     loadOpenOrders();
     HV.startTicker(updateLiveSlaTimers, 1000);

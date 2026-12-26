@@ -977,9 +977,50 @@ function createApiHandler(options = {}) {
     return staff;
   }
 
-  function requireManagerOverride(req, overridePin, actionLabel = 'Thao tác nhạy cảm') {
+  function isOwner(staff) {
+    return Boolean(staff && (staff.role === 'owner' || staff.is_owner === true));
+  }
+
+  function requireOwner(req, msg = 'Chỉ Chủ quán (owner) mới có quyền thực hiện thao tác này') {
     const staff = requireAuth(req);
-    if (hasRole(staff.role, ['manager'])) {
+    if (!isOwner(staff)) {
+      throw new ApiError(403, 'OWNER_ONLY', msg);
+    }
+    return staff;
+  }
+
+  function staffCan(staff, permKey) {
+    if (!staff) return false;
+    if (isOwner(staff)) return true;
+    const roleMap = typeof db.getRolePermissionsMap === 'function' ? db.getRolePermissionsMap() : undefined;
+    if (sec && typeof sec.hasPermission === 'function') {
+      return sec.hasPermission(staff, permKey, roleMap);
+    }
+    return hasRole(staff.role, ['manager']);
+  }
+
+  function requirePermission(req, permKey, msg = 'Bạn không có quyền thực hiện thao tác này') {
+    const staff = requireAuth(req);
+    if (!staffCan(staff, permKey)) {
+      throw new ApiError(403, 'FORBIDDEN', msg, { required_permission: permKey });
+    }
+    return staff;
+  }
+
+  function requireAnyPermission(req, permKeys, msg = 'Bạn không có quyền thực hiện thao tác này') {
+    const staff = requireAuth(req);
+    if (isOwner(staff)) return staff;
+    if (Array.isArray(permKeys) && permKeys.some((k) => staffCan(staff, k))) return staff;
+    throw new ApiError(403, 'FORBIDDEN', msg, { required_permissions: permKeys });
+  }
+
+  function requireManagerOverride(req, overridePin, actionLabel = 'Thao tác nhạy cảm', bypassPerm = '') {
+    const staff = requireAuth(req);
+    if (isOwner(staff)) return staff;
+    if (bypassPerm && staffCan(staff, bypassPerm)) {
+      return staff;
+    }
+    if (!bypassPerm && hasRole(staff.role, ['manager'])) {
       return staff;
     }
     const rawPin = String(overridePin ?? '').trim();
@@ -987,7 +1028,7 @@ function createApiHandler(options = {}) {
       throw new ApiError(
         403,
         'MANAGER_OVERRIDE_REQUIRED',
-        `${actionLabel} cần mã PIN xác nhận của Quản lý`
+        `${actionLabel} cần mã PIN xác nhận của Chủ quán hoặc Quản lý`
       );
     }
     const key = `${req.auth.ip}:${staff.id}`;
@@ -1072,61 +1113,74 @@ function createApiHandler(options = {}) {
     // Require login for everything else
     requireAuth(req);
 
-    // Kitchen stations read (all ops staff)
+    // Granular Permissions API (Wave 8)
+    if (pathname === '/api/admin/permissions' && method === 'GET') {
+      requirePermission(req, 'action:permissions_manage', 'Chỉ Chủ quán hoặc người được uỷ quyền mới xem được ma trận phân quyền');
+      return;
+    }
+    if (
+      /^\/api\/admin\/permissions\/(roles|staff)\/[^/]+$/.test(pathname) &&
+      (method === 'PUT' || method === 'PATCH')
+    ) {
+      requireOwner(req, 'Chỉ Chủ quán (owner) mới được thay đổi phân quyền');
+      return;
+    }
+
+    // Kitchen stations
     if (pathname === '/api/stations' && method === 'GET') {
-      requireRoles(req, ['kitchen', 'chef', 'hall', 'cashier', 'manager']);
+      requireAnyPermission(req, ['view:kitchen', 'view:hall', 'view:pos', 'view:admin', 'admin:features']);
       return;
     }
-    // Kitchen / Chef / Manager (voice-bump also allows hall)
-    if (pathname === '/api/kitchen/batch') {
-      requireRoles(req, ['kitchen', 'chef', 'manager']);
+    if (pathname.startsWith('/api/admin/stations')) {
+      requirePermission(req, 'admin:features');
       return;
     }
-    if (pathname === '/api/kitchen/voice-bump') {
-      requireRoles(req, ['kitchen', 'chef', 'hall', 'manager']);
+    // Kitchen / Voice Bump
+    if (pathname === '/api/kitchen/batch' || pathname === '/api/kitchen/voice-bump') {
+      requirePermission(req, 'action:kitchen_bump');
       return;
     }
-    // POS QR Payments & Party-size update
-    if (/^\/api\/pos\/tables\/[^/]+\/party-size$/.test(pathname) && method === 'PATCH') {
-      requireRoles(req, ['hall', 'cashier', 'manager']);
-      return;
-    }
-    if (pathname === '/api/pos/qr-payments' || /^\/api\/pos\/qr-payments\/[^/]+\/(verify|reject)$/.test(pathname)) {
-      requireRoles(req, ['cashier', 'manager']);
-      return;
-    }
-    // Hall / Manager
+    // Hall
     if (pathname === '/api/hall/serve-batch') {
-      requireRoles(req, ['hall', 'manager']);
+      requirePermission(req, 'action:hall_serve');
       return;
     }
-    // QR approval queue (hall / cashier / manager)
+    // QR approval queue
     if (/^\/api\/orders\/[^/]+\/(approve-qr|reject-qr)$/.test(pathname) && method === 'POST') {
-      requireRoles(req, ['hall', 'cashier', 'manager']);
+      requirePermission(req, 'action:qr_approve');
       return;
     }
-    // Order item status updates (kitchen/hall/cashier/manager)
+    // Order item status updates
     if (/^\/api\/order-items\/[^/]+$/.test(pathname) && method === 'PATCH') {
-      requireRoles(req, ['kitchen', 'chef', 'hall', 'cashier', 'manager']);
+      requireAnyPermission(req, ['action:kitchen_bump', 'action:hall_serve', 'action:pos_order', 'action:pos_void_cancel']);
       return;
     }
     // Alerts read/resolve
     if (pathname === '/api/alerts' && method === 'GET') {
-      requireRoles(req, ['hall', 'cashier', 'kitchen', 'chef', 'manager']);
+      requireAnyPermission(req, ['view:hall', 'view:pos', 'view:kitchen', 'view:admin']);
       return;
     }
     if (/^\/api\/alerts\/[^/]+\/resolve$/.test(pathname)) {
-      requireRoles(req, ['hall', 'cashier', 'manager']);
+      requireAnyPermission(req, ['action:hall_serve', 'action:pos_order', 'view:pos']);
       return;
     }
-    // Orders read (kitchen/hall/cashier/manager)
+    // Orders read
     if ((pathname === '/api/orders' || /^\/api\/orders\/[^/]+$/.test(pathname)) && method === 'GET') {
-      requireRoles(req, ['kitchen', 'chef', 'hall', 'cashier', 'manager']);
+      requireAnyPermission(req, ['view:kitchen', 'view:hall', 'view:pos', 'view:admin']);
       return;
     }
-    // Shifts & drawer (cashier + manager)
+    // POS QR Payments & Party-size update
+    if (/^\/api\/pos\/tables\/[^/]+\/party-size$/.test(pathname) && method === 'PATCH') {
+      requireAnyPermission(req, ['action:hall_serve', 'action:pos_order', 'view:pos']);
+      return;
+    }
+    if (pathname === '/api/pos/qr-payments' || /^\/api\/pos\/qr-payments\/[^/]+\/(verify|reject)$/.test(pathname)) {
+      requirePermission(req, 'action:pos_qr_verify');
+      return;
+    }
+    // Shifts & drawer
     if (pathname === '/api/admin/shifts' && method === 'GET') {
-      requireRoles(req, ['cashier', 'manager']);
+      requireAnyPermission(req, ['action:shift_open_close', 'admin:invoices', 'admin:reports']);
       return;
     }
     if (
@@ -1136,41 +1190,94 @@ function createApiHandler(options = {}) {
         pathname === '/api/admin/shifts/open-drawer') &&
       method === 'POST'
     ) {
-      requireRoles(req, ['cashier', 'manager']);
+      requireAnyPermission(req, ['action:shift_open_close', 'action:drawer_no_sale', 'action:cash_movement_high']);
       return;
     }
     if (pathname === '/api/admin/drawer/events' && method === 'GET') {
-      requireRoles(req, ['cashier', 'manager']);
+      requireAnyPermission(req, ['action:shift_open_close', 'admin:invoices', 'admin:audit']);
       return;
     }
-    // Post-payment invoice adjustments (cashier w/ manager override, or manager)
+    // Post-payment invoice adjustments (caller needs pos_invoice_adjust OR cashier pos_checkout + Manager PIN)
     if (/^\/api\/admin\/invoices\/[^/]+\/(adjust|adjustments)$/.test(pathname)) {
-      requireRoles(req, ['cashier', 'manager']);
+      requireAnyPermission(req, ['action:pos_invoice_adjust', 'action:pos_checkout', 'admin:invoices']);
+      return;
+    }
+    // Strict checkout permission (cannot be bypassed by action:pos_order!)
+    if (/^\/api\/orders\/[^/]+\/(checkout|split-checkout)$/.test(pathname)) {
+      requirePermission(req, 'action:pos_checkout');
       return;
     }
     // POS mutations & invoices & reservations
     if (
-      /^\/api\/orders\/[^/]+\/(pricing|move-table|merge-table|split-checkout|checkout|cancel)$/.test(pathname) ||
+      /^\/api\/orders\/[^/]+\/(pricing|move-table|merge-table|cancel)$/.test(pathname) ||
       /^\/api\/invoices\/[^/]+$/.test(pathname)
     ) {
-      requireRoles(req, ['cashier', 'manager']);
+      requireAnyPermission(req, ['action:pos_order', 'action:pos_checkout', 'action:pos_void_cancel']);
       return;
     }
     if (pathname === '/api/reservations' && method === 'GET') {
-      requireRoles(req, ['hall', 'cashier', 'manager']);
+      requireAnyPermission(req, ['view:hall', 'view:pos', 'view:admin']);
       return;
     }
     if (/^\/api\/reservations\/[^/]+(\/check-in)?$/.test(pathname)) {
-      requireRoles(req, ['cashier', 'manager']);
+      requireAnyPermission(req, ['action:pos_order', 'action:hall_serve', 'view:pos']);
       return;
     }
-    // All remaining /api/admin/*, PUT /api/settings, GET /api/network-info => manager only
+    // Admin granular tabs (Wave 8)
+    if (pathname.startsWith('/api/admin/revenue')) {
+      requirePermission(req, 'admin:reports');
+      return;
+    }
+    if (pathname === '/api/admin/invoices' && method === 'GET') {
+      requirePermission(req, 'admin:invoices');
+      return;
+    }
     if (
-      pathname.startsWith('/api/admin/') ||
-      (pathname === '/api/settings' && method === 'PUT') ||
-      pathname === '/api/network-info'
+      pathname.startsWith('/api/admin/menu') ||
+      pathname.startsWith('/api/admin/modifiers') ||
+      pathname.startsWith('/api/admin/recipes')
     ) {
-      requireRoles(req, ['manager']);
+      requirePermission(req, 'admin:menu');
+      return;
+    }
+    if (pathname.startsWith('/api/admin/inventory')) {
+      requirePermission(req, 'admin:inventory');
+      return;
+    }
+    if (pathname.startsWith('/api/admin/customers')) {
+      requirePermission(req, 'admin:crm');
+      return;
+    }
+    if (pathname.startsWith('/api/admin/staff')) {
+      requirePermission(req, 'admin:staff');
+      return;
+    }
+    if (pathname.startsWith('/api/admin/attendance')) {
+      requireAnyPermission(req, ['admin:staff', 'action:attendance_adjust']);
+      return;
+    }
+    if (pathname.startsWith('/api/admin/promotions')) {
+      requirePermission(req, 'admin:promos');
+      return;
+    }
+    if (pathname.startsWith('/api/admin/tables')) {
+      requirePermission(req, 'admin:tables');
+      return;
+    }
+    if (pathname.startsWith('/api/admin/settings') || (pathname === '/api/settings' && method === 'PUT') || pathname === '/api/network-info') {
+      requirePermission(req, 'admin:settings');
+      return;
+    }
+    if (pathname.startsWith('/api/admin/audit-logs') || pathname.startsWith('/api/admin/security/')) {
+      requirePermission(req, 'admin:audit');
+      return;
+    }
+    if (pathname === '/api/admin/backup') {
+      requirePermission(req, 'action:backup_export');
+      return;
+    }
+    if (pathname.startsWith('/api/admin/')) {
+      requireRoles(req, ['owner', 'manager']);
       return;
     }
   }
@@ -1215,10 +1322,13 @@ function createApiHandler(options = {}) {
 
       // GET /api/auth/me
       if (method === 'GET' && pathname === '/api/auth/me') {
+        const enriched = auth.authenticated && auth.staff ? enrichStaffWithAttendance(auth.staff) : null;
         sendJson(res, 200, {
           ok: true,
-          authenticated: Boolean(auth.authenticated && auth.staff),
-          staff: auth.authenticated && auth.staff ? enrichStaffWithAttendance(auth.staff) : null,
+          authenticated: Boolean(enriched),
+          is_owner: Boolean(enriched && enriched.is_owner),
+          permissions: enriched ? (enriched.permissions || []) : [],
+          staff: enriched,
         });
         return true;
       }
@@ -1233,10 +1343,12 @@ function createApiHandler(options = {}) {
         const allStaff = db.listStaff().items;
         const accounts = allStaff
           .filter((s) => s.active === 1 && s.must_change_pin === 1 && DEMO_STAFF_PINS[s.staff_code])
+          .sort((a, b) => (a.role === 'owner' ? 0 : 1) - (b.role === 'owner' ? 0 : 1) || String(a.staff_code).localeCompare(String(b.staff_code)))
           .map((s) => ({
             staff_code: s.staff_code,
             name: s.name,
             role: s.role,
+            is_owner: s.role === 'owner',
             demo_pin: DEMO_STAFF_PINS[s.staff_code],
           }));
         sendJson(res, 200, { ok: true, enabled: accounts.length > 0, accounts });
@@ -1357,7 +1469,17 @@ function createApiHandler(options = {}) {
           maxAgeSec: SESSION_TTL_SEC,
           isSecure: isRequestHttps(req),
         });
-        sendJson(res, 200, { ok: true, staff: safeStaff }, { 'Set-Cookie': cookieStr });
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            is_owner: Boolean(safeStaff.is_owner),
+            permissions: safeStaff.permissions || [],
+            staff: safeStaff,
+          },
+          { 'Set-Cookie': cookieStr }
+        );
         return true;
       }
 
@@ -1530,6 +1652,95 @@ function createApiHandler(options = {}) {
       // Enforce RBAC gate on all remaining endpoints
       enforceRbacGate(req, method, pathname);
 
+      /* ====================================================================
+         WAVE-8: OWNER PERMISSIONS MATRIX & PER-STAFF CUSTOM OVERRIDES
+         ==================================================================== */
+
+      // GET /api/admin/permissions
+      if (method === 'GET' && pathname === '/api/admin/permissions') {
+        requirePermission(req, 'action:permissions_manage', 'Chỉ Chủ quán hoặc người được uỷ quyền mới xem được ma trận phân quyền');
+        sendJson(res, 200, {
+          ok: true,
+          catalog: sec.PERMISSIONS_CATALOG || [],
+          configurable_roles: sec.CONFIGURABLE_ROLES || ['manager', 'cashier', 'chef', 'kitchen', 'hall'],
+          role_permissions: db.getRolePermissionsMap(),
+          default_role_permissions: sec.DEFAULT_ROLE_PERMISSIONS || {},
+          staff: db.listStaff().items,
+        });
+        return true;
+      }
+
+      // PUT /api/admin/permissions/roles/:role (Owner ONLY)
+      m = /^\/api\/admin\/permissions\/roles\/([^/]+)$/.exec(pathname);
+      if (m && (method === 'PUT' || method === 'PATCH')) {
+        const owner = requireOwner(req, 'Chỉ Chủ quán (owner) mới được thay đổi phân quyền vai trò');
+        const targetRole = decodeURIComponent(m[1]).trim().toLowerCase();
+        if (targetRole === 'owner') {
+          throw new ApiError(403, 'OWNER_PROTECTED', 'Không thể thay đổi toàn quyền bất biến của Chủ quán');
+        }
+        const allowedCfg = sec.CONFIGURABLE_ROLES || ['manager', 'cashier', 'chef', 'kitchen', 'hall'];
+        if (!allowedCfg.includes(targetRole)) {
+          throw new ApiError(400, 'INVALID_ROLE', `Vai trò "${targetRole}" không hợp lệ`);
+        }
+        const body = await readJsonBody(req);
+        const validSet = new Set(sec.ALL_PERMISSION_KEYS || []);
+        const rawPerms = Array.isArray(body.permissions) ? body.permissions : [];
+        const cleanPerms = Array.from(new Set(rawPerms.filter((k) => validSet.has(k)))).sort();
+        const nowIso = new Date().toISOString();
+        const rolePermissions = db.tx(() => {
+          const map = db.setRolePermissions(targetRole, cleanPerms, {
+            updated_by_name: `${owner.staff_code} · ${owner.name}`,
+            nowIso,
+          });
+          auditForReq(req, {
+            action: 'permissions.role_update',
+            entity_type: 'role_permissions',
+            entity_id: targetRole,
+            detail: `Cập nhật ${cleanPerms.length} quyền cho vai trò "${targetRole}"`,
+          }, nowIso);
+          return map;
+        });
+        broadcastEvents([
+          { type: 'permissions:updated', payload: { scope: 'role', role: targetRole, permissions: cleanPerms } },
+        ]);
+        sendJson(res, 200, { ok: true, role: targetRole, permissions: cleanPerms, role_permissions: rolePermissions });
+        return true;
+      }
+
+      // PUT /api/admin/permissions/staff/:id (Owner ONLY)
+      m = /^\/api\/admin\/permissions\/staff\/([^/]+)$/.exec(pathname);
+      if (m && (method === 'PUT' || method === 'PATCH')) {
+        requireOwner(req, 'Chỉ Chủ quán (owner) mới được thay đổi phân quyền riêng của nhân viên');
+        const targetId = parseEntityId(m[1], 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
+        const body = await readJsonBody(req);
+        const rawCustom = body.custom_permissions && typeof body.custom_permissions === 'object' ? body.custom_permissions : {};
+        const nowIso = new Date().toISOString();
+        const updatedStaff = db.tx(() => {
+          const existing = db.getStaffById(targetId);
+          if (!existing) throw new ApiError(404, 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
+          if (isOwner(existing)) {
+            throw new ApiError(403, 'OWNER_PROTECTED', 'Không thể ghi đè toàn quyền bất biến của tài khoản Chủ quán');
+          }
+          const clean = typeof sec.sanitizeCustomPermissions === 'function'
+            ? sec.sanitizeCustomPermissions(rawCustom)
+            : {};
+          const upd = db.updateStaffCustomPermissions(targetId, clean, nowIso);
+          auditForReq(req, {
+            action: 'permissions.staff_update',
+            entity_type: 'staff',
+            entity_id: String(targetId),
+            detail: `Cập nhật phân quyền riêng cho ${upd.staff_code} · ${upd.name} (${Object.keys(clean).length} ghi đè)`,
+          }, nowIso);
+          return upd;
+        });
+        broadcastEvents([
+          { type: 'permissions:updated', payload: { scope: 'staff', staff_id: targetId, staff: updatedStaff } },
+          { type: 'staff:updated', payload: { action: 'permissions_updated', item: updatedStaff } },
+        ]);
+        sendJson(res, 200, { ok: true, staff: updatedStaff });
+        return true;
+      }
+
       // GET /api/admin/attendance
       if (method === 'GET' && pathname === '/api/admin/attendance') {
         const dateParam = String(url.searchParams.get('date') || '').trim();
@@ -1559,7 +1770,7 @@ function createApiHandler(options = {}) {
       m = /^\/api\/admin\/attendance\/([^/]+)$/.exec(pathname);
       if (m && method === 'PATCH') {
         const attId = parseEntityId(m[1], 'ATTENDANCE_NOT_FOUND', 'Không tìm thấy bản ghi chấm công');
-        const mgr = requireRoles(req, ['manager']);
+        const mgr = requirePermission(req, 'action:attendance_adjust');
         const body = await readJsonBody(req);
         const reason = String(body.note ?? '').trim();
         if (!reason) {
@@ -2176,7 +2387,7 @@ function createApiHandler(options = {}) {
 
       // POST /api/admin/tables/rotate-all-qr
       if (method === 'POST' && pathname === '/api/admin/tables/rotate-all-qr') {
-        requireRoles(req, ['manager']);
+        requirePermission(req, 'admin:tables');
         const nowIso = new Date().toISOString();
         const result = db.tx(() => {
           const rot = db.rotateAllTablesQrVersion(nowIso);
@@ -2197,7 +2408,7 @@ function createApiHandler(options = {}) {
       // POST /api/admin/tables/:id/rotate-qr
       m = /^\/api\/admin\/tables\/([^/]+)\/rotate-qr$/.exec(pathname);
       if (method === 'POST' && m) {
-        requireRoles(req, ['manager']);
+        requirePermission(req, 'admin:tables');
         const tableId = parseEntityId(m[1], 'TABLE_NOT_FOUND', 'Không tìm thấy bàn');
         const nowIso = new Date().toISOString();
         const updated = db.tx(() => {
@@ -3188,7 +3399,7 @@ function createApiHandler(options = {}) {
       // POST /api/orders/:id/approve-qr
       m = /^\/api\/orders\/([^/]+)\/approve-qr$/.exec(pathname);
       if (method === 'POST' && m) {
-        requireRoles(req, ['hall', 'cashier', 'manager']);
+        requirePermission(req, 'action:qr_approve');
         const orderId = parseEntityId(m[1], 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
         const nowIso = new Date().toISOString();
         const { hydratedOrder, approvedCount, allTables } = db.tx(() => {
@@ -3229,7 +3440,7 @@ function createApiHandler(options = {}) {
       // POST /api/orders/:id/reject-qr
       m = /^\/api\/orders\/([^/]+)\/reject-qr$/.exec(pathname);
       if (method === 'POST' && m) {
-        requireRoles(req, ['hall', 'cashier', 'manager']);
+        requirePermission(req, 'action:qr_approve');
         const orderId = parseEntityId(m[1], 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
         const body = await readJsonBody(req);
         const reason = String(body.reason || 'Từ chối đơn QR nghi vấn / spam').trim();
@@ -3515,7 +3726,7 @@ function createApiHandler(options = {}) {
               ? (hydrated.totals.discount_amount / hydrated.totals.subtotal) * 100
               : 0;
           if (effPct > 20 && (body.discount_type !== undefined || body.discount_value !== undefined)) {
-            const authorizer = requireManagerOverride(req, body.override_pin, 'Giảm giá trên 20%');
+            const authorizer = requireManagerOverride(req, body.override_pin, 'Giảm giá trên 20%', 'action:pos_discount_high');
             auditForReq(req, {
               _authorizer: authorizer,
               action: 'order.high_discount',
@@ -4631,7 +4842,7 @@ function createApiHandler(options = {}) {
         const orderId = parseEntityId(m[1], 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
         const body = await readJsonBody(req);
         const reason = String(body.reason || 'Huỷ toàn bộ đơn').trim() || 'Huỷ toàn bộ đơn';
-        const authorizer = requireManagerOverride(req, body.override_pin, 'Huỷ đơn hàng');
+        const authorizer = requireManagerOverride(req, body.override_pin, 'Huỷ đơn hàng', 'action:pos_void_cancel');
         const nowIso = new Date().toISOString();
 
         const { cancelledOrder, tableSummary, allTables, resolvedAlertIds, completedReservation } =
@@ -4754,8 +4965,8 @@ function createApiHandler(options = {}) {
           (body.qty !== undefined && Number(body.qty) === 0);
         let cancelAuthorizer = null;
         if (wantsCancel) {
-          requireRoles(req, ['cashier', 'manager']);
-          cancelAuthorizer = requireManagerOverride(req, body.override_pin, 'Huỷ món trong đơn');
+          requireAnyPermission(req, ['action:pos_void_cancel', 'action:pos_order']);
+          cancelAuthorizer = requireManagerOverride(req, body.override_pin, 'Huỷ món trong đơn', 'action:pos_void_cancel');
         }
         const nowIso = new Date().toISOString();
 
@@ -6081,7 +6292,7 @@ function createApiHandler(options = {}) {
       // GET /api/admin/invoices/:id/adjustments
       m = /^\/api\/admin\/invoices\/([^/]+)\/adjustments$/.exec(pathname);
       if (method === 'GET' && m) {
-        requireRoles(req, ['cashier', 'manager']);
+        requireAnyPermission(req, ['action:pos_invoice_adjust', 'action:pos_checkout', 'admin:invoices']);
         const invoiceId = parseEntityId(m[1], 'INVOICE_NOT_FOUND', 'Không tìm thấy hoá đơn');
         const inv = db.getHydratedInvoice(invoiceId);
         if (!inv) throw new ApiError(404, 'INVOICE_NOT_FOUND', 'Không tìm thấy hoá đơn');
@@ -6093,7 +6304,7 @@ function createApiHandler(options = {}) {
       // POST /api/admin/invoices/:id/adjust
       m = /^\/api\/admin\/invoices\/([^/]+)\/adjust$/.exec(pathname);
       if (method === 'POST' && m) {
-        const me = requireRoles(req, ['cashier', 'manager']);
+        const me = requireAnyPermission(req, ['action:pos_invoice_adjust', 'action:pos_checkout', 'admin:invoices']);
         const invoiceId = parseEntityId(m[1], 'INVOICE_NOT_FOUND', 'Không tìm thấy hoá đơn');
         const body = await readJsonBody(req);
         const kind = String(body.kind || '').trim();
@@ -6104,7 +6315,7 @@ function createApiHandler(options = {}) {
         if (reason.length < 3) {
           throw new ApiError(400, 'REASON_REQUIRED', 'Vui lòng nhập lý do điều chỉnh hoá đơn (ít nhất 3 ký tự)');
         }
-        const authorizer = requireManagerOverride(req, body.override_pin, 'Điều chỉnh/Hoàn tiền hoá đơn đã TT');
+        const authorizer = requireManagerOverride(req, body.override_pin, 'Điều chỉnh/Hoàn tiền hoá đơn đã TT', 'action:pos_invoice_adjust');
         const nowIso = new Date().toISOString();
 
         const { updatedInvoice, adjustment, drawerEvent } = db.tx(() => {
@@ -6407,7 +6618,7 @@ function createApiHandler(options = {}) {
       }
 
       // --- STAFF ---
-      const VALID_ROLES = new Set(['manager', 'cashier', 'chef', 'kitchen', 'hall']);
+      const VALID_ROLES = new Set(['owner', 'manager', 'cashier', 'chef', 'kitchen', 'hall']);
       const VALID_SHIFTS = new Set(['morning', 'afternoon', 'evening', 'full']);
       if (pathname === '/api/admin/staff' && method === 'GET') {
         const { items, summary } = db.listStaff({
@@ -6420,11 +6631,15 @@ function createApiHandler(options = {}) {
       }
 
       if (pathname === '/api/admin/staff' && method === 'POST') {
+        const me = requireAuth(req);
         const body = await readJsonBody(req);
         const name = String(body.name ?? '').trim();
         if (!name) throw new ApiError(400, 'INVALID_NAME', 'Họ tên nhân viên không được để trống');
         const role = String(body.role || 'hall').trim().toLowerCase();
         if (!VALID_ROLES.has(role)) throw new ApiError(400, 'INVALID_ROLE', 'Vai trò nhân viên không hợp lệ');
+        if (role === 'owner' && !isOwner(me)) {
+          throw new ApiError(403, 'OWNER_ONLY', 'Chỉ Chủ quán (owner) mới được tạo tài khoản Chủ quán');
+        }
         const shift = String(body.shift || 'morning').trim().toLowerCase();
         if (!VALID_SHIFTS.has(shift)) throw new ApiError(400, 'INVALID_SHIFT', 'Ca làm việc không hợp lệ');
         const rawCode = String(body.staff_code ?? '').trim().toUpperCase();
@@ -6469,6 +6684,7 @@ function createApiHandler(options = {}) {
 
       m = /^\/api\/admin\/staff\/([^/]+)$/.exec(pathname);
       if (m && (method === 'PATCH' || method === 'DELETE')) {
+        const me = requireAuth(req);
         const staffId = parseEntityId(m[1], 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
         if (method === 'PATCH') {
           const body = await readJsonBody(req);
@@ -6486,6 +6702,9 @@ function createApiHandler(options = {}) {
           if (body.role !== undefined) {
             const r = String(body.role).trim().toLowerCase();
             if (!VALID_ROLES.has(r)) throw new ApiError(400, 'INVALID_ROLE', 'Vai trò nhân viên không hợp lệ');
+            if (r === 'owner' && !isOwner(me)) {
+              throw new ApiError(403, 'OWNER_ONLY', 'Chỉ Chủ quán (owner) mới được gán vai trò Chủ quán');
+            }
             patch.role = r;
           }
           if (body.shift !== undefined) {
@@ -6506,12 +6725,24 @@ function createApiHandler(options = {}) {
           const item = db.tx(() => {
             const existing = db.getStaffById(staffId);
             if (!existing) throw new ApiError(404, 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
+            if (isOwner(existing) && !isOwner(me)) {
+              throw new ApiError(403, 'OWNER_PROTECTED', 'Không thể sửa, tạm nghỉ hoặc đặt lại PIN của tài khoản Chủ quán');
+            }
+            if (isOwner(existing) && patch.role && patch.role !== 'owner') {
+              throw new ApiError(403, 'OWNER_PROTECTED', 'Không thể hạ quyền tài khoản Chủ quán');
+            }
+            if (isOwner(existing) && patch.active === 0) {
+              throw new ApiError(403, 'OWNER_PROTECTED', 'Không thể tạm nghỉ tài khoản Chủ quán');
+            }
             if (patch.staff_code && patch.staff_code !== existing.staff_code) {
               const dup = db.getStaffAuthByCode(patch.staff_code);
               if (dup && dup.id !== staffId) throw new ApiError(409, 'DUPLICATE_STAFF_CODE', `Mã nhân viên "${patch.staff_code}" đã tồn tại`);
             }
             let upd = Object.keys(patch).length ? db.updateStaff(staffId, patch, nowIso) : existing;
             if (resetPinHash) {
+              if (!isOwner(me) && !staffCan(me, 'action:staff_reset_pin')) {
+                throw new ApiError(403, 'FORBIDDEN', 'Bạn không có quyền đặt lại PIN nhân viên');
+              }
               upd = db.updateStaffPin(staffId, { pin_hash: resetPinHash.hash, pin_salt: resetPinHash.salt, must_change_pin: 1 }, nowIso);
               db.revokeAllSessionsForStaff(staffId, nowIso);
               auditForReq(req, {
@@ -6532,6 +6763,9 @@ function createApiHandler(options = {}) {
         const okDel = db.tx(() => {
           const existing = db.getStaffById(staffId);
           if (!existing) throw new ApiError(404, 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
+          if (isOwner(existing)) {
+            throw new ApiError(403, 'OWNER_PROTECTED', 'Không thể xoá tài khoản Chủ quán');
+          }
           db.revokeAllSessionsForStaff(staffId, new Date().toISOString());
           const ok = db.deleteStaff(staffId);
           auditForReq(req, {
@@ -6752,7 +6986,7 @@ function createApiHandler(options = {}) {
       }
 
       if (pathname === '/api/admin/shifts/open' && method === 'POST') {
-        const me = requireRoles(req, ['cashier', 'manager']);
+        const me = requirePermission(req, 'action:shift_open_close');
         const body = await readJsonBody(req);
         const denoms = body.denominations && typeof body.denominations === 'object' ? body.denominations : null;
         const denomTotal = denoms && drawerMod ? drawerMod.sumDenominations(denoms) : null;
@@ -6813,7 +7047,7 @@ function createApiHandler(options = {}) {
       }
 
       if (pathname === '/api/admin/shifts/close' && method === 'POST') {
-        const me = requireRoles(req, ['cashier', 'manager']);
+        const me = requirePermission(req, 'action:shift_open_close');
         const body = await readJsonBody(req);
         const denoms = body.denominations && typeof body.denominations === 'object' ? body.denominations : null;
         const denomTotal = denoms && drawerMod ? drawerMod.sumDenominations(denoms) : null;
@@ -6871,7 +7105,7 @@ function createApiHandler(options = {}) {
 
       // POST /api/admin/shifts/movement (cash_in | cash_out | safe_drop)
       if (pathname === '/api/admin/shifts/movement' && method === 'POST') {
-        const me = requireRoles(req, ['cashier', 'manager']);
+        const me = requireAnyPermission(req, ['action:shift_open_close', 'action:cash_movement_high']);
         const body = await readJsonBody(req);
         const kind = String(body.kind || '').trim();
         if (!['cash_in', 'cash_out', 'safe_drop'].includes(kind)) {
@@ -6887,7 +7121,7 @@ function createApiHandler(options = {}) {
         }
         const needsOverride = kind === 'safe_drop' || (kind === 'cash_out' && amount > 200000);
         const authorizer = needsOverride
-          ? requireManagerOverride(req, body.override_pin, kind === 'safe_drop' ? 'Nộp két an toàn' : 'Chi tiền mặt trên 200.000đ')
+          ? requireManagerOverride(req, body.override_pin, kind === 'safe_drop' ? 'Nộp két an toàn' : 'Chi tiền mặt trên 200.000đ', 'action:cash_movement_high')
           : null;
         const w6s = formatStoreSettings(db.getSettings());
         const pulse = drawerMod ? drawerMod.buildEscPosKickPulse({ pin: w6s.drawer_pin }) : { hex: '1B 70 00 19 FA' };
@@ -6937,7 +7171,7 @@ function createApiHandler(options = {}) {
 
       // POST /api/admin/shifts/open-drawer (no_sale | test_pulse)
       if (pathname === '/api/admin/shifts/open-drawer' && method === 'POST') {
-        const me = requireRoles(req, ['cashier', 'manager']);
+        const me = requireAnyPermission(req, ['action:shift_open_close', 'action:drawer_no_sale']);
         const body = await readJsonBody(req);
         const kind = String(body.kind || 'no_sale').trim();
         if (!['no_sale', 'test_pulse'].includes(kind)) {
@@ -6948,8 +7182,8 @@ function createApiHandler(options = {}) {
           throw new ApiError(400, 'REASON_REQUIRED', 'Vui lòng nhập lý do mở két không bán hàng (No-Sale)');
         }
         const authorizer = kind === 'no_sale'
-          ? requireManagerOverride(req, body.override_pin, 'Mở két không bán hàng (No-Sale)')
-          : (hasRole(me.role, ['manager']) ? me : requireManagerOverride(req, body.override_pin, 'Kiểm tra xung mở két'));
+          ? requireManagerOverride(req, body.override_pin, 'Mở két không bán hàng (No-Sale)', 'action:drawer_no_sale')
+          : (staffCan(me, 'action:drawer_no_sale') ? me : requireManagerOverride(req, body.override_pin, 'Kiểm tra xung mở két', 'action:drawer_no_sale'));
         const w6s = formatStoreSettings(db.getSettings());
         const pulse = drawerMod ? drawerMod.buildEscPosKickPulse({ pin: w6s.drawer_pin }) : { hex: '1B 70 00 19 FA', base64: '' };
         let dispatched = false;
@@ -7005,7 +7239,7 @@ function createApiHandler(options = {}) {
 
       // GET /api/admin/drawer/events
       if (pathname === '/api/admin/drawer/events' && method === 'GET') {
-        requireRoles(req, ['cashier', 'manager']);
+        requireAnyPermission(req, ['action:shift_open_close', 'admin:invoices', 'admin:audit']);
         const shiftIdRaw = url.searchParams.get('shift_id');
         const items = db.listDrawerEvents({
           shift_id: shiftIdRaw !== null && shiftIdRaw !== '' ? Number(shiftIdRaw) : null,
@@ -7498,14 +7732,14 @@ function createApiHandler(options = {}) {
 
       // --- KITCHEN STATIONS ---
       if (pathname === '/api/stations' && method === 'GET') {
-        requireRoles(req, ['kitchen', 'chef', 'hall', 'cashier', 'manager']);
+        requireAnyPermission(req, ['view:kitchen', 'view:hall', 'view:pos', 'view:admin', 'admin:features']);
         const items = db.listKitchenStations();
         sendJson(res, 200, { ok: true, items, stations: items });
         return true;
       }
 
       if (pathname === '/api/admin/stations' && method === 'POST') {
-        requireRoles(req, ['manager']);
+        requirePermission(req, 'admin:features');
         const body = await readJsonBody(req);
         const name = String(body.name || '').trim();
         if (!name) throw new ApiError(400, 'INVALID_STATION_NAME', 'Tên khu bếp không được để trống');
@@ -7532,7 +7766,7 @@ function createApiHandler(options = {}) {
       }
 
       if (pathname === '/api/admin/stations/assign' && method === 'POST') {
-        requireRoles(req, ['manager']);
+        requirePermission(req, 'admin:features');
         const body = await readJsonBody(req);
         const station_id = String(body.station_id || 'hot').trim();
         if (!db.getKitchenStationById(station_id)) {
@@ -7559,7 +7793,7 @@ function createApiHandler(options = {}) {
 
       m = /^\/api\/admin\/stations\/([^/]+)$/.exec(pathname);
       if (m && (method === 'PATCH' || method === 'DELETE')) {
-        requireRoles(req, ['manager']);
+        requirePermission(req, 'admin:features');
         const stId = decodeURIComponent(m[1]).trim();
         if (method === 'PATCH') {
           const body = await readJsonBody(req);
@@ -7592,7 +7826,7 @@ function createApiHandler(options = {}) {
 
       // --- KDS VOICE BUMP ---
       if (pathname === '/api/kitchen/voice-bump' && method === 'POST') {
-        requireRoles(req, ['kitchen', 'chef', 'hall', 'manager']);
+        requirePermission(req, 'action:kitchen_bump');
         const w7s = formatStoreSettings(db.getSettings());
         if (w7s.kds_voice_enabled !== 1) {
           throw new ApiError(403, 'FEATURE_DISABLED', 'Tính năng nhận diện giọng nói KDS đang tắt trong Cài đặt');
@@ -7843,7 +8077,7 @@ function createApiHandler(options = {}) {
 
       m = /^\/api\/pos\/tables\/([^/]+)\/party-size$/.exec(pathname);
       if (m && method === 'PATCH') {
-        requireRoles(req, ['hall', 'cashier', 'manager']);
+        requireAnyPermission(req, ['action:hall_serve', 'action:pos_order', 'view:pos']);
         const code = decodeURIComponent(m[1]).trim();
         const tbl = db.findTableByCode(code);
         if (!tbl) throw new ApiError(404, 'TABLE_NOT_FOUND', 'Không tìm thấy bàn');
@@ -7995,7 +8229,7 @@ function createApiHandler(options = {}) {
       }
 
       if (pathname === '/api/pos/qr-payments' && method === 'GET') {
-        requireRoles(req, ['cashier', 'manager']);
+        requirePermission(req, 'action:pos_qr_verify');
         const statusFilter = String(url.searchParams.get('status') || '').trim();
         const items = db.listQrPayments({ status: statusFilter || undefined, limit: 200 });
         const orderCache = new Map();
@@ -8020,7 +8254,7 @@ function createApiHandler(options = {}) {
 
       m = /^\/api\/pos\/qr-payments\/([^/]+)\/verify$/.exec(pathname);
       if (m && method === 'POST') {
-        const me = requireRoles(req, ['cashier', 'manager']);
+        const me = requirePermission(req, 'action:pos_qr_verify');
         const payId = parseEntityId(m[1], 'QR_PAYMENT_NOT_FOUND', 'Không tìm thấy yêu cầu thanh toán QR');
         const resVerify = executeVerifyQrPayment(payId, { verifier: me, source: 'pos' });
         sendJson(res, 200, { ok: true, ...resVerify });
@@ -8029,7 +8263,7 @@ function createApiHandler(options = {}) {
 
       m = /^\/api\/pos\/qr-payments\/([^/]+)\/reject$/.exec(pathname);
       if (m && method === 'POST') {
-        const me = requireRoles(req, ['cashier', 'manager']);
+        const me = requirePermission(req, 'action:pos_qr_verify');
         const payId = parseEntityId(m[1], 'QR_PAYMENT_NOT_FOUND', 'Không tìm thấy yêu cầu thanh toán QR');
         const body = await readJsonBody(req);
         const reason = String(body.reason || 'Chưa nhận được biến động số dư').trim();

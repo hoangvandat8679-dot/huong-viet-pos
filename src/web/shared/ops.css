@@ -2274,4 +2274,49 @@ dialog.hv-auth-dialog {
   }
 }
 
+/* ==========================================================================
+   Wave-8 Owner (Chủ quán) Gold Badges & Dynamic Permission Nav Visibility
+   ========================================================================== */
+.hv-screen-nav a.is-perm-hidden {
+  display: none !important;
+}
+
+.hv-staff-pill.is-owner {
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  border-color: #f59e0b;
+  box-shadow: 0 1px 4px rgba(217, 119, 6, 0.16);
+}
+
+.hv-staff-pill.is-owner:hover {
+  border-color: #d97706;
+  background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+}
+
+.hv-staff-avatar.is-owner {
+  background: linear-gradient(135deg, #b45309 0%, #d97706 100%);
+  color: #ffffff;
+}
+
+.hv-staff-role-chip.is-owner,
+.hv-role-pill.is-owner {
+  background: #fef3c7 !important;
+  border: 1px solid #f59e0b !important;
+  color: #92400e !important;
+  font-weight: 800;
+}
+
+.hv-demo-chip.is-owner {
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  border-color: #f59e0b;
+  color: #92400e;
+  font-weight: 700;
+}
+
+.hv-demo-chip.is-owner:hover {
+  border-color: #b45309;
+  background: #fde68a;
+  color: #78350f;
+}
+
+
 

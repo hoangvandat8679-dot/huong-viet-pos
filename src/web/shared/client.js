@@ -312,6 +312,9 @@
           }
         }
         emit(envelope.type, envelope);
+        if (envelope.type === 'permissions:updated' && typeof handleLivePermissionsUpdated === 'function') {
+          handleLivePermissionsUpdated();
+        }
       };
 
       ws.onerror = () => {
@@ -1451,12 +1454,25 @@
      NEVER trusts localStorage for identity — always queries /api/auth/me!
      ========================================================================== */
   const ROLE_LABELS = Object.freeze({
+    owner: 'Chủ quán',
     manager: 'Quản lý',
     admin: 'Quản lý',
     cashier: 'Thu ngân',
     chef: 'Bếp trưởng',
     kitchen: 'Nhân viên bếp',
     hall: 'Phục vụ',
+  });
+
+  const NAV_PERM_MAP = Object.freeze({
+    '/kitchen': 'view:kitchen',
+    '/bep': 'view:kitchen',
+    '/hall': 'view:hall',
+    '/pos': 'view:pos',
+    '/thanh-toan': 'view:pos',
+    '/admin': 'view:admin',
+    '/quan-tri': 'view:admin',
+    '/clock': 'view:clock',
+    '/cham-cong': 'view:clock',
   });
 
   const SCREEN_TITLES = Object.freeze({
@@ -1476,24 +1492,74 @@
     return r === 'admin' ? 'manager' : r;
   }
 
+  function isOwner(staff) {
+    const target = staff !== undefined ? staff : currentStaff;
+    if (!target) return false;
+    return normalizeRole(target.role) === 'owner' || Boolean(target.is_owner);
+  }
+
   function isManager(staff) {
     const target = staff !== undefined ? staff : currentStaff;
     if (!target) return false;
-    return normalizeRole(target.role) === 'manager';
+    const norm = normalizeRole(target.role);
+    return norm === 'owner' || Boolean(target.is_owner) || norm === 'manager';
+  }
+
+  function getPermissions(staff) {
+    const target = staff !== undefined ? staff : currentStaff;
+    if (!target) return [];
+    if (Array.isArray(target.permissions)) return target.permissions.slice();
+    if (Array.isArray(target.effective_permissions)) return target.effective_permissions.slice();
+    return [];
+  }
+
+  function can(perm, staff) {
+    const target = staff !== undefined ? staff : currentStaff;
+    if (!target) return false;
+    if (isOwner(target)) return true;
+    const key = String(perm || '').trim();
+    if (!key) return true;
+    if (Array.isArray(target.permissions) || Array.isArray(target.effective_permissions)) {
+      return getPermissions(target).includes(key);
+    }
+    // Fallback only if server payload lacks permissions array
+    if (key === 'action:permissions_manage') return false;
+    return isManager(target);
   }
 
   function hasRole(role, allowedRoles) {
     if (!role) return false;
     const norm = normalizeRole(role);
-    if (norm === 'manager') return true; // Manager has full operational access
+    if (norm === 'owner' || norm === 'manager') return true;
     if (!Array.isArray(allowedRoles) || allowedRoles.length === 0) return true;
     return allowedRoles.some((allowed) => {
       const a = normalizeRole(allowed);
       if (a === norm) return true;
-      // Chef can operate kitchen screens seamlessly
       if (a === 'kitchen' && norm === 'chef') return true;
       return false;
     });
+  }
+
+  function applyNavVisibility() {
+    if (typeof document === 'undefined') return;
+    const links = document.querySelectorAll('.hv-screen-nav a[href]');
+    for (const a of links) {
+      const rawHref = (a.getAttribute('href') || '').trim();
+      const pathOnly = rawHref.split('?')[0].split('#')[0].replace(/\/+$/, '') || '/';
+      if (pathOnly === '/') {
+        a.classList.remove('is-perm-hidden');
+        a.removeAttribute('hidden');
+        continue;
+      }
+      const reqPerm = NAV_PERM_MAP[pathOnly];
+      if (!reqPerm) continue;
+      if (!currentStaff) {
+        a.classList.remove('is-perm-hidden');
+        continue;
+      }
+      const allowed = can(reqPerm);
+      a.classList.toggle('is-perm-hidden', !allowed);
+    }
   }
 
   function initialsOf(name) {
@@ -1505,12 +1571,33 @@
 
   let currentStaff = null;
   let lastRequiredRoles = null;
+  let lastRequiredOpts = null;
   let staffPillMenuOpen = false;
   let activeGateCleanup = null;
   let authListeners = new Set();
+  let permRefreshInFlight = false;
+
+  async function handleLivePermissionsUpdated() {
+    if (permRefreshInFlight) return;
+    permRefreshInFlight = true;
+    try {
+      const prevStaff = currentStaff;
+      const updated = await me(true);
+      applyNavVisibility();
+      if (typeof global.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        global.dispatchEvent(new CustomEvent('hv:permissions-updated', { detail: updated }));
+      }
+      if (updated && prevStaff && lastRequiredOpts && lastRequiredOpts.permission && !can(lastRequiredOpts.permission, updated)) {
+        showRoleDeniedGate(updated, lastRequiredRoles || [], lastRequiredOpts);
+      }
+    } finally {
+      permRefreshInFlight = false;
+    }
+  }
 
   function emitAuthChange() {
     renderIdentityPill();
+    applyNavVisibility();
     for (const fn of authListeners) {
       try { fn(currentStaff); } catch (_) {}
     }
@@ -1621,9 +1708,12 @@
     }
 
     const st = currentStaff;
+    const ownerFlag = isOwner(st);
+    const ownerCls = ownerFlag ? ' is-owner' : '';
     const rLabel = roleLabel(st.role);
     const shortName = String(st.name || 'Nhân viên').trim().split(/\s+/).slice(-2).join(' ');
     const needsPinChange = Number(st.must_change_pin) === 1;
+    const showClockItem = can('view:clock', st);
     const attText =
       st.attendance_status === 'on_break'
         ? 'Đang nghỉ giữa ca'
@@ -1632,28 +1722,28 @@
         : 'Chưa vào ca';
 
     wrap.innerHTML = `
-      <button type="button" id="hv-staff-pill-btn" class="hv-staff-pill" aria-haspopup="menu" aria-expanded="${staffPillMenuOpen ? 'true' : 'false'}" aria-label="Tài khoản nhân viên đang đăng nhập">
-        <span class="hv-staff-avatar">${escapeHtml(initialsOf(st.name))}</span>
+      <button type="button" id="hv-staff-pill-btn" class="hv-staff-pill${ownerCls}" aria-haspopup="menu" aria-expanded="${staffPillMenuOpen ? 'true' : 'false'}" aria-label="Tài khoản nhân viên đang đăng nhập">
+        <span class="hv-staff-avatar${ownerCls}">${escapeHtml(initialsOf(st.name))}</span>
         <span class="hv-staff-pill-text">
           <span class="hv-staff-code">${escapeHtml(st.staff_code || 'NV')}</span>
           <span>· ${escapeHtml(shortName)}</span>
         </span>
-        <span class="hv-staff-role-chip">${escapeHtml(rLabel)}</span>
+        <span class="hv-staff-role-chip${ownerCls}">${escapeHtml(rLabel)}</span>
         ${needsPinChange ? '<span class="hv-staff-dot-warn" title="Đang dùng mã PIN mặc định"></span>' : ''}
       </button>
       <div id="hv-staff-menu" class="hv-staff-menu" role="menu" ${staffPillMenuOpen ? '' : 'hidden'}>
         <div class="hv-staff-menu-head">
           <strong class="hv-staff-menu-name">${escapeHtml(st.staff_code || '')} · ${escapeHtml(st.name || '')}</strong>
           <div class="hv-staff-menu-meta">
-            <span class="hv-role-pill" style="background:#f0fdfa;border:1px solid #99f6e4;color:#0f766e;">${escapeHtml(rLabel)}</span>
+            <span class="hv-role-pill${ownerCls}" style="${ownerFlag ? '' : 'background:#f0fdfa;border:1px solid #99f6e4;color:#0f766e;'}">${escapeHtml(rLabel)}</span>
             <span>${escapeHtml(attText)}</span>
           </div>
         </div>
         ${needsPinChange ? '<div class="hv-staff-menu-warn">Bạn đang dùng mã PIN mặc định. Hãy đổi mã PIN ngay để bảo mật.</div>' : ''}
-        <a href="/clock" class="hv-staff-menu-item" role="menuitem">
+        ${showClockItem ? `<a href="/clock" class="hv-staff-menu-item" role="menuitem">
           ${morphIcon('clock', { size: 15 })}
           <span>Chấm công</span>
-        </a>
+        </a>` : ''}
         <button type="button" class="hv-staff-menu-item" data-hv-auth-act="change-pin" role="menuitem">
           ${morphIcon('key', { size: 15 })}
           <span>Đổi mã PIN</span>
@@ -1736,7 +1826,17 @@
     if (existing) existing.remove();
   }
 
-  function showRoleDeniedGate(staff, allowedRoles) {
+  function isStaffAuthorizedForGate(staff, allowedRoles, opts) {
+    if (!staff) return false;
+    if (isOwner(staff)) return true;
+    const reqPerm = opts && opts.permission ? String(opts.permission).trim() : '';
+    if (reqPerm && (Array.isArray(staff.permissions) || Array.isArray(staff.effective_permissions))) {
+      return can(reqPerm, staff);
+    }
+    return hasRole(staff.role, allowedRoles);
+  }
+
+  function showRoleDeniedGate(staff, allowedRoles, opts) {
     return new Promise((resolve) => {
       removeAuthGate();
       const gate = document.createElement('div');
@@ -1759,7 +1859,7 @@
             <p class="hv-auth-subtitle">
               Bạn đang đăng nhập với tài khoản <strong>${escapeHtml(staff.staff_code || '')} · ${escapeHtml(staff.name || '')}</strong>
               (${escapeHtml(roleLabel(staff.role))}).<br>
-              ${escapeHtml(screenLabel)} yêu cầu quyền: <strong>${escapeHtml(neededText || 'Quản lý')}</strong>.
+              ${escapeHtml(screenLabel)} yêu cầu quyền: <strong>${escapeHtml(neededText || (opts && opts.permission) || 'Quản lý')}</strong>.
             </p>
           </div>
           <div class="hv-denied-actions">
@@ -1783,12 +1883,12 @@
         currentStaff = null;
         emitAuthChange();
         removeAuthGate();
-        resolve(requireRole(allowedRoles));
+        resolve(requireRole(allowedRoles, opts));
       });
     });
   }
 
-  function showLoginGate(allowedRoles) {
+  function showLoginGate(allowedRoles, opts) {
     return new Promise((resolve) => {
       removeAuthGate();
 
@@ -1942,9 +2042,9 @@
         try {
           const staff = await login(code, pin);
           if (!staff) throw new HVApiError('Không nhận được thông tin tài khoản');
-          if (!hasRole(staff.role, allowedRoles)) {
+          if (!isStaffAuthorizedForGate(staff, allowedRoles, opts)) {
             removeAuthGate();
-            resolve(showRoleDeniedGate(staff, allowedRoles));
+            resolve(showRoleDeniedGate(staff, allowedRoles, opts));
             return;
           }
           removeAuthGate();
@@ -2030,7 +2130,8 @@
           demoChips.innerHTML = res.accounts
             .map((acc) => {
               const allowed = hasRole(acc.role, allowedRoles);
-              const cls = allowed ? 'is-recommended' : 'is-dim';
+              const isOwn = normalizeRole(acc.role) === 'owner';
+              const cls = isOwn ? 'is-owner' : allowed ? 'is-recommended' : 'is-dim';
               return `
                 <button type="button" class="hv-demo-chip ${cls}" data-demo-code="${escapeHtml(acc.staff_code)}" data-demo-pin="${escapeHtml(acc.demo_pin || '')}">
                   <span class="hv-demo-chip-code">${escapeHtml(acc.staff_code)}</span>
@@ -2064,15 +2165,17 @@
     });
   }
 
-  async function requireRole(allowedRoles = []) {
+  async function requireRole(allowedRoles = [], opts = {}) {
     lastRequiredRoles = Array.isArray(allowedRoles) ? allowedRoles : [];
+    lastRequiredOpts = opts && typeof opts === 'object' ? opts : {};
     const staff = await me(true);
     if (!staff) {
-      return showLoginGate(lastRequiredRoles);
+      return showLoginGate(lastRequiredRoles, lastRequiredOpts);
     }
-    if (!hasRole(staff.role, lastRequiredRoles)) {
-      return showRoleDeniedGate(staff, lastRequiredRoles);
+    if (!isStaffAuthorizedForGate(staff, lastRequiredRoles, lastRequiredOpts)) {
+      return showRoleDeniedGate(staff, lastRequiredRoles, lastRequiredOpts);
     }
+    applyNavVisibility();
     return staff;
   }
 
@@ -2362,7 +2465,11 @@
   const auth = {
     ROLE_LABELS,
     roleLabel,
+    isOwner,
     isManager,
+    getPermissions,
+    can,
+    applyNavVisibility,
     hasRole,
     getStaff,
     me,

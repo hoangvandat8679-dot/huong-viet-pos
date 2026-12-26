@@ -58,12 +58,26 @@
   };
 
   const ROLE_LABELS = {
+    owner: 'Chủ quán',
     manager: 'Quản lý',
     cashier: 'Thu ngân',
-    chef: 'Bếp',
+    chef: 'Bếp trưởng',
     kitchen: 'Bếp',
     hall: 'Phục vụ',
   };
+
+  const ADMIN_TAB_PERM_MAP = Object.freeze({
+    revenue: 'admin:reports',
+    invoices: 'admin:invoices',
+    menu: 'admin:menu',
+    inventory: 'admin:inventory',
+    crm: 'admin:crm',
+    staff: 'admin:staff',
+    promos: 'admin:promos',
+    features: 'admin:features',
+    tables: 'admin:tables',
+    settings: 'admin:settings',
+  });
 
   const SHIFT_LABELS = {
     morning: 'Ca sáng',
@@ -191,6 +205,11 @@
     stations: [],
     editingStation: null,
     thankYouTpl: 'truyen_thong',
+    permsData: null,
+    rolePermsDraft: {},
+    dirtyRoles: new Set(),
+    spermTarget: null,
+    spermDraft: {},
 
     // Dialog / Guard state
     editingTable: null,
@@ -291,7 +310,7 @@
       loadModifiers({ silent: true });
       if (state.menuSubtab === 'bom') loadRecipes({ silent: true });
     } else if (target === 'inventory') {
-      loadInventory({ silent: true });
+      if (userHasPerm('admin:inventory')) loadInventory({ silent: true });
     } else if (target === 'crm') {
       loadReservations({ silent: true });
       loadCustomers({ silent: true });
@@ -355,20 +374,124 @@
     if ($('btn-add-customer')) $('btn-add-customer').hidden = state.crmSubtab !== 'customers';
   }
 
+  function getCurrentStaff() {
+    return (HV.auth && typeof HV.auth.getStaff === 'function' ? HV.auth.getStaff() : null) || null;
+  }
+
+  function isCurrentUserOwner() {
+    if (HV.auth && typeof HV.auth.isOwner === 'function') return Boolean(HV.auth.isOwner());
+    const me = getCurrentStaff();
+    return Boolean(me && (me.role === 'owner' || me.is_owner));
+  }
+
+  function userHasPerm(permKey) {
+    if (isCurrentUserOwner()) return true;
+    if (HV.auth && typeof HV.auth.can === 'function') return Boolean(HV.auth.can(permKey));
+    const me = getCurrentStaff();
+    if (!me) return false;
+    if (Array.isArray(me.permissions)) return me.permissions.includes(permKey);
+    return me.role === 'manager' && permKey !== 'action:permissions_manage';
+  }
+
+  function canManagePermissions() {
+    return isCurrentUserOwner() || userHasPerm('action:permissions_manage');
+  }
+
+  function applyAdminTabPermissions() {
+    if (HV.auth && typeof HV.auth.applyNavVisibility === 'function') {
+      try { HV.auth.applyNavVisibility(); } catch (_) {}
+    }
+
+    const allowedTabs = [];
+    for (const key of ALL_TABS) {
+      const perm = ADMIN_TAB_PERM_MAP[key];
+      const ok = !perm || userHasPerm(perm);
+      const btn = $(`tab-btn-${key}`);
+      if (btn) btn.hidden = !ok;
+      if (ok) allowedTabs.push(key);
+    }
+
+    // Hide empty sidebar group labels & divider
+    const tabsContainer = document.querySelector('.adm-tabs');
+    if (tabsContainer) {
+      let currentLabel = null;
+      let groupVisible = 0;
+      const flush = () => {
+        if (currentLabel) currentLabel.hidden = groupVisible === 0;
+      };
+      for (const el of tabsContainer.children) {
+        if (el.classList.contains('adm-nav-group-label')) {
+          flush();
+          currentLabel = el;
+          groupVisible = 0;
+        } else if (el.classList.contains('adm-nav-divider')) {
+          flush();
+          currentLabel = null;
+          groupVisible = 0;
+        } else if (el.classList.contains('admin-tab') && !el.hidden) {
+          groupVisible++;
+        }
+      }
+      flush();
+      const divEl = tabsContainer.querySelector('.adm-nav-divider');
+      if (divEl) {
+        const anySecondary = ['features', 'tables', 'settings'].some((t) => allowedTabs.includes(t));
+        const anyPrimary = ALL_TABS.filter((t) => !['features', 'tables', 'settings'].includes(t)).some((t) => allowedTabs.includes(t));
+        divEl.hidden = !anySecondary || !anyPrimary;
+      }
+    }
+
+    // Audit subtab visibility
+    const auditBtn = $('subtab-inv-audit');
+    if (auditBtn) auditBtn.hidden = !userHasPerm('admin:audit');
+
+    // Permissions subtab visibility (Owner / permissions_manage only)
+    const permSubBtn = $('subtab-staff-perms');
+    if (permSubBtn) permSubBtn.hidden = !canManagePermissions();
+    if (!canManagePermissions() && state.staffSubtab === 'perms') {
+      switchStaffSubtab('list');
+    }
+
+    // Show polite card when 0 admin:* tabs are allowed
+    const noPermsCard = $('adm-no-perms-card');
+    if (allowedTabs.length === 0) {
+      if (noPermsCard) noPermsCard.hidden = false;
+      for (const key of ALL_TABS) {
+        const panel = $(`panel-${key}`);
+        if (panel) panel.hidden = true;
+      }
+      return false;
+    }
+    if (noPermsCard) noPermsCard.hidden = true;
+
+    if (!allowedTabs.includes(state.activeTab)) {
+      switchTab(allowedTabs[0]);
+    }
+    return true;
+  }
+
   function switchStaffSubtab(sub) {
-    state.staffSubtab = ['live', 'attendance'].includes(sub) ? sub : 'list';
+    const allowed = ['live', 'attendance', 'perms'];
+    let next = allowed.includes(sub) ? sub : 'list';
+    if (next === 'perms' && !canManagePermissions()) next = 'list';
+    state.staffSubtab = next;
     $('subtab-staff-list')?.classList.toggle('is-active', state.staffSubtab === 'list');
     $('subtab-staff-list')?.setAttribute('aria-selected', state.staffSubtab === 'list' ? 'true' : 'false');
     $('subtab-staff-live')?.classList.toggle('is-active', state.staffSubtab === 'live');
     $('subtab-staff-live')?.setAttribute('aria-selected', state.staffSubtab === 'live' ? 'true' : 'false');
     $('subtab-staff-attendance')?.classList.toggle('is-active', state.staffSubtab === 'attendance');
     $('subtab-staff-attendance')?.setAttribute('aria-selected', state.staffSubtab === 'attendance' ? 'true' : 'false');
+    $('subtab-staff-perms')?.classList.toggle('is-active', state.staffSubtab === 'perms');
+    $('subtab-staff-perms')?.setAttribute('aria-selected', state.staffSubtab === 'perms' ? 'true' : 'false');
     if ($('staff-pane-list')) $('staff-pane-list').hidden = state.staffSubtab !== 'list';
     if ($('staff-pane-live')) $('staff-pane-live').hidden = state.staffSubtab !== 'live';
     if ($('staff-pane-attendance')) $('staff-pane-attendance').hidden = state.staffSubtab !== 'attendance';
+    if ($('staff-pane-perms')) $('staff-pane-perms').hidden = state.staffSubtab !== 'perms';
     if ($('btn-export-payroll-csv')) $('btn-export-payroll-csv').hidden = state.staffSubtab !== 'attendance';
     if (state.staffSubtab === 'live' || state.staffSubtab === 'attendance') {
       loadAttendance({ silent: true });
+    } else if (state.staffSubtab === 'perms') {
+      loadPermissions({ silent: true });
     }
   }
 
@@ -1564,6 +1687,7 @@
      5. MODULE 4: KHO NGUYÊN LIỆU & LỊCH SỬ NHẬP/XUẤT
      ======================================================================== */
   async function loadInventory(opts = {}) {
+    if (!userHasPerm('admin:inventory')) return;
     try {
       const res = await HV.get('/api/admin/inventory');
       state.inventory = Array.isArray(res.ingredients)
@@ -2038,13 +2162,34 @@
       return;
     }
 
+    const amOwner = isCurrentUserOwner();
+    const canPerms = canManagePermissions();
     tbody.innerHTML = list
       .map((s) => {
         const on = isAvail(s.active);
         const role = s.role || 'hall';
+        const isRowOwner = role === 'owner' || Boolean(s.is_owner);
         const code = s.staff_code || `NV${String(s.id).padStart(2, '0')}`;
         const defaultPin = isAvail(s.must_change_pin);
         const locked = s.locked_until && Date.parse(s.locked_until) > Date.now();
+        const protectedFromMe = isRowOwner && !amOwner;
+        const customCount = s.custom_permissions && typeof s.custom_permissions === 'object'
+          ? Object.keys(s.custom_permissions).length
+          : 0;
+        const roleCell = isRowOwner
+          ? `<span class="adm-owner-full-pill">Chủ quán (Toàn quyền)</span>`
+          : `<span class="adm-role-badge role-${esc(role)}">${esc(ROLE_LABELS[role] || role)}</span>${customCount > 0 ? `<div class="adm-muted-sm hv-num">${customCount} tuỳ chỉnh</div>` : ''}`;
+        const statusCell = protectedFromMe
+          ? `<span class="adm-status-pill st-ok">${on ? 'Đang làm' : 'Tạm nghỉ'}</span>`
+          : `<button type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" data-act="toggle-staff" data-id="${s.id}" class="adm-stock-switch">${on ? 'Đang làm' : 'Tạm nghỉ'}</button>`;
+        const actionsCell = protectedFromMe
+          ? `<span class="adm-muted-sm">Được bảo vệ</span>`
+          : `<div class="adm-row-actions">
+               ${canPerms && !isRowOwner ? `<button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-act="staff-perms" data-id="${s.id}">Phân quyền</button>` : ''}
+               <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="reset-pin" data-id="${s.id}">Đặt lại PIN</button>
+               <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-staff" data-id="${s.id}">Sửa</button>
+               ${isRowOwner ? '' : `<button type="button" class="adm-more-btn" data-act="delete-staff" data-id="${s.id}" aria-label="Xoá ${esc(s.name)}">${icon('trash', 14) || '×'}</button>`}
+             </div>`;
         return `
           <tr data-staff-id="${s.id}" class="${on ? '' : 'is-sold-out'}">
             <td><span class="adm-staff-code-pill">${esc(code)}</span></td>
@@ -2057,7 +2202,7 @@
                 </div>
               </div>
             </td>
-            <td><span class="adm-role-badge role-${esc(role)}">${esc(ROLE_LABELS[role] || role)}</span></td>
+            <td>${roleCell}</td>
             <td>${esc(SHIFT_LABELS[s.shift] || s.shift || '—')}</td>
             <td>
               ${
@@ -2068,16 +2213,8 @@
                   : `<span class="adm-pin-ok-pill">Đã đổi PIN</span>`
               }
             </td>
-            <td>
-              <button type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" data-act="toggle-staff" data-id="${s.id}" class="adm-stock-switch">${on ? 'Đang làm' : 'Tạm nghỉ'}</button>
-            </td>
-            <td class="is-end">
-              <div class="adm-row-actions">
-                <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="reset-pin" data-id="${s.id}">Đặt lại PIN</button>
-                <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-staff" data-id="${s.id}">Sửa</button>
-                <button type="button" class="adm-more-btn" data-act="delete-staff" data-id="${s.id}" aria-label="Xoá ${esc(s.name)}">${icon('trash', 14) || '×'}</button>
-              </div>
-            </td>
+            <td>${statusCell}</td>
+            <td class="is-end">${actionsCell}</td>
           </tr>
         `;
       })
@@ -2086,6 +2223,9 @@
 
   function openStaffDialog(s = null) {
     state.editingStaff = s;
+    const me = getCurrentStaff();
+    const amOwner = isCurrentUserOwner();
+    const isSelf = Boolean(s && me && String(s.id) === String(me.id));
     $('dlg-staff-title').textContent = s ? `Chỉnh sửa: ${s.name}` : 'Thêm nhân viên mới';
     $('staff-edit-id').value = s ? String(s.id) : '';
     if ($('staff-code')) {
@@ -2095,7 +2235,12 @@
     if ($('staff-pin-wrap')) $('staff-pin-wrap').hidden = Boolean(s);
     if ($('staff-pin')) $('staff-pin').value = '';
     $('staff-name').value = s ? String(s.name || '') : '';
-    $('staff-role').value = s && s.role ? s.role : 'hall';
+    const ownerOpt = $('staff-role-opt-owner');
+    if (ownerOpt) ownerOpt.hidden = !amOwner;
+    if ($('staff-role')) {
+      $('staff-role').value = s && s.role ? s.role : 'hall';
+      $('staff-role').disabled = isSelf || (Boolean(s && s.role === 'owner') && !amOwner);
+    }
     $('staff-shift').value = s && s.shift ? s.shift : 'morning';
     $('staff-phone').value = s ? String(s.phone || '') : '';
     $('staff-salary-note').value = s ? String(s.salary_note || '') : '';
@@ -3505,10 +3650,43 @@
         } catch (err) {
           HV.toast(err.message || 'Không thể cập nhật trạng thái nhân viên', 'error');
         }
-      } else if (btn.dataset.act === 'reset-pin') openResetPinDialog(s);
+      } else if (btn.dataset.act === 'staff-perms') openStaffPermsDialog(s);
+      else if (btn.dataset.act === 'reset-pin') openResetPinDialog(s);
       else if (btn.dataset.act === 'edit-staff') openStaffDialog(s);
       else if (btn.dataset.act === 'delete-staff') promptDeleteStaff(s);
     });
+    $('role-perms-tbody')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-rmat-role][data-rmat-key]');
+      if (!btn || btn.disabled || !isCurrentUserOwner()) return;
+      const role = btn.dataset.rmatRole;
+      const key = btn.dataset.rmatKey;
+      const list = Array.isArray(state.rolePermsDraft[role]) ? state.rolePermsDraft[role] : [];
+      const idx = list.indexOf(key);
+      if (idx >= 0) list.splice(idx, 1);
+      else list.push(key);
+      state.rolePermsDraft[role] = list;
+      state.dirtyRoles.add(role);
+      const next = idx < 0;
+      btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+      btn.textContent = next ? '✓' : '—';
+      updateDirtyPermsHint();
+    });
+    $('btn-perms-save-roles')?.addEventListener('click', saveRolePermissions);
+    $('btn-perms-reset-default')?.addEventListener('click', resetRolePermsToDefault);
+    $('sperm-groups-wrap')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-sperm-key][data-state]');
+      if (!btn) return;
+      const key = btn.dataset.spermKey;
+      const st = btn.dataset.state;
+      if (st === 'inherit') delete state.spermDraft[key];
+      else state.spermDraft[key] = st;
+      renderStaffPermsDialog();
+    });
+    $('btn-sperm-reset-role')?.addEventListener('click', () => {
+      state.spermDraft = {};
+      renderStaffPermsDialog();
+    });
+    $('btn-sperm-save')?.addEventListener('click', saveStaffPerms);
     $('btn-submit-reset-pin')?.addEventListener('click', submitResetPin);
     $('btn-refresh-att-live')?.addEventListener('click', () => loadAttendance({ silent: false }));
     $('btn-refresh-attendance')?.addEventListener('click', () => loadAttendance({ silent: false }));
@@ -3952,7 +4130,7 @@
     try {
       const [recRes] = await Promise.all([
         HV.get('/api/admin/recipes'),
-        state.inventory.length ? Promise.resolve() : loadInventory({ silent: true }),
+        state.inventory.length || !userHasPerm('admin:inventory') ? Promise.resolve() : loadInventory({ silent: true }),
       ]);
       const map = {};
       if (recRes && recRes.recipesByDish && typeof recRes.recipesByDish === 'object') {
@@ -4480,6 +4658,14 @@
       if (state.lastPrintJob === 'batch_qr') populatePrintQrSheet(state.tables, false);
     });
     ws.on('stations:updated', () => loadStations({ silent: true }));
+    ws.on('permissions:updated', async () => {
+      if (HV.auth && typeof HV.auth.me === 'function') {
+        try { await HV.auth.me(); } catch (_) {}
+      }
+      applyAdminTabPermissions();
+      if (state.staffSubtab === 'perms' && canManagePermissions()) loadPermissions({ silent: true });
+      if (state.activeTab === 'staff') loadStaff({ silent: true });
+    });
     ws.on('payment:claimed', (p) => {
       HV.toast(`Bàn ${p?.table_code || '?'} vừa báo chuyển khoản ${HV.vnd(p?.amount || 0)} (${p?.transfer_ref || ''})`, 'info');
     });
@@ -4507,22 +4693,247 @@
     });
   }
 
+  /* ========================================================================
+     15. WAVE-8: OWNER ROLE PERMISSION MATRIX & PER-STAFF OVERRIDES
+     ======================================================================== */
+  const PERM_GROUP_LABELS = {
+    view: 'Hiển thị màn hình',
+    admin: 'Mục trong Quản trị',
+    action: 'Thao tác vận hành & nhạy cảm',
+  };
+  const MATRIX_ROLES = ['manager', 'cashier', 'chef', 'kitchen', 'hall'];
+
+  function cloneRolePermsMap(src = {}) {
+    const out = {};
+    for (const role of MATRIX_ROLES) {
+      out[role] = Array.isArray(src[role]) ? [...src[role]] : [];
+    }
+    return out;
+  }
+
+  async function loadPermissions(opts = {}) {
+    try {
+      const res = await HV.get('/api/admin/permissions');
+      state.permsData = res;
+      state.rolePermsDraft = cloneRolePermsMap(res.role_permissions || res.default_role_permissions || {});
+      state.dirtyRoles = new Set();
+      if (Array.isArray(res.staff)) state.staff = res.staff;
+      updateDirtyPermsHint();
+      renderRolePermsMatrix();
+      renderStaff();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải cấu hình phân quyền', 'error');
+    }
+  }
+
+  function updateDirtyPermsHint() {
+    const hint = $('role-perms-dirty-hint');
+    if (hint) hint.hidden = !state.dirtyRoles || state.dirtyRoles.size === 0;
+  }
+
+  function renderRolePermsMatrix() {
+    const tbody = $('role-perms-tbody');
+    if (!tbody || !state.permsData) return;
+    const catalog = Array.isArray(state.permsData.catalog) ? state.permsData.catalog : [];
+    const amOwner = isCurrentUserOwner();
+    const groups = ['view', 'admin', 'action'];
+    const rows = [];
+
+    for (const g of groups) {
+      const items = catalog.filter((c) => c.group === g);
+      if (!items.length) continue;
+      rows.push(`<tr class="adm-perms-group-row"><td colspan="7">${esc(PERM_GROUP_LABELS[g] || g)} (${items.length})</td></tr>`);
+      for (const perm of items) {
+        const roleCells = MATRIX_ROLES.map((role) => {
+          const on = Array.isArray(state.rolePermsDraft[role]) && state.rolePermsDraft[role].includes(perm.key);
+          const locked = !amOwner;
+          return `<td><button type="button" class="adm-perm-cell-btn${locked ? ' is-locked' : ''}" data-rmat-role="${esc(role)}" data-rmat-key="${esc(perm.key)}" aria-pressed="${on ? 'true' : 'false'}" ${locked ? 'disabled' : ''} aria-label="${esc(perm.label)} cho ${esc(ROLE_LABELS[role] || role)}">${on ? '✓' : '—'}</button></td>`;
+        }).join('');
+        rows.push(`
+          <tr>
+            <td class="adm-perms-sticky-col">
+              <strong style="font-size:0.82rem;color:var(--hv-ink)">${esc(perm.label)}</strong>
+              ${perm.desc ? `<div class="adm-muted-sm" style="white-space:normal">${esc(perm.desc)}</div>` : ''}
+            </td>
+            <td class="adm-col-owner"><span class="adm-perm-cell-btn is-locked" title="Chủ quán luôn có toàn quyền">✓</span></td>
+            ${roleCells}
+          </tr>
+        `);
+      }
+    }
+    tbody.innerHTML = rows.join('');
+  }
+
+  async function saveRolePermissions() {
+    if (!isCurrentUserOwner()) {
+      HV.toast('Chỉ Chủ quán mới có quyền thay đổi ma trận phân quyền vai trò', 'error');
+      return;
+    }
+    const rolesToSave = Array.from(state.dirtyRoles || []);
+    if (!rolesToSave.length) {
+      HV.toast('Chưa có thay đổi nào cần lưu', 'info');
+      return;
+    }
+    try {
+      for (const role of rolesToSave) {
+        await HV.put(`/api/admin/permissions/roles/${encodeURIComponent(role)}`, {
+          permissions: state.rolePermsDraft[role] || [],
+        });
+      }
+      state.dirtyRoles.clear();
+      updateDirtyPermsHint();
+      HV.toast(`Đã lưu phân quyền cho ${rolesToSave.length} vai trò`, 'success');
+      await loadPermissions({ silent: true });
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu phân quyền vai trò', 'error');
+    }
+  }
+
+  function resetRolePermsToDefault() {
+    if (!state.permsData?.default_role_permissions) return;
+    state.rolePermsDraft = cloneRolePermsMap(state.permsData.default_role_permissions);
+    state.dirtyRoles = new Set(MATRIX_ROLES);
+    updateDirtyPermsHint();
+    renderRolePermsMatrix();
+    HV.toast('Đã đưa bản nháp về mặc định — nhấn "Lưu phân quyền vai trò" để áp dụng', 'info');
+  }
+
+  async function openStaffPermsDialog(staffObj) {
+    if (!staffObj) return;
+    if (!state.permsData) {
+      await loadPermissions({ silent: true });
+    }
+    if (!state.permsData) {
+      HV.toast('Không thể tải danh mục 32 quyền', 'error');
+      return;
+    }
+    state.spermTarget = staffObj;
+    state.spermDraft = Object.assign({}, staffObj.custom_permissions || {});
+    $('sperm-staff-id').value = String(staffObj.id);
+    if ($('dlg-staff-perms-title')) {
+      $('dlg-staff-perms-title').textContent = `Phân quyền riêng: ${staffObj.staff_code || ''} · ${staffObj.name}`;
+    }
+    if ($('dlg-staff-perms-sub')) {
+      $('dlg-staff-perms-sub').textContent = `Vai trò gốc: ${ROLE_LABELS[staffObj.role] || staffObj.role}. Chọn "Cho phép" hoặc "Chặn" để ghi đè quyền mặc định của vai trò.`;
+    }
+    renderStaffPermsDialog();
+    openDialog($('dlg-staff-perms'));
+  }
+
+  function computeEffectiveDraft(role, customDraft) {
+    const base = new Set(
+      state.permsData?.role_permissions?.[role] ||
+      state.permsData?.default_role_permissions?.[role] ||
+      []
+    );
+    for (const [k, v] of Object.entries(customDraft || {})) {
+      if (v === 'allow') base.add(k);
+      else if (v === 'deny') base.delete(k);
+    }
+    return base;
+  }
+
+  function renderStaffPermsDialog() {
+    const wrap = $('sperm-groups-wrap');
+    const summary = $('sperm-summary-strip');
+    const target = state.spermTarget;
+    if (!wrap || !target || !state.permsData) return;
+    const catalog = Array.isArray(state.permsData.catalog) ? state.permsData.catalog : [];
+    const baseSet = new Set(
+      state.permsData.role_permissions?.[target.role] ||
+      state.permsData.default_role_permissions?.[target.role] ||
+      []
+    );
+    const eff = computeEffectiveDraft(target.role, state.spermDraft);
+    const counts = { view: [0, 0], admin: [0, 0], action: [0, 0] };
+    for (const c of catalog) {
+      if (counts[c.group]) {
+        counts[c.group][1]++;
+        if (eff.has(c.key)) counts[c.group][0]++;
+      }
+    }
+    if (summary) {
+      summary.textContent = `Được xem ${counts.view[0]}/${counts.view[1]} màn · ${counts.admin[0]}/${counts.admin[1]} mục Admin · ${counts.action[0]}/${counts.action[1]} thao tác`;
+    }
+
+    const html = ['view', 'admin', 'action']
+      .map((g) => {
+        const items = catalog.filter((c) => c.group === g);
+        if (!items.length) return '';
+        const rows = items
+          .map((perm) => {
+            const curVal = state.spermDraft[perm.key] || 'inherit';
+            const defOn = baseSet.has(perm.key);
+            return `
+              <div class="adm-sperm-row">
+                <div class="adm-sperm-info">
+                  <strong>${esc(perm.label)}</strong>
+                  <small>${esc(perm.desc || perm.key)} · <em>Mặc định vai trò: ${defOn ? 'Có' : 'Không'}</em></small>
+                </div>
+                <div class="adm-tri-seg" role="group" aria-label="${esc(perm.label)}">
+                  <button type="button" class="adm-tri-btn${curVal === 'inherit' ? ' is-active' : ''}" data-sperm-key="${esc(perm.key)}" data-state="inherit">Mặc định</button>
+                  <button type="button" class="adm-tri-btn${curVal === 'allow' ? ' is-active' : ''}" data-sperm-key="${esc(perm.key)}" data-state="allow">Cho phép</button>
+                  <button type="button" class="adm-tri-btn${curVal === 'deny' ? ' is-active' : ''}" data-sperm-key="${esc(perm.key)}" data-state="deny">Chặn</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+        return `<div class="adm-sperm-group"><div class="adm-sperm-group-head">${esc(PERM_GROUP_LABELS[g] || g)} (${items.length})</div>${rows}</div>`;
+      })
+      .join('');
+    wrap.innerHTML = html;
+  }
+
+  async function saveStaffPerms() {
+    const id = $('sperm-staff-id')?.value.trim();
+    if (!id || !state.spermTarget) return;
+    if (!isCurrentUserOwner()) {
+      HV.toast('Chỉ Chủ quán mới có thể chỉnh sửa phân quyền riêng nhân viên', 'error');
+      return;
+    }
+    const clean = {};
+    for (const [k, v] of Object.entries(state.spermDraft || {})) {
+      if (v === 'allow' || v === 'deny') clean[k] = v;
+    }
+    try {
+      await HV.put(`/api/admin/permissions/staff/${encodeURIComponent(id)}`, {
+        custom_permissions: clean,
+      });
+      closeDialog($('dlg-staff-perms'));
+      HV.toast(`Đã lưu phân quyền riêng cho ${state.spermTarget.name}`, 'success');
+      await Promise.all([loadStaff({ silent: true }), loadPermissions({ silent: true })]);
+    } catch (err) {
+      HV.toast(err.message || 'Không thể lưu phân quyền riêng', 'error');
+    }
+  }
+
   async function init() {
     bindEvents();
+    window.addEventListener('hv:permissions-updated', () => {
+      applyAdminTabPermissions();
+      if (state.activeTab === 'staff') renderStaff();
+    });
     try {
       const qTab = new URLSearchParams(window.location.search).get('tab');
       if (qTab && ALL_TABS.includes(qTab)) switchTab(qTab);
     } catch (_) {}
 
-    // Enforce RBAC Manager PIN gate before fetching /api/admin/*
+    // Enforce RBAC Owner / Manager / view:admin PIN gate before fetching /api/admin/*
     if (HV.auth && typeof HV.auth.requireRole === 'function') {
       try {
-        const staff = await HV.auth.requireRole(['manager']);
+        const staff = await HV.auth.requireRole(['owner', 'manager'], { permission: 'view:admin' });
         if (!staff) return;
       } catch (err) {
-        HV.toast(err.message || 'Cần đăng nhập tài khoản Quản lý để truy cập', 'error');
+        HV.toast(err.message || 'Cần đăng nhập tài khoản có quyền Quản trị để truy cập', 'error');
         return;
       }
+    }
+
+    const hasAnyTab = applyAdminTabPermissions();
+    if (!hasAnyTab) {
+      setupWebSocket();
+      return;
     }
 
     try {
@@ -4538,17 +4949,18 @@
       populatePrintQrSheet(state.tables, false);
       renderMenuTable();
 
-      // Load initial back-office datasets in parallel (silent graceful fallback)
-      await Promise.allSettled([
-        loadRevenueReport({ silent: true }),
-        loadInventory({ silent: true }),
-        loadShifts({ silent: true }),
-        loadReservations({ silent: true }),
-        loadStoreSettings({ silent: true }),
-        loadRecipes({ silent: true }),
-        loadHealth({ silent: true }),
-        loadAnomalies({ silent: true }),
-      ]);
+      // Load initial back-office datasets in parallel (only permitted modules fail softly)
+      const tasks = [
+        userHasPerm('admin:reports') ? loadRevenueReport({ silent: true }) : Promise.resolve(),
+        userHasPerm('admin:inventory') ? loadInventory({ silent: true }) : Promise.resolve(),
+        userHasPerm('admin:invoices') ? loadShifts({ silent: true }) : Promise.resolve(),
+        userHasPerm('admin:crm') ? loadReservations({ silent: true }) : Promise.resolve(),
+        userHasPerm('admin:settings') || userHasPerm('admin:features') ? loadStoreSettings({ silent: true }) : Promise.resolve(),
+        userHasPerm('admin:menu') ? loadRecipes({ silent: true }) : Promise.resolve(),
+        userHasPerm('admin:settings') ? loadHealth({ silent: true }) : Promise.resolve(),
+        userHasPerm('admin:audit') ? loadAnomalies({ silent: true }) : Promise.resolve(),
+      ];
+      await Promise.allSettled(tasks);
       updateSidebarBadges();
     } catch (err) {
       HV.toast(err.message || 'Không thể kết nối máy chủ Quản trị', 'error');

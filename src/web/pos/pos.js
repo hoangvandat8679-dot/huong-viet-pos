@@ -1260,6 +1260,10 @@
   }
 
   async function submitShiftOpen() {
+    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:shift_open_close')) {
+      HV.toast('Tài khoản của bạn chưa được cấp quyền mở/đóng ca thu ngân.', 'warn');
+      return;
+    }
     const label = (document.getElementById('shopen-label')?.value || '').trim() || 'Ca thu ngân';
     const note = (document.getElementById('shopen-note')?.value || '').trim();
     const { counts, total } = readDenomCounts('shopen-denom-grid');
@@ -1312,7 +1316,7 @@
     const overrideLabel = `${DRAWER_KIND_LABELS[kind] || kind}: ${HV.vnd(amount)} — ${reason}`;
     let overridePin = null;
     if (needsOverride) {
-      overridePin = await ensureOverrideIfNeeded(overrideLabel);
+      overridePin = await ensureOverrideIfNeeded(overrideLabel, null, 'action:cash_movement_high');
       if (overridePin === false) return;
     }
 
@@ -1362,7 +1366,7 @@
       return;
     }
     const overrideLabel = `Mở két không bán hàng (No-Sale) — ${reason}`;
-    const overridePin = await ensureOverrideIfNeeded(overrideLabel);
+    const overridePin = await ensureOverrideIfNeeded(overrideLabel, null, 'action:drawer_no_sale');
     if (overridePin === false) return;
 
     const sendPulse = async (pinToUse) => {
@@ -1485,6 +1489,10 @@
   }
 
   async function submitShiftClose() {
+    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:shift_open_close')) {
+      HV.toast('Tài khoản của bạn chưa được cấp quyền mở/đóng ca thu ngân.', 'warn');
+      return;
+    }
     const { counts } = readDenomCounts('shclose-denom-grid');
     const counted_cash = Math.max(0, Math.round(Number(document.getElementById('shclose-cash')?.value) || 0));
     const note = (document.getElementById('shclose-note')?.value || '').trim();
@@ -1583,9 +1591,14 @@
     openDialog(dom.dlgVoid);
   }
 
-  async function ensureOverrideIfNeeded(reason, explicitPin) {
+  async function ensureOverrideIfNeeded(reason, explicitPin, permKey) {
     if (explicitPin) return explicitPin;
-    if (HV.auth && HV.auth.isManager && HV.auth.isManager()) return null;
+    if (HV.auth && typeof HV.auth.isOwner === 'function' && HV.auth.isOwner()) return null;
+    if (permKey && HV.auth && typeof HV.auth.can === 'function') {
+      if (HV.auth.can(permKey)) return null;
+    } else if (HV.auth && HV.auth.isManager && HV.auth.isManager()) {
+      return null;
+    }
     if (!HV.requestManagerOverride) return null;
     const ov = await HV.requestManagerOverride(reason);
     return ov && ov.ok ? ov.pin : false;
@@ -1599,7 +1612,7 @@
     const reason = dom.voidReason.value.trim() || 'Thu ngân huỷ món';
     const overrideReason = `Huỷ món: ${item.dish_name} (×${item.qty}) — ${reason}`;
 
-    let overridePin = await ensureOverrideIfNeeded(overrideReason);
+    let overridePin = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_void_cancel');
     if (overridePin === false) return;
 
     const sendVoid = async (pinToUse) => {
@@ -1659,7 +1672,7 @@
 
     let overridePin = null;
     if (needsOverride) {
-      overridePin = await ensureOverrideIfNeeded(overrideReason);
+      overridePin = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_discount_high');
       if (overridePin === false) {
         revertInputs();
         return;
@@ -1789,7 +1802,7 @@
     const reason = dom.cancelOrderReason.value.trim() || 'Thu ngân huỷ đơn';
     const overrideReason = `Huỷ toàn bộ đơn ${state.activeOrder.order_code || ''} — ${reason}`;
 
-    const overridePin = await ensureOverrideIfNeeded(overrideReason);
+    const overridePin = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_void_cancel');
     if (overridePin === false) return;
 
     const sendCancel = async (pinToUse) => {
@@ -2407,7 +2420,7 @@
     }
 
     const overrideReason = `${ADJ_KIND_LABELS[kind] || kind} HĐ ${inv.invoice_code} — ${reason}`;
-    const overridePin = await ensureOverrideIfNeeded(overrideReason);
+    const overridePin = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_invoice_adjust');
     if (overridePin === false) return;
 
     const sendAdj = async (pinToUse) => {
@@ -2443,6 +2456,10 @@
   }
 
   async function handlePosQrApproval(orderId, action) {
+    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:qr_approve')) {
+      HV.toast('Tài khoản của bạn chưa được cấp quyền duyệt/từ chối đơn QR.', 'warn');
+      return;
+    }
     try {
       const endpoint = action === 'approve'
         ? `/api/orders/${encodeURIComponent(orderId)}/approve-qr`
@@ -3094,6 +3111,10 @@
   }
 
   async function handleQrPaymentAction(id, action) {
+    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:pos_qr_verify')) {
+      HV.toast('Tài khoản của bạn chưa được cấp quyền xác nhận chuyển khoản QR.', 'warn');
+      return;
+    }
     try {
       if (action === 'verify') {
         const res = await HV.post(`/api/pos/qr-payments/${encodeURIComponent(id)}/verify`, {});
@@ -3167,9 +3188,22 @@
   if (HV.notifications && typeof HV.notifications.mountAudioControls === 'function') {
     HV.notifications.mountAudioControls(dom.soundBtn, { sampleKind: 'payment' });
   }
+  const onPosPermUpdated = () => {
+    if (HV.auth && typeof HV.auth.applyNavVisibility === 'function') HV.auth.applyNavVisibility();
+    const qrBtn = document.getElementById('btn-open-qr-payments');
+    if (qrBtn && HV.auth && typeof HV.auth.can === 'function') {
+      qrBtn.hidden = !HV.auth.can('action:pos_qr_verify') && !HV.auth.can('action:pos_checkout');
+    }
+    renderAll();
+  };
+  window.addEventListener('hv:permissions-updated', onPosPermUpdated);
+  if (typeof window.__HV_REGISTER_DISPOSE__ === 'function') {
+    window.__HV_REGISTER_DISPOSE__(() => window.removeEventListener('hv:permissions-updated', onPosPermUpdated));
+  }
   (async function bootPos() {
     if (HV.auth && typeof HV.auth.requireRole === 'function') {
-      await HV.auth.requireRole(['cashier', 'manager']);
+      await HV.auth.requireRole(['cashier', 'manager'], { permission: 'view:pos' });
+      if (typeof HV.auth.applyNavVisibility === 'function') HV.auth.applyNavVisibility();
     }
     loadPosBootstrap();
 
