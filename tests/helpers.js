@@ -99,6 +99,16 @@ const SEEDED_DISHES = [
   { id: 'banh-flan', name: 'Bánh flan caramel', tab: 'Đồ uống & Tráng miệng', cat: 'Tráng miệng', portion: '1 hũ', price: 25000, image_key: 'menu/banh-flan', is_cutout: false },
   { id: 'che-khuc-bach', name: 'Chè khúc bạch', tab: 'Đồ uống & Tráng miệng', cat: 'Tráng miệng', portion: '1 chén', price: 40000, image_key: 'menu/che-khuc-bach', is_cutout: false },
   { id: 'sua-chua-nep', name: 'Sữa chua nếp cẩm', tab: 'Đồ uống & Tráng miệng', cat: 'Tráng miệng', portion: '1 hũ', price: 30000, image_key: 'menu/sua-chua-nep', is_cutout: false },
+  { id: 'bia-hoi-ha-noi', name: 'Bia hơi Hà Nội', tab: 'Bia & Rượu', cat: 'Bia lạnh', portion: '1 cốc 330ml', price: 20000, image_key: 'menu/bia-hoi-ha-noi', is_cutout: false },
+  { id: 'bia-saigon-xanh', name: 'Bia Sài Gòn Special', tab: 'Bia & Rượu', cat: 'Bia lạnh', portion: '1 chai 330ml', price: 30000, image_key: 'menu/bia-saigon-xanh', is_cutout: false },
+  { id: 'bia-tiger-bac', name: 'Bia Tiger Crystal (Bạc)', tab: 'Bia & Rượu', cat: 'Bia lạnh', portion: '1 lon 330ml', price: 35000, image_key: 'menu/bia-tiger-bac', is_cutout: false },
+  { id: 'bia-333', name: 'Bia 333', tab: 'Bia & Rượu', cat: 'Bia lạnh', portion: '1 lon 330ml', price: 28000, image_key: 'menu/bia-333', is_cutout: false },
+  { id: 'bia-thap-tuoi', name: 'Tháp bia tươi 3 lít', tab: 'Bia & Rượu', cat: 'Bia lạnh', portion: '1 tháp 3L', price: 280000, image_key: 'menu/bia-thap-tuoi', is_cutout: false },
+  { id: 'ruou-nep-cai', name: 'Rượu nếp cái hoa vàng', tab: 'Bia & Rượu', cat: 'Rượu truyền thống', portion: '1 nậm 500ml', price: 110000, image_key: 'menu/ruou-nep-cai', is_cutout: false },
+  { id: 'ruou-tao-meo', name: 'Rượu táo mèo Tây Bắc', tab: 'Bia & Rượu', cat: 'Rượu truyền thống', portion: '1 bình 500ml', price: 120000, image_key: 'menu/ruou-tao-meo', is_cutout: false },
+  { id: 'ruou-mo-yen-tu', name: 'Rượu mơ vàng Yên Tử', tab: 'Bia & Rượu', cat: 'Rượu truyền thống', portion: '1 bình 500ml', price: 125000, image_key: 'menu/ruou-mo-yen-tu', is_cutout: false },
+  { id: 'ruou-chuoi-hot', name: 'Rượu chuối hột rừng', tab: 'Bia & Rượu', cat: 'Rượu truyền thống', portion: '1 bình 500ml', price: 115000, image_key: 'menu/ruou-chuoi-hot', is_cutout: false },
+  { id: 'ruou-ba-kich', name: 'Rượu ba kích tím', tab: 'Bia & Rượu', cat: 'Rượu truyền thống', portion: '1 bình 500ml', price: 135000, image_key: 'menu/ruou-ba-kich', is_cutout: false },
 ];
 
 const SEEDED_CUTOUT_IDS = SEEDED_DISHES.filter((d) => d.is_cutout).map((d) => d.id);

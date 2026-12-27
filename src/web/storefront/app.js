@@ -19,7 +19,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ESC_MAP[c]);
 const fold = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "d").toLowerCase();
 
 /* ---------------- seed fallback data (also powers offline build.py) ---------------- */
-const CANONICAL_TABS = ["Phở & Bún", "Cơm & Bánh", "Khai vị & Món nhậu", "Đồ uống & Tráng miệng"];
+const CANONICAL_TABS = ["Phở & Bún", "Cơm & Bánh", "Khai vị & Món nhậu", "Đồ uống & Tráng miệng", "Bia & Rượu"];
 let MENU = [
   { tab: "Phở & Bún", cols: [
     { title: "Phở", items: [
@@ -79,6 +79,22 @@ let MENU = [
       ["sua-chua-nep", "Sữa chua nếp cẩm", "1 hũ", 30000],
     ]},
   ]},
+  { tab: "Bia & Rượu", cols: [
+    { title: "Bia lạnh", items: [
+      ["bia-hoi-ha-noi", "Bia hơi Hà Nội", "1 cốc 330ml", 20000],
+      ["bia-saigon-xanh", "Bia Sài Gòn Special", "1 chai 330ml", 30000],
+      ["bia-tiger-bac", "Bia Tiger Crystal (Bạc)", "1 lon 330ml", 35000],
+      ["bia-333", "Bia 333", "1 lon 330ml", 28000],
+      ["bia-thap-tuoi", "Tháp bia tươi 3 lít", "1 tháp 3L", 280000],
+    ]},
+    { title: "Rượu truyền thống", items: [
+      ["ruou-nep-cai", "Rượu nếp cái hoa vàng", "1 nậm 500ml", 110000],
+      ["ruou-tao-meo", "Rượu táo mèo Tây Bắc", "1 bình 500ml", 120000],
+      ["ruou-mo-yen-tu", "Rượu mơ vàng Yên Tử", "1 bình 500ml", 125000],
+      ["ruou-chuoi-hot", "Rượu chuối hột rừng", "1 bình 500ml", 115000],
+      ["ruou-ba-kich", "Rượu ba kích tím", "1 bình 500ml", 135000],
+    ]},
+  ]},
 ];
 
 const ITEMS = {};
@@ -118,6 +134,16 @@ const DESC = {
   "banh-flan": "Flan trứng mềm mịn, caramel đắng nhẹ, thêm chút cà phê.",
   "che-khuc-bach": "Khúc bạch ba màu, vải, hạnh nhân rang, nước đường phèn.",
   "sua-chua-nep": "Sữa chua nhà làm, nếp cẩm dẻo thơm, nước cốt dừa.",
+  "bia-hoi-ha-noi": "Bia hơi tươi rót cốc thuỷ tinh bọt dày chuẩn phố cổ Hà Nội, mát sảng khoái kèm lạc luộc.",
+  "bia-saigon-xanh": "Bia Sài Gòn Special chai xanh lùn ướp lạnh sâu, thơm hoa bia dịu êm, phục vụ kèm ly đá.",
+  "bia-tiger-bac": "Bia Tiger Crystal lon bạc ướp lạnh -1°C sảng khoái, hậu vị sạch, rất hợp đồ nướng hải sản.",
+  "bia-333": "Bia 333 lon trắng đỏ quen thuộc, vị lager đậm đà đặc trưng miền Nam.",
+  "bia-thap-tuoi": "Tháp bia tươi kèm lõi đá giữ lạnh cho bàn nhóm 4–6 người, tặng kèm lạc rang.",
+  "ruou-nep-cai": "Rượu nếp cái hoa vàng ủ men thuốc bắc thủ công trong nậm sành Bát Tràng, thơm êm dịu.",
+  "ruou-tao-meo": "Rượu ngâm táo mèo rừng Tây Bắc trong bình thuỷ tinh, chua chát dịu, hậu ngọt thanh.",
+  "ruou-mo-yen-tu": "Rượu mơ vàng Yên Tử ủ chum màu hổ phách, vị chua ngọt thơm nồng, hợp cả nam và nữ.",
+  "ruou-chuoi-hot": "Rượu chuối hột rừng thái lát ngâm lâu năm, màu nâu cánh gián đậm đà chuẩn vị nhậu Việt.",
+  "ruou-ba-kich": "Rượu ba kích tím Quảng Ninh ngâm rễ tươi, sắc tím đặc trưng, thơm nồng và êm hậu.",
 };
 
 // the five signature dishes have cut-out plates; every other item has its own photo

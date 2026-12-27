@@ -134,13 +134,13 @@ const tests = [
     tier: 1,
     feature: 'F1',
     features: ['F1'],
-    name: 'Seeded 34-Dish Catalog Completeness, Exact VND Prices, Cutouts & Available Stock State',
+    name: 'Seeded 44-Dish Catalog Completeness, Exact VND Prices, Cutouts & Available Stock State',
     readOnly: true,
     async fn(ctx) {
       const res = await ctx.request('GET', '/api/menu');
       const body = assertJsonOk(res, 200, 'GET /api/menu');
       assert.ok(Array.isArray(body.items), 'Expected items array');
-      assert.strictEqual(body.items.length, 34, `Expected 34 seeded dishes, got ${body.items.length}`);
+      assert.strictEqual(body.items.length, 44, `Expected 44 seeded dishes, got ${body.items.length}`);
 
       const byId = new Map(body.items.map((it) => [it.id, it]));
       for (const expected of SEEDED_DISHES) {
@@ -486,7 +486,7 @@ const tests = [
       await page.goto(`${ctx.baseUrl}/`, { waitUntil: 'networkidle0', timeout: 12000 });
 
       const tabCount = await page.$$eval('#menu-tabs [role="tab"]', (els) => els.length);
-      assert.strictEqual(tabCount, 4, 'Expected 4 menu category tabs (#tab-0..#tab-3)');
+      assert.strictEqual(tabCount, 5, 'Expected 5 menu category tabs (#tab-0..#tab-4)');
 
       await page.$eval('button.item#item-pho-ga[data-id="pho-ga"]', (el) => el.click());
       await sleep(250);
@@ -676,7 +676,7 @@ const tests = [
       await page.waitForFunction(
         () =>
           document.getElementById('order-view')?.hidden === false &&
-          document.querySelectorAll('#ov-grid article.ov-card[data-id]').length === 34,
+          document.querySelectorAll('#ov-grid article.ov-card[data-id]').length === 44,
         { timeout: 6000 }
       );
 
@@ -699,8 +699,8 @@ const tests = [
       assert.strictEqual(state.tableNo, '05');
       assert.strictEqual(state.hasTable1To24, true, 'Must preserve #table-1..#table-24 unpadded IDs');
       assert.ok(state.table5Label.includes('05'), `Expected #table-5 to display 05, got ${state.table5Label}`);
-      assert.strictEqual(state.cardCount, 34);
-      assert.strictEqual(state.addBtnCount, 34);
+      assert.strictEqual(state.cardCount, 44);
+      assert.strictEqual(state.addBtnCount, 44);
       monitor.assertClean('/#goi-mon?ban=5');
     },
   },
@@ -2338,7 +2338,7 @@ const tests = [
       );
 
       const afterMenu = assertJsonOk(await ctx.request('GET', '/api/menu'), 200).items;
-      assert.strictEqual(afterMenu.length, 34);
+      assert.strictEqual(afterMenu.length, 44);
       assert.ok(afterMenu.every((i) => asBool(i.available) === true));
     },
   },

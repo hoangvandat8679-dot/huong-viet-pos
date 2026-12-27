@@ -86,6 +86,15 @@
       { id: 'top-hanh-nhan', label: 'Hạnh nhân lát rang bơ', price: 8000, kind: 'topping' },
       { id: 'top-thach-khuc-bach', label: 'Thêm thạch / khúc bạch', price: 10000, kind: 'topping' },
       { id: 'top-kem-cot-dua', label: 'Thêm kem cốt dừa béo', price: 10000, kind: 'topping' },
+
+      // --- Beer & Liquor (Bia & Rượu · Đồ nhậu kèm) ---
+      { id: 'uop-lanh-sau', label: 'Ướp lạnh sâu', price: 0, kind: 'pref', excl: ['khong-da'] },
+      { id: 'them-ly-da', label: 'Thêm ly đá riêng', price: 0, kind: 'pref', excl: ['khong-da'] },
+      { id: 'top-lac-rang-free', label: 'Lạc (đậu phộng) rang muối', price: 0, kind: 'topping' },
+      { id: 'top-xo-da', label: 'Thêm xô đá ướp chai', price: 10000, kind: 'topping' },
+      { id: 'top-coc-xoai-dam', label: 'Cóc non / xoài dầm chua cay', price: 25000, kind: 'topping' },
+      { id: 'top-cut-lon-me', label: 'Trứng cút lộn xào me', price: 35000, kind: 'topping' },
+      { id: 'top-kho-muc', label: 'Khô mực xé nướng than', price: 55000, kind: 'topping' },
     ];
 
     const BY_ID = new Map(ALL_MODIFIERS.map((m) => [m.id, m]));
@@ -98,6 +107,30 @@
       const id = String(dish?.id || '').toLowerCase();
       const cat = String(dish?.cat || '').toLowerCase();
       const tab = String(dish?.tab || '').toLowerCase();
+
+      // Beer & Traditional Liquor (Bia & Rượu)
+      if (
+        tab.includes('bia') ||
+        tab.includes('rượu') ||
+        cat.includes('bia') ||
+        cat.includes('rượu') ||
+        id.startsWith('bia-') ||
+        id.startsWith('ruou-')
+      ) {
+        return {
+          prefTitle: 'Tùy chọn phục vụ (Miễn phí)',
+          toppingTitle: 'Mồi nhắm & Đồ kèm (Miễn phí / Có tính phí)',
+          prefs: pick(['uop-lanh-sau', 'them-ly-da', 'da-rieng', 'khong-da']),
+          toppings: pick([
+            'top-lac-rang-free',
+            'top-tac-chanh-free',
+            'top-xo-da',
+            'top-coc-xoai-dam',
+            'top-cut-lon-me',
+            'top-kho-muc',
+          ]),
+        };
+      }
 
       // Drink & Dessert
       if (tab.includes('uống') || tab.includes('tráng miệng') || cat.includes('cà phê') || cat.includes('chè')) {

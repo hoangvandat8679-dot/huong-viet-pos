@@ -67,7 +67,7 @@ const SEED_KITCHEN_STATIONS = Object.freeze([
 
 function inferDishStationId(dish = {}) {
   const hay = foldVi(`${dish.tab || ''} ${dish.cat || ''} ${dish.name || ''}`);
-  if (/(ca phe|tra |nuoc |do uong|sinh to|nuoc mia|nuoc ep|soda|bia )/.test(` ${hay} `)) {
+  if (/(ca phe|tra |nuoc |do uong|sinh to|nuoc mia|nuoc ep|soda|bia |ruou |thap bia|lager|tiger|saigon)/.test(` ${hay} `)) {
     return 'drink';
   }
   if (/(che |flan|sua chua|trang mieng|kem |bingsu)/.test(` ${hay} `)) {
@@ -152,6 +152,18 @@ const SEED_MENU_ITEMS = Object.freeze([
   { id: 'banh-flan', name: 'Bánh flan caramel', tab: 'Đồ uống & Tráng miệng', cat: 'Tráng miệng', portion: '1 hũ', price: 25000, description: 'Flan trứng mềm mịn, caramel đắng nhẹ, thêm chút cà phê.', image_key: 'menu/banh-flan', is_cutout: 0, available: 1, active: 1, sort_order: 32 },
   { id: 'che-khuc-bach', name: 'Chè khúc bạch', tab: 'Đồ uống & Tráng miệng', cat: 'Tráng miệng', portion: '1 chén', price: 40000, description: 'Khúc bạch ba màu, vải, hạnh nhân rang, nước đường phèn.', image_key: 'menu/che-khuc-bach', is_cutout: 0, available: 1, active: 1, sort_order: 33 },
   { id: 'sua-chua-nep', name: 'Sữa chua nếp cẩm', tab: 'Đồ uống & Tráng miệng', cat: 'Tráng miệng', portion: '1 hũ', price: 30000, description: 'Sữa chua nhà làm, nếp cẩm dẻo thơm, nước cốt dừa.', image_key: 'menu/sua-chua-nep', is_cutout: 0, available: 1, active: 1, sort_order: 34 },
+  // Tab 5: Bia & Rượu — Bia lạnh (35..39)
+  { id: 'bia-hoi-ha-noi', name: 'Bia hơi Hà Nội', tab: 'Bia & Rượu', cat: 'Bia lạnh', portion: '1 cốc 330ml', price: 20000, description: 'Bia hơi tươi rót cốc thuỷ tinh bọt dày chuẩn phố cổ Hà Nội, mát sảng khoái kèm lạc luộc.', image_key: 'menu/bia-hoi-ha-noi', is_cutout: 0, available: 1, active: 1, sort_order: 35 },
+  { id: 'bia-saigon-xanh', name: 'Bia Sài Gòn Special', tab: 'Bia & Rượu', cat: 'Bia lạnh', portion: '1 chai 330ml', price: 30000, description: 'Bia Sài Gòn Special chai xanh lùn ướp lạnh sâu, thơm hoa bia dịu êm, phục vụ kèm ly đá.', image_key: 'menu/bia-saigon-xanh', is_cutout: 0, available: 1, active: 1, sort_order: 36 },
+  { id: 'bia-tiger-bac', name: 'Bia Tiger Crystal (Bạc)', tab: 'Bia & Rượu', cat: 'Bia lạnh', portion: '1 lon 330ml', price: 35000, description: 'Bia Tiger Crystal lon bạc ướp lạnh -1°C sảng khoái, hậu vị sạch, rất hợp đồ nướng hải sản.', image_key: 'menu/bia-tiger-bac', is_cutout: 0, available: 1, active: 1, sort_order: 37 },
+  { id: 'bia-333', name: 'Bia 333', tab: 'Bia & Rượu', cat: 'Bia lạnh', portion: '1 lon 330ml', price: 28000, description: 'Bia 333 lon trắng đỏ quen thuộc, vị lager đậm đà đặc trưng miền Nam.', image_key: 'menu/bia-333', is_cutout: 0, available: 1, active: 1, sort_order: 38 },
+  { id: 'bia-thap-tuoi', name: 'Tháp bia tươi 3 lít', tab: 'Bia & Rượu', cat: 'Bia lạnh', portion: '1 tháp 3L', price: 280000, description: 'Tháp bia tươi kèm lõi đá giữ lạnh cho bàn nhóm 4–6 người, tặng kèm lạc rang.', image_key: 'menu/bia-thap-tuoi', is_cutout: 0, available: 1, active: 1, sort_order: 39 },
+  // Tab 5: Bia & Rượu — Rượu truyền thống (40..44)
+  { id: 'ruou-nep-cai', name: 'Rượu nếp cái hoa vàng', tab: 'Bia & Rượu', cat: 'Rượu truyền thống', portion: '1 nậm 500ml', price: 110000, description: 'Rượu nếp cái hoa vàng ủ men thuốc bắc thủ công trong nậm sành Bát Tràng, thơm êm dịu.', image_key: 'menu/ruou-nep-cai', is_cutout: 0, available: 1, active: 1, sort_order: 40 },
+  { id: 'ruou-tao-meo', name: 'Rượu táo mèo Tây Bắc', tab: 'Bia & Rượu', cat: 'Rượu truyền thống', portion: '1 bình 500ml', price: 120000, description: 'Rượu ngâm táo mèo rừng Tây Bắc trong bình thuỷ tinh, chua chát dịu, hậu ngọt thanh.', image_key: 'menu/ruou-tao-meo', is_cutout: 0, available: 1, active: 1, sort_order: 41 },
+  { id: 'ruou-mo-yen-tu', name: 'Rượu mơ vàng Yên Tử', tab: 'Bia & Rượu', cat: 'Rượu truyền thống', portion: '1 bình 500ml', price: 125000, description: 'Rượu mơ vàng Yên Tử ủ chum màu hổ phách, vị chua ngọt thơm nồng, hợp cả nam và nữ.', image_key: 'menu/ruou-mo-yen-tu', is_cutout: 0, available: 1, active: 1, sort_order: 42 },
+  { id: 'ruou-chuoi-hot', name: 'Rượu chuối hột rừng', tab: 'Bia & Rượu', cat: 'Rượu truyền thống', portion: '1 bình 500ml', price: 115000, description: 'Rượu chuối hột rừng thái lát ngâm lâu năm, màu nâu cánh gián đậm đà chuẩn vị nhậu Việt.', image_key: 'menu/ruou-chuoi-hot', is_cutout: 0, available: 1, active: 1, sort_order: 43 },
+  { id: 'ruou-ba-kich', name: 'Rượu ba kích tím', tab: 'Bia & Rượu', cat: 'Rượu truyền thống', portion: '1 bình 500ml', price: 135000, description: 'Rượu ba kích tím Quảng Ninh ngâm rễ tươi, sắc tím đặc trưng, thơm nồng và êm hậu.', image_key: 'menu/ruou-ba-kich', is_cutout: 0, available: 1, active: 1, sort_order: 44 },
 ]);
 
 function resolveDbPath(customPath) {
@@ -930,6 +942,16 @@ const SEED_DISH_ALLERGENS = Object.freeze({
   'banh-flan': ['egg', 'dairy', 'vegetarian'],
   'che-khuc-bach': ['dairy', 'vegetarian'],
   'sua-chua-nep': ['dairy', 'vegetarian'],
+  'bia-hoi-ha-noi': ['gluten', 'vegetarian'],
+  'bia-saigon-xanh': ['gluten', 'vegetarian'],
+  'bia-tiger-bac': ['gluten', 'vegetarian'],
+  'bia-333': ['gluten', 'vegetarian'],
+  'bia-thap-tuoi': ['gluten', 'vegetarian'],
+  'ruou-nep-cai': ['vegetarian'],
+  'ruou-tao-meo': ['vegetarian'],
+  'ruou-mo-yen-tu': ['vegetarian'],
+  'ruou-chuoi-hot': ['vegetarian'],
+  'ruou-ba-kich': ['vegetarian'],
 });
 
 const SEED_RECIPES = Object.freeze({
@@ -4152,6 +4174,40 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
           nowIso
         );
       }
+    } else {
+      const migratedRow = getStmt("SELECT value FROM settings WHERE key = 'menu_seed_bia_ruou_v1'");
+      if (!migratedRow || migratedRow.value !== '1') {
+        const mIns = rawDb.prepare(
+          'INSERT OR IGNORE INTO menu_items (id, name, tab, cat, portion, price, cost_price, description, image_key, image_url, allergens, station_id, is_cutout, available, active, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        for (let i = 0; i < SEED_MENU_ITEMS.length; i++) {
+          const m = SEED_MENU_ITEMS[i];
+          if (m.tab !== 'Bia & Rượu') continue;
+          mIns.run(
+            m.id,
+            m.name,
+            m.tab,
+            m.cat,
+            m.portion,
+            m.price,
+            m.cost_price ?? defaultDishCostPrice(m.price),
+            m.description,
+            m.image_key,
+            m.image_url ?? null,
+            JSON.stringify(normalizeAllergens(m.allergens || SEED_DISH_ALLERGENS[m.id] || [])),
+            m.station_id || inferDishStationId(m),
+            m.is_cutout,
+            m.available,
+            m.active,
+            m.sort_order,
+            nowIso,
+            nowIso
+          );
+        }
+        rawDb.prepare(
+          "INSERT INTO settings (key, value, updated_at) VALUES ('menu_seed_bia_ruou_v1', '1', ?) ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at"
+        ).run(nowIso);
+      }
     }
 
     const invCount = getStmt('SELECT COUNT(*) AS c FROM invoices');
@@ -7128,6 +7184,22 @@ function createJsonFallbackStore(dbPath, seedNow) {
           nowIso
         );
       }
+    } else if (state.settings.menu_seed_bia_ruou_v1 !== '1') {
+      const existingIds = new Set(state.menu_items.map((x) => x.id));
+      for (let i = 0; i < SEED_MENU_ITEMS.length; i++) {
+        const m = SEED_MENU_ITEMS[i];
+        if (m.tab !== 'Bia & Rượu' || existingIds.has(m.id)) continue;
+        insertMenuItem(
+          {
+            ...m,
+            cost_price: m.cost_price ?? defaultDishCostPrice(m.price),
+            allergens: m.allergens || SEED_DISH_ALLERGENS[m.id] || [],
+            station_id: m.station_id || inferDishStationId(m),
+          },
+          nowIso
+        );
+      }
+      state.settings.menu_seed_bia_ruou_v1 = '1';
     }
     if (state.invoices.length === 0) {
       const historical = buildHistoricalSeed(seedNow || new Date());
