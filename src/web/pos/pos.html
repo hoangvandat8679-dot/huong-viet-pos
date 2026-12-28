@@ -18,17 +18,17 @@
       <a href="/" class="hv-brand">HƯƠNG VIỆT</a>
       <span class="hv-role-tag">
         <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2v20l2-1.2L8 22l2-1.2L12 22l2-1.2L16 22l2-1.2L20 22V2l-2 1.2L16 2l-2 1.2L12 2l-2 1.2L8 2l-2 1.2z"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
-        Thu ngân · POS
+        <span data-i18n="pos.role_tag">Thu ngân · POS</span>
       </span>
     </div>
 
     <nav class="hv-screen-nav" aria-label="Điều hướng hệ thống">
-      <a href="/">Trang khách</a>
-      <a href="/kitchen">Màn hình Bếp</a>
-      <a href="/hall">Phục vụ Hall</a>
-      <a href="/pos" aria-current="page">Thu ngân POS</a>
-      <a href="/admin">Quản trị</a>
-      <a href="/clock" class="hv-nav-utility">Chấm công</a>
+      <a href="/" data-i18n="nav.guest">Trang khách</a>
+      <a href="/kitchen" data-i18n="nav.kitchen">Màn hình Bếp</a>
+      <a href="/hall" data-i18n="nav.hall">Phục vụ Hall</a>
+      <a href="/pos" aria-current="page" data-i18n="nav.pos">Thu ngân POS</a>
+      <a href="/admin" data-i18n="nav.admin">Quản trị</a>
+      <a href="/clock" class="hv-nav-utility" data-i18n="nav.clock">Chấm công</a>
     </nav>
 
     <div class="hv-topbar-end">
@@ -423,6 +423,13 @@
         <button type="button" class="hv-round-btn" data-close-dlg="dlg-split" aria-label="Đóng">✕</button>
       </div>
       <div class="hv-dialog-body">
+        <div id="split-cashier-bar" class="pos-takeover-bar" role="status" aria-live="polite">
+          <div class="pos-takeover-info">
+            <span class="pos-takeover-dot" aria-hidden="true"></span>
+            <span id="split-cashier-label" class="pos-takeover-label">Thu ngân tiếp quản: —</span>
+          </div>
+          <button type="button" id="btn-split-switch-cashier" class="hv-btn hv-btn-xs hv-btn-outline pos-switch-cashier-btn" data-switch-cashier="split">Đổi thu ngân</button>
+        </div>
         <p class="hv-muted">Chọn món và số lượng khách muốn thanh toán trước. Phần còn lại vẫn giữ mở trên bàn.</p>
         <div class="hv-table-wrap">
           <table class="hv-table">
@@ -467,6 +474,13 @@
         <button type="button" class="hv-round-btn" data-close-dlg="dlg-checkout" aria-label="Đóng">✕</button>
       </div>
       <div class="hv-dialog-body">
+        <div id="checkout-cashier-bar" class="pos-takeover-bar" role="status" aria-live="polite">
+          <div class="pos-takeover-info">
+            <span class="pos-takeover-dot" aria-hidden="true"></span>
+            <span id="checkout-cashier-label" class="pos-takeover-label">Thu ngân tiếp quản: —</span>
+          </div>
+          <button type="button" id="btn-checkout-switch-cashier" class="hv-btn hv-btn-xs hv-btn-outline pos-switch-cashier-btn" data-switch-cashier="checkout">Đổi thu ngân</button>
+        </div>
         <div class="pos-grand-row">
           <span>Khách cần thanh toán</span>
           <strong id="checkout-grand-total" class="hv-price">0đ</strong>
@@ -833,6 +847,13 @@
       <button type="button" class="hv-round-btn" data-close-dlg="dlg-qr-payments" aria-label="Đóng">✕</button>
     </div>
     <div class="hv-dialog-body">
+      <div id="qrpay-cashier-bar" class="pos-takeover-bar" role="status" aria-live="polite">
+        <div class="pos-takeover-info">
+          <span class="pos-takeover-dot" aria-hidden="true"></span>
+          <span id="qrpay-cashier-label" class="pos-takeover-label">Thu ngân tiếp quản: Chưa đăng nhập (quét thẻ khi xác nhận)</span>
+        </div>
+        <button type="button" id="btn-qrpay-switch-cashier" class="hv-btn hv-btn-xs hv-btn-outline pos-switch-cashier-btn" data-switch-cashier="qrpay">Đổi thu ngân</button>
+      </div>
       <div class="pos-qrpay-kpis">
         <div class="pos-shift-kpi"><span>Chờ xác nhận</span><strong id="qrpay-kpi-pending" style="color:#b45309;">0</strong></div>
         <div class="pos-shift-kpi"><span>Đã xác nhận</span><strong id="qrpay-kpi-verified" style="color:#15803d;">0</strong></div>
@@ -871,6 +892,9 @@
   <section id="invoice-print-area" class="pos-print-only receipt invoice-print" data-print="receipt" aria-label="Bản in hoá đơn thanh toán"></section>
 
   <script src="/shared/qr.js"></script>
+  <script src="/shared/i18n-pack.js"></script>
+  <script src="/shared/i18n.js"></script>
+  <script src="/shared/qr-scanner.js"></script>
   <script src="/shared/client.js"></script>
   <script src="/pos.js"></script>
 </body>

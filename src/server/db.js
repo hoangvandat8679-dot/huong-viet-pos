@@ -28,7 +28,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   bank_name: 'Vietcombank',
   bank_account: '0011004567890',
   bank_holder: 'NHA HANG HUONG VIET',
-  qr_security_mode: 'signed',
+  qr_security_mode: 'rsa_aes256',
   qr_max_items: '20',
   qr_max_qty_per_line: '10',
   qr_approval_threshold: '1500000',
@@ -56,6 +56,19 @@ const DEFAULT_SETTINGS = Object.freeze({
   // Emergency panic lockdown (Contract #5)
   panic_lockdown_enabled: '0',
   panic_lockdown_message: 'Nhà hàng tạm ngưng nhận đơn QR trực tuyến. Quý khách vui lòng gọi nhân viên tại bàn để được hỗ trợ ngay.',
+  // Multi-language system defaults & per-screen overrides (vi|en|zh|ja|ko; screens also support 'inherit')
+  lang_global: 'vi',
+  lang_screen_storefront: 'inherit',
+  lang_screen_order: 'inherit',
+  lang_screen_clock: 'inherit',
+  lang_screen_kitchen: 'inherit',
+  lang_screen_hall: 'inherit',
+  lang_screen_pos: 'inherit',
+  lang_screen_admin: 'inherit',
+  // RSA+AES-256 rotating Table QR & hard 3-hour guest session TTL
+  qr_rotation_interval_sec: '900',
+  qr_rotation_grace_sec: '180',
+  qr_guest_session_ttl_sec: '10800',
 });
 
 const SEED_KITCHEN_STATIONS = Object.freeze([
@@ -77,6 +90,43 @@ function inferDishStationId(dish = {}) {
     return 'cold';
   }
   return 'hot';
+}
+
+function normalizeIsoTimestamp(value, fallbackIso = null) {
+  if (value === null || value === undefined || value === '') {
+    return fallbackIso;
+  }
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : fallbackIso;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? new Date(value).toISOString() : fallbackIso;
+  }
+  const str = String(value).trim();
+  if (!str) return fallbackIso;
+  const ms = Date.parse(str);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : fallbackIso;
+}
+
+const DEFAULT_GUEST_SESSION_TTL_SEC = 10800;
+
+function computeFallbackGuestExpiresAt(createdAt, fallbackNowMs = Date.now()) {
+  const cMs = createdAt ? Date.parse(createdAt) : NaN;
+  const baseMs = Number.isFinite(cMs) ? cMs : fallbackNowMs;
+  return new Date(baseMs + DEFAULT_GUEST_SESSION_TTL_SEC * 1000).toISOString();
+}
+
+function isGuestRowActiveAt(row, nowMs) {
+  if (!row || row.revoked_at || !row.expires_at) return false;
+  const expMs = Date.parse(row.expires_at);
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
+
+function isGuestRowExpiredAt(row, nowMs) {
+  if (!row || row.revoked_at) return false;
+  const expMs = row.expires_at ? Date.parse(row.expires_at) : NaN;
+  return !Number.isFinite(expMs) || expMs <= nowMs;
 }
 
 const SEED_TABLES = Object.freeze([
@@ -745,6 +795,12 @@ function sanitizeStaff(row, rolePermsMap = null) {
     failed_attempts: Math.max(0, Math.round(Number(safe.failed_attempts) || 0)),
     locked_until: safe.locked_until || null,
     active: Number(safe.active) ? 1 : 0,
+    badge_id: safe.badge_id || null,
+    badge_version: Math.max(1, Math.round(Number(safe.badge_version) || 1)),
+    badge_issued_at: safe.badge_issued_at || null,
+    badge_revoked_at: safe.badge_revoked_at || null,
+    badge_issued_by: safe.badge_issued_by || null,
+    has_badge: Boolean(safe.badge_id && !safe.badge_revoked_at),
     custom_permissions,
     effective_permissions,
     permissions: effective_permissions,
@@ -1275,6 +1331,11 @@ CREATE TABLE IF NOT EXISTS staff (
   failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
   locked_until TEXT DEFAULT NULL,
   custom_permissions_json TEXT NOT NULL DEFAULT '{}',
+  badge_id TEXT DEFAULT NULL,
+  badge_version INTEGER NOT NULL DEFAULT 1 CHECK (badge_version >= 1),
+  badge_issued_at TEXT DEFAULT NULL,
+  badge_revoked_at TEXT DEFAULT NULL,
+  badge_issued_by TEXT DEFAULT NULL,
   active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
@@ -1503,7 +1564,11 @@ CREATE TABLE IF NOT EXISTS table_guest_sessions (
   guest_token_hash TEXT NOT NULL UNIQUE,
   guest_name TEXT NOT NULL CHECK (length(trim(guest_name)) > 0),
   role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('host', 'member')),
-  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  expires_at TEXT DEFAULT NULL,
+  revoked_at TEXT DEFAULT NULL,
+  qr_kid INTEGER DEFAULT NULL,
+  last_seen_at TEXT DEFAULT NULL
 );
 
 CREATE TABLE IF NOT EXISTS qr_payments (
@@ -1536,11 +1601,34 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   expires_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS i18n_translations (
+  cache_key TEXT PRIMARY KEY,
+  src_lang TEXT NOT NULL,
+  tgt_lang TEXT NOT NULL,
+  source_text TEXT NOT NULL,
+  translated_text TEXT NOT NULL,
+  context TEXT NOT NULL DEFAULT 'general',
+  engine TEXT NOT NULL,
+  glossary_ver TEXT NOT NULL DEFAULT 'v1',
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS qr_key_ring (
+  kid INTEGER PRIMARY KEY,
+  purpose TEXT NOT NULL CHECK (purpose IN ('table_qr', 'employee_badge')),
+  status TEXT NOT NULL CHECK (status IN ('active', 'grace', 'revoked')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  grace_until TEXT DEFAULT NULL,
+  revoked_at TEXT DEFAULT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_guest_sess_table ON table_guest_sessions(table_code, id ASC);
 CREATE INDEX IF NOT EXISTS idx_guest_sess_order ON table_guest_sessions(order_id);
 CREATE INDEX IF NOT EXISTS idx_qr_pay_order ON qr_payments(order_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_qr_pay_status ON qr_payments(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_idempotency_expires ON idempotency_keys(expires_at);
+CREATE INDEX IF NOT EXISTS idx_i18n_tgt_ctx ON i18n_translations(tgt_lang, context, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_qr_key_ring_purpose ON qr_key_ring(purpose, status, kid DESC);
 `;
 
 function sqlVal(v) {
@@ -1718,12 +1806,17 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
             failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
             locked_until TEXT DEFAULT NULL,
             custom_permissions_json TEXT NOT NULL DEFAULT '{}',
+            badge_id TEXT DEFAULT NULL,
+            badge_version INTEGER NOT NULL DEFAULT 1 CHECK (badge_version >= 1),
+            badge_issued_at TEXT DEFAULT NULL,
+            badge_revoked_at TEXT DEFAULT NULL,
+            badge_issued_by TEXT DEFAULT NULL,
             active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
           );
-          INSERT INTO staff_new (id, staff_code, name, role, phone, shift, salary_note, pin_hash, pin_salt, must_change_pin, failed_attempts, locked_until, custom_permissions_json, active, created_at, updated_at)
-            SELECT id, staff_code, name, role, phone, shift, salary_note, pin_hash, pin_salt, must_change_pin, failed_attempts, locked_until, COALESCE(custom_permissions_json, '{}'), active, created_at, updated_at FROM staff;
+          INSERT INTO staff_new (id, staff_code, name, role, phone, shift, salary_note, pin_hash, pin_salt, must_change_pin, failed_attempts, locked_until, custom_permissions_json, badge_id, badge_version, badge_issued_at, badge_revoked_at, badge_issued_by, active, created_at, updated_at)
+            SELECT id, staff_code, name, role, phone, shift, salary_note, pin_hash, pin_salt, must_change_pin, failed_attempts, locked_until, COALESCE(custom_permissions_json, '{}'), NULL, 1, NULL, NULL, NULL, active, created_at, updated_at FROM staff;
           DROP TABLE staff;
           ALTER TABLE staff_new RENAME TO staff;
           CREATE INDEX IF NOT EXISTS idx_staff_role ON staff(active, role);
@@ -1736,6 +1829,13 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
         rawDb.exec('PRAGMA foreign_keys = ON;');
       }
     }
+    const sColsAfter = rawDb.prepare("PRAGMA table_info('staff')").all().map((c) => c.name);
+    if (!sColsAfter.includes('badge_id')) rawDb.exec('ALTER TABLE staff ADD COLUMN badge_id TEXT DEFAULT NULL');
+    if (!sColsAfter.includes('badge_version')) rawDb.exec('ALTER TABLE staff ADD COLUMN badge_version INTEGER NOT NULL DEFAULT 1');
+    if (!sColsAfter.includes('badge_issued_at')) rawDb.exec('ALTER TABLE staff ADD COLUMN badge_issued_at TEXT DEFAULT NULL');
+    if (!sColsAfter.includes('badge_revoked_at')) rawDb.exec('ALTER TABLE staff ADD COLUMN badge_revoked_at TEXT DEFAULT NULL');
+    if (!sColsAfter.includes('badge_issued_by')) rawDb.exec('ALTER TABLE staff ADD COLUMN badge_issued_by TEXT DEFAULT NULL');
+    rawDb.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_badge_id ON staff(badge_id) WHERE badge_id IS NOT NULL');
     const existingStaff = rawDb.prepare('SELECT id, staff_code, pin_hash FROM staff ORDER BY id ASC').all();
     const usedCodes = new Set(existingStaff.map((x) => String(x.staff_code || '').toUpperCase()).filter(Boolean));
     const updStaffAuth = rawDb.prepare(
@@ -1873,6 +1973,46 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       rawDb.exec('ALTER TABLE order_items ADD COLUMN guest_label TEXT DEFAULT NULL');
     }
   }
+  try {
+    const gsCols = rawDb.prepare("PRAGMA table_info('table_guest_sessions')").all().map((c) => c.name);
+    if (!gsCols.includes('expires_at')) rawDb.exec('ALTER TABLE table_guest_sessions ADD COLUMN expires_at TEXT DEFAULT NULL');
+    if (!gsCols.includes('revoked_at')) rawDb.exec('ALTER TABLE table_guest_sessions ADD COLUMN revoked_at TEXT DEFAULT NULL');
+    if (!gsCols.includes('qr_kid')) rawDb.exec('ALTER TABLE table_guest_sessions ADD COLUMN qr_kid INTEGER DEFAULT NULL');
+    if (!gsCols.includes('last_seen_at')) rawDb.exec('ALTER TABLE table_guest_sessions ADD COLUMN last_seen_at TEXT DEFAULT NULL');
+    rawDb.exec(`
+      UPDATE table_guest_sessions
+         SET expires_at = COALESCE(
+               strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+10800 seconds'),
+               strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+10800 seconds')
+             )
+       WHERE expires_at IS NULL OR TRIM(expires_at) = ''
+    `);
+    rawDb.exec('UPDATE table_guest_sessions SET last_seen_at = created_at WHERE last_seen_at IS NULL');
+    const existingGsRows = rawDb
+      .prepare('SELECT id, created_at, expires_at, last_seen_at, revoked_at FROM table_guest_sessions')
+      .all();
+    if (existingGsRows.length > 0) {
+      const updGs = rawDb.prepare(
+        'UPDATE table_guest_sessions SET created_at = ?, expires_at = ?, last_seen_at = ?, revoked_at = ? WHERE id = ?'
+      );
+      for (const r of existingGsRows) {
+        const normCreated = normalizeIsoTimestamp(r.created_at, r.created_at);
+        const normExp = normalizeIsoTimestamp(r.expires_at, null);
+        const normExpires = normExp || computeFallbackGuestExpiresAt(normCreated);
+        const normLastSeen = normalizeIsoTimestamp(r.last_seen_at, normCreated);
+        const normRevoked = normalizeIsoTimestamp(r.revoked_at, null);
+        if (
+          normCreated !== r.created_at ||
+          normExpires !== r.expires_at ||
+          normLastSeen !== r.last_seen_at ||
+          normRevoked !== r.revoked_at
+        ) {
+          updGs.run(normCreated, normExpires, normLastSeen, normRevoked, r.id);
+        }
+      }
+    }
+    rawDb.exec('CREATE INDEX IF NOT EXISTS idx_guest_sess_expires ON table_guest_sessions(expires_at, revoked_at)');
+  } catch (_) {}
 
   let txDepth = 0;
 
@@ -3108,8 +3248,10 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     const customJson = typeof data.custom_permissions_json === 'string'
       ? data.custom_permissions_json
       : JSON.stringify(parseCustomPermissionsJson(data.custom_permissions));
+    const normBadgeId = data.badge_id != null ? (String(data.badge_id).trim() || null) : null;
+    const normBadgeIssuedBy = data.badge_issued_by != null ? (String(data.badge_issued_by).trim() || null) : null;
     const info = runStmt(
-      'INSERT INTO staff (staff_code, name, role, phone, shift, salary_note, pin_hash, pin_salt, must_change_pin, failed_attempts, locked_until, custom_permissions_json, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?)',
+      'INSERT INTO staff (staff_code, name, role, phone, shift, salary_note, pin_hash, pin_salt, must_change_pin, failed_attempts, locked_until, custom_permissions_json, badge_id, badge_version, badge_issued_at, badge_revoked_at, badge_issued_by, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       staff_code,
       String(data.name).trim(),
       String(data.role || 'hall').toLowerCase(),
@@ -3120,6 +3262,11 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       hashed.salt,
       data.must_change_pin === undefined ? 1 : data.must_change_pin ? 1 : 0,
       customJson,
+      normBadgeId,
+      Math.max(1, Math.round(Number(data.badge_version) || 1)),
+      data.badge_issued_at || null,
+      data.badge_revoked_at || null,
+      normBadgeIssuedBy,
       data.active === undefined ? 1 : data.active ? 1 : 0,
       nowIso,
       nowIso
@@ -3190,6 +3337,73 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
   function deleteStaff(id) {
     const info = runStmt('DELETE FROM staff WHERE id = ?', Number(id));
     return Number(info.changes) > 0;
+  }
+
+  function issueStaffBadge(
+    staffId,
+    { badgeId = null, issuedBy = '', rotate = false, revokeSessions = Boolean(rotate), nowIso = new Date().toISOString() } = {}
+  ) {
+    return tx(() => {
+      const existing = getStaffAuthById(staffId);
+      if (!existing) return null;
+      const curVer = Math.max(1, Math.round(Number(existing.badge_version) || 1));
+      const shouldBump = Boolean(rotate || existing.badge_id || existing.badge_revoked_at);
+      const nextVersion = shouldBump ? curVer + 1 : curVer;
+      const trimmedBadgeId = badgeId != null ? String(badgeId).trim() : '';
+      const nextBadgeId = trimmedBadgeId || crypto.randomBytes(16).toString('hex');
+      runStmt(
+        'UPDATE staff SET badge_id = ?, badge_version = ?, badge_issued_at = ?, badge_revoked_at = NULL, badge_issued_by = ?, updated_at = ? WHERE id = ?',
+        nextBadgeId,
+        nextVersion,
+        nowIso,
+        String(issuedBy || '').trim() || null,
+        nowIso,
+        Number(staffId)
+      );
+      if (revokeSessions) {
+        revokeAllSessionsForStaff(staffId, nowIso);
+      }
+      return getStaffById(staffId);
+    });
+  }
+
+  function revokeStaffBadge(
+    staffId,
+    { revokedBy = '', revokeSessions = true, nowIso = new Date().toISOString() } = {}
+  ) {
+    return tx(() => {
+      const existing = getStaffAuthById(staffId);
+      if (!existing) return null;
+      const nextVersion = Math.max(1, Math.round(Number(existing.badge_version) || 1)) + 1;
+      runStmt(
+        'UPDATE staff SET badge_id = NULL, badge_version = ?, badge_revoked_at = ?, updated_at = ? WHERE id = ?',
+        nextVersion,
+        nowIso,
+        nowIso,
+        Number(staffId)
+      );
+      const revoked_sessions = revokeSessions ? revokeAllSessionsForStaff(staffId, nowIso) : 0;
+      const staff = getStaffById(staffId);
+      return staff ? { ...staff, revoked_sessions, revoked_by: String(revokedBy || '').trim() || null } : null;
+    });
+  }
+
+  function getStaffBadgeMeta(staffId) {
+    const row = getStaffAuthById(staffId);
+    if (!row) return null;
+    return {
+      staff_id: row.id,
+      staff_code: String(row.staff_code || '').toUpperCase(),
+      name: row.name,
+      role: String(row.role || 'hall').toLowerCase(),
+      active: Number(row.active) ? 1 : 0,
+      badge_id: row.badge_id || null,
+      badge_version: Math.max(1, Math.round(Number(row.badge_version) || 1)),
+      badge_issued_at: row.badge_issued_at || null,
+      badge_revoked_at: row.badge_revoked_at || null,
+      badge_issued_by: row.badge_issued_by || null,
+      has_badge: Boolean(row.badge_id && !row.badge_revoked_at),
+    };
   }
 
   // --- Sessions ---
@@ -3995,34 +4209,181 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     return { updatedCount, station_id: sid };
   }
 
-  // --- Group QR Table Sessions (Ephemeral Privacy) ---
-  function listGuestSessionsByTable(tableCode) {
-    return allStmt(
-      'SELECT * FROM table_guest_sessions WHERE table_code = ? ORDER BY id ASC',
-      String(tableCode || '').trim()
-    );
+  // --- Group QR Table Sessions (Ephemeral Privacy & 3h Hard TTL) ---
+  function getGuestSessionTtlSec() {
+    const raw = Number(getSettings().qr_guest_session_ttl_sec);
+    if (Number.isFinite(raw) && raw >= 1) return Math.round(raw);
+    return 10800;
   }
 
-  function getGuestSessionByTokenHash(tokenHash) {
+  function listGuestSessionsByTable(
+    tableCode,
+    { includeExpired = false, nowIso = new Date().toISOString() } = {}
+  ) {
+    const code = String(tableCode || '').trim();
+    if (includeExpired) {
+      return allStmt(
+        'SELECT * FROM table_guest_sessions WHERE table_code = ? ORDER BY id ASC',
+        code
+      );
+    }
+    const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+    const nowMs = Date.parse(normNow);
+    return allStmt(
+      'SELECT * FROM table_guest_sessions WHERE table_code = ? AND revoked_at IS NULL ORDER BY id ASC',
+      code
+    ).filter((r) => isGuestRowActiveAt(r, nowMs));
+  }
+
+  function listActiveGuestSessions(nowIso = new Date().toISOString()) {
+    const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+    const nowMs = Date.parse(normNow);
+    return allStmt(
+      'SELECT * FROM table_guest_sessions WHERE revoked_at IS NULL ORDER BY id ASC'
+    ).filter((r) => isGuestRowActiveAt(r, nowMs));
+  }
+
+  function getGuestSessionByTokenHash(
+    tokenHash,
+    { includeExpired = false, nowIso = new Date().toISOString() } = {}
+  ) {
     if (!tokenHash) return null;
-    return normRow(
+    const row = normRow(
       getStmt('SELECT * FROM table_guest_sessions WHERE guest_token_hash = ?', String(tokenHash))
     );
+    if (!row) return null;
+    if (!includeExpired) {
+      const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+      const nowMs = Date.parse(normNow);
+      if (!isGuestRowActiveAt(row, nowMs)) return null;
+    }
+    return row;
   }
 
   function insertGuestSession(data, nowIso = new Date().toISOString()) {
+    const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+    const createdAt = normalizeIsoTimestamp(data.created_at, normNow);
+    const ttlSec =
+      Number.isFinite(Number(data.ttl_sec)) && Number(data.ttl_sec) > 0
+        ? Math.round(Number(data.ttl_sec))
+        : getGuestSessionTtlSec();
+    const createdMs = Date.parse(createdAt);
+    const defaultExpiresAt = new Date(
+      (Number.isFinite(createdMs) ? createdMs : Date.now()) + ttlSec * 1000
+    ).toISOString();
+    const expiresAt = normalizeIsoTimestamp(data.expires_at, defaultExpiresAt);
+    const qrKid = data.qr_kid !== undefined && data.qr_kid !== null ? Number(data.qr_kid) : null;
+    const lastSeenAt = normalizeIsoTimestamp(data.last_seen_at, createdAt);
+    const revokedAt = normalizeIsoTimestamp(data.revoked_at, null);
     const info = runStmt(
-      'INSERT INTO table_guest_sessions (table_code, order_id, party_size, guest_token_hash, guest_name, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO table_guest_sessions (table_code, order_id, party_size, guest_token_hash, guest_name, role, created_at, expires_at, revoked_at, qr_kid, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       String(data.table_code || '').trim(),
       data.order_id ?? null,
       Math.max(1, Math.min(30, Math.round(Number(data.party_size) || 1))),
       String(data.guest_token_hash),
       String(data.guest_name || 'Khách').trim().slice(0, 32),
       data.role === 'host' ? 'host' : 'member',
-      data.created_at || nowIso
+      createdAt,
+      expiresAt,
+      revokedAt,
+      qrKid,
+      lastSeenAt
     );
     return normRow(getStmt('SELECT * FROM table_guest_sessions WHERE id = ?', Number(info.lastInsertRowid)));
   }
+
+  function revokeGuestSession(idOrTokenHash, nowIso = new Date().toISOString()) {
+    if (idOrTokenHash === null || idOrTokenHash === undefined || idOrTokenHash === '') return false;
+    const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+    const isNumericId =
+      typeof idOrTokenHash === 'number' || /^\d+$/.test(String(idOrTokenHash).trim());
+    const info = isNumericId
+      ? runStmt(
+          'UPDATE table_guest_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
+          normNow,
+          Number(idOrTokenHash)
+        )
+      : runStmt(
+          'UPDATE table_guest_sessions SET revoked_at = ? WHERE guest_token_hash = ? AND revoked_at IS NULL',
+          normNow,
+          String(idOrTokenHash)
+        );
+    return Number(info.changes) > 0;
+  }
+
+  function revokeExpiredGuestSessions(nowIso = new Date().toISOString()) {
+    return tx(() => {
+      const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+      const nowMs = Date.parse(normNow);
+      const candidates = allStmt(
+        'SELECT * FROM table_guest_sessions WHERE revoked_at IS NULL ORDER BY id ASC'
+      );
+      const expired = candidates.filter((r) => isGuestRowExpiredAt(r, nowMs));
+      if (expired.length === 0) {
+        return { count: 0, sessions: [] };
+      }
+      for (const r of expired) {
+        runStmt(
+          'UPDATE table_guest_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
+          normNow,
+          Number(r.id)
+        );
+      }
+      return {
+        count: expired.length,
+        sessions: expired.map((r) => ({ ...r, revoked_at: normNow })),
+      };
+    });
+  }
+
+  function touchGuestSession(idOrTokenHash, nowIso = new Date().toISOString()) {
+    if (idOrTokenHash === null || idOrTokenHash === undefined || idOrTokenHash === '') return null;
+    const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+    const nowMs = Date.parse(normNow);
+    const isNumericId =
+      typeof idOrTokenHash === 'number' || /^\d+$/.test(String(idOrTokenHash).trim());
+    const row = isNumericId
+      ? normRow(getStmt('SELECT * FROM table_guest_sessions WHERE id = ?', Number(idOrTokenHash)))
+      : normRow(getStmt('SELECT * FROM table_guest_sessions WHERE guest_token_hash = ?', String(idOrTokenHash)));
+    if (!row || !isGuestRowActiveAt(row, nowMs)) {
+      return null;
+    }
+    // SECURITY INVARIANT: updates last_seen_at ONLY — NEVER extends expires_at (3h hard cap)!
+    runStmt(
+      'UPDATE table_guest_sessions SET last_seen_at = ? WHERE id = ? AND revoked_at IS NULL',
+      normNow,
+      Number(row.id)
+    );
+    return normRow(getStmt('SELECT * FROM table_guest_sessions WHERE id = ?', Number(row.id)));
+  }
+
+  function verifyGuestSession(tokenHash, { nowIso = new Date().toISOString(), touch = false } = {}) {
+    const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+    const row = getGuestSessionByTokenHash(tokenHash, { includeExpired: true, nowIso: normNow });
+    if (!row) {
+      return { ok: false, code: 'GUEST_SESSION_NOT_FOUND', session: null, remaining_sec: 0 };
+    }
+    if (row.revoked_at) {
+      return { ok: false, code: 'GUEST_SESSION_REVOKED', session: row, remaining_sec: 0 };
+    }
+    const nowMs = Date.parse(normNow);
+    const expMs = row.expires_at ? Date.parse(row.expires_at) : NaN;
+    if (!Number.isFinite(expMs) || expMs <= nowMs) {
+      return { ok: false, code: 'GUEST_SESSION_EXPIRED', session: row, remaining_sec: 0 };
+    }
+    let session = row;
+    if (touch) {
+      const touched = touchGuestSession(row.id, normNow);
+      if (touched) session = touched;
+    }
+    const remaining_sec =
+      Number.isFinite(expMs) && Number.isFinite(nowMs)
+        ? Math.max(0, Math.floor((expMs - nowMs) / 1000))
+        : 0;
+    return { ok: true, code: 'OK', session, remaining_sec };
+  }
+
+  const extendOrVerifyGuestSession = verifyGuestSession;
 
   function updateGroupPartySize(tableCode, partySize) {
     const n = Math.max(1, Math.min(30, Math.round(Number(partySize) || 1)));
@@ -4046,6 +4407,205 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     if (tableCode) {
       runStmt('DELETE FROM table_guest_sessions WHERE table_code = ?', String(tableCode).trim());
     }
+  }
+
+  // --- Multi-Language Local AI Translation Cache (i18n_translations) ---
+  function getTranslation(cacheKey) {
+    if (!cacheKey) return null;
+    return normRow(getStmt('SELECT * FROM i18n_translations WHERE cache_key = ?', String(cacheKey)));
+  }
+
+  function getTranslationsBulk(cacheKeys = []) {
+    const out = {};
+    if (!Array.isArray(cacheKeys) || cacheKeys.length === 0) return out;
+    const keys = cacheKeys.map((k) => String(k || '')).filter(Boolean);
+    if (keys.length === 0) return out;
+    const rows = chunkedInQuery(keys, 500, (chunk, ph) =>
+      allStmt(`SELECT * FROM i18n_translations WHERE cache_key IN (${ph})`, ...chunk)
+    );
+    for (const r of rows) {
+      out[r.cache_key] = r;
+    }
+    return out;
+  }
+
+  function upsertTranslation(entry, nowIso = new Date().toISOString()) {
+    if (!entry || !entry.cache_key || String(entry.cache_key).trim() === '') {
+      throw new Error('i18n_translations entry requires non-empty cache_key');
+    }
+    const cacheKey = String(entry.cache_key).trim();
+    const srcLang = String(entry.src_lang || 'vi').trim().toLowerCase();
+    const tgtLang = String(entry.tgt_lang || 'en').trim().toLowerCase();
+    const sourceText = String(entry.source_text ?? '');
+    const translatedText = String(entry.translated_text ?? '');
+    const context = String(entry.context || 'general').trim() || 'general';
+    const engine = String(entry.engine || 'local-lexicon').trim() || 'local-lexicon';
+    const glossaryVer = String(entry.glossary_ver || 'v1').trim() || 'v1';
+    const updatedAt = entry.updated_at || nowIso;
+
+    runStmt(
+      `INSERT INTO i18n_translations (cache_key, src_lang, tgt_lang, source_text, translated_text, context, engine, glossary_ver, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(cache_key) DO UPDATE SET
+         src_lang = excluded.src_lang,
+         tgt_lang = excluded.tgt_lang,
+         source_text = excluded.source_text,
+         translated_text = excluded.translated_text,
+         context = excluded.context,
+         engine = excluded.engine,
+         glossary_ver = excluded.glossary_ver,
+         updated_at = excluded.updated_at`,
+      cacheKey,
+      srcLang,
+      tgtLang,
+      sourceText,
+      translatedText,
+      context,
+      engine,
+      glossaryVer,
+      updatedAt
+    );
+    return getTranslation(cacheKey);
+  }
+
+  function listTranslations({ tgtLang = '', srcLang = '', context = '', engine = '', limit = 500 } = {}) {
+    const safeLimit = Math.min(2000, Math.max(1, Math.round(Number(limit) || 500)));
+    const where = [];
+    const params = [];
+    if (tgtLang) {
+      where.push('tgt_lang = ?');
+      params.push(String(tgtLang).trim().toLowerCase());
+    }
+    if (srcLang) {
+      where.push('src_lang = ?');
+      params.push(String(srcLang).trim().toLowerCase());
+    }
+    if (context) {
+      where.push('context = ?');
+      params.push(String(context).trim());
+    }
+    if (engine) {
+      where.push('engine = ?');
+      params.push(String(engine).trim());
+    }
+    const sql =
+      'SELECT * FROM i18n_translations' +
+      (where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '') +
+      ' ORDER BY updated_at DESC, cache_key ASC LIMIT ?';
+    params.push(safeLimit);
+    return allStmt(sql, ...params);
+  }
+
+  function getTranslationStats() {
+    const totalRow = getStmt('SELECT COUNT(*) AS total, MAX(updated_at) AS last_updated_at FROM i18n_translations');
+    const byLangRows = allStmt('SELECT tgt_lang, COUNT(*) AS c FROM i18n_translations GROUP BY tgt_lang');
+    const byEngineRows = allStmt('SELECT engine, COUNT(*) AS c FROM i18n_translations GROUP BY engine');
+    const byContextRows = allStmt('SELECT context, COUNT(*) AS c FROM i18n_translations GROUP BY context');
+    const byLang = {};
+    const byEngine = {};
+    const byContext = {};
+    for (const r of byLangRows) byLang[r.tgt_lang] = Number(r.c) || 0;
+    for (const r of byEngineRows) byEngine[r.engine] = Number(r.c) || 0;
+    for (const r of byContextRows) byContext[r.context] = Number(r.c) || 0;
+    return {
+      total: Number(totalRow?.total) || 0,
+      byLang,
+      byEngine,
+      byContext,
+      lastUpdatedAt: totalRow?.last_updated_at || null,
+    };
+  }
+
+  // --- QR Key Ring Metadata (STRICTLY NON-SECRET — ZERO private keys / server_pepper!) ---
+  function normalizeQrKeyMetaInput(entry, nowIso) {
+    const kid = Math.floor(Number(entry?.kid));
+    if (!Number.isFinite(kid) || kid < 1) {
+      throw new RangeError('qr_key_ring entry requires positive integer kid');
+    }
+    const purpose = String(entry?.purpose || '').trim();
+    if (purpose !== 'table_qr' && purpose !== 'employee_badge') {
+      throw new RangeError(`Invalid qr_key_ring purpose: "${purpose}"`);
+    }
+    const status = String(entry?.status || '').trim();
+    if (status !== 'active' && status !== 'grace' && status !== 'revoked') {
+      throw new RangeError(`Invalid qr_key_ring status: "${status}"`);
+    }
+    return {
+      kid,
+      purpose,
+      status,
+      created_at: entry.created_at ? String(entry.created_at) : nowIso,
+      grace_until: entry.grace_until ? String(entry.grace_until) : null,
+      revoked_at: entry.revoked_at ? String(entry.revoked_at) : null,
+    };
+  }
+
+  function upsertQrKeyMeta(entry, nowIso = new Date().toISOString()) {
+    const clean = normalizeQrKeyMetaInput(entry, nowIso);
+    runStmt(
+      `INSERT INTO qr_key_ring (kid, purpose, status, created_at, grace_until, revoked_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(kid) DO UPDATE SET
+         purpose = excluded.purpose,
+         status = excluded.status,
+         created_at = excluded.created_at,
+         grace_until = excluded.grace_until,
+         revoked_at = excluded.revoked_at`,
+      clean.kid,
+      clean.purpose,
+      clean.status,
+      clean.created_at,
+      clean.grace_until,
+      clean.revoked_at
+    );
+    return getQrKeyMeta(clean.kid);
+  }
+
+  function getQrKeyMeta(kid) {
+    const id = Math.floor(Number(kid));
+    if (!Number.isFinite(id) || id < 1) return null;
+    return normRow(getStmt('SELECT kid, purpose, status, created_at, grace_until, revoked_at FROM qr_key_ring WHERE kid = ?', id));
+  }
+
+  function listQrKeyMeta({ purpose = '', status = '' } = {}) {
+    const where = [];
+    const params = [];
+    if (purpose) {
+      where.push('purpose = ?');
+      params.push(String(purpose).trim());
+    }
+    if (status) {
+      where.push('status = ?');
+      params.push(String(status).trim());
+    }
+    const sql =
+      'SELECT kid, purpose, status, created_at, grace_until, revoked_at FROM qr_key_ring' +
+      (where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '') +
+      ' ORDER BY kid DESC';
+    return allStmt(sql, ...params);
+  }
+
+  function syncQrKeyRing(entries = [], { replace = true, nowIso = new Date().toISOString() } = {}) {
+    return tx(() => {
+      const normalized = (Array.isArray(entries) ? entries : []).map((e) => normalizeQrKeyMetaInput(e, nowIso));
+      if (replace) {
+        if (normalized.length === 0) {
+          runStmt('DELETE FROM qr_key_ring');
+        } else {
+          const keepKids = new Set(normalized.map((e) => e.kid));
+          const existing = allStmt('SELECT kid FROM qr_key_ring');
+          for (const row of existing) {
+            if (!keepKids.has(Number(row.kid))) {
+              runStmt('DELETE FROM qr_key_ring WHERE kid = ?', Number(row.kid));
+            }
+          }
+        }
+      }
+      for (const item of normalized) {
+        upsertQrKeyMeta(item, nowIso);
+      }
+      return listQrKeyMeta();
+    });
   }
 
   // --- Pay-at-Table QR Payments ---
@@ -4418,6 +4978,7 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     ['alerts', 'service_alerts'],
     ['modifier_overrides', 'modifier_overrides'],
     ['table_guest_sessions', 'table_guest_sessions'],
+    ['i18n_translations', 'i18n_translations'],
     ['audit_logs', 'audit_logs'],
   ];
 
@@ -4429,6 +4990,8 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
       const rows = allStmt(`SELECT * FROM ${sqlTable}`);
       if (exportKey === 'staff' && !includeAuth) {
         data[exportKey] = rows.map(({ pin_hash: _ph, pin_salt: _ps, ...rest }) => rest);
+      } else if (exportKey === 'table_guest_sessions' && !includeAuth) {
+        data[exportKey] = rows.map(({ guest_token_hash: _gth, ...rest }) => rest);
       } else {
         data[exportKey] = rows;
       }
@@ -4533,20 +5096,42 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
           for (let i = 0; i < rows.length; i++) {
             const rawRow = rows[i];
             const row = Object.assign({}, rawRow);
-            if (exportKey === 'staff' && (!row.pin_hash || !row.pin_salt)) {
-              const prev =
-                (row.id !== undefined && authById.get(Number(row.id))) ||
-                (row.staff_code && authByCode.get(String(row.staff_code).toUpperCase())) ||
-                null;
-              if (prev && prev.pin_hash && prev.pin_salt) {
-                row.pin_hash = prev.pin_hash;
-                row.pin_salt = prev.pin_salt;
-              } else {
-                const { hash, salt } = hashPin(String(crypto.randomInt(100000, 1000000)));
-                row.pin_hash = hash;
-                row.pin_salt = salt;
-                row.must_change_pin = 1;
+            if (exportKey === 'staff') {
+              if (!row.pin_hash || !row.pin_salt) {
+                const prev =
+                  (row.id !== undefined && authById.get(Number(row.id))) ||
+                  (row.staff_code && authByCode.get(String(row.staff_code).toUpperCase())) ||
+                  null;
+                if (prev && prev.pin_hash && prev.pin_salt) {
+                  row.pin_hash = prev.pin_hash;
+                  row.pin_salt = prev.pin_salt;
+                } else {
+                  const { hash, salt } = hashPin(String(crypto.randomInt(100000, 1000000)));
+                  row.pin_hash = hash;
+                  row.pin_salt = salt;
+                  row.must_change_pin = 1;
+                }
               }
+              if (row.badge_version == null) row.badge_version = 1;
+              if (row.badge_id !== undefined) {
+                row.badge_id = row.badge_id != null ? (String(row.badge_id).trim() || null) : null;
+              }
+            } else if (exportKey === 'table_guest_sessions') {
+              if (!row.guest_token_hash) {
+                row.guest_token_hash = crypto.randomBytes(32).toString('hex');
+                row.revoked_at = normalizeIsoTimestamp(row.revoked_at, null) || nowIso;
+              }
+              if (row.created_at) {
+                row.created_at = normalizeIsoTimestamp(row.created_at, row.created_at);
+              }
+              const normExp = normalizeIsoTimestamp(row.expires_at, null);
+              row.expires_at = normExp || computeFallbackGuestExpiresAt(row.created_at);
+              row.revoked_at = normalizeIsoTimestamp(row.revoked_at, null);
+              row.last_seen_at = normalizeIsoTimestamp(row.last_seen_at, row.created_at || null);
+            } else if (exportKey === 'i18n_translations') {
+              if (row.context == null || row.context === '') row.context = 'general';
+              if (row.glossary_ver == null || row.glossary_ver === '') row.glossary_ver = 'v1';
+              if (row.updated_at == null || row.updated_at === '') row.updated_at = nowIso;
             }
             const vals = tblCols.map((col) => {
               const v = row[col];
@@ -4664,6 +5249,9 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     resetStaffLoginFailures,
     updateStaffPin,
     deleteStaff,
+    issueStaffBadge,
+    revokeStaffBadge,
+    getStaffBadgeMeta,
     createSession,
     getSessionByTokenHash,
     revokeSession,
@@ -4726,11 +5314,26 @@ function createSqliteStore(DatabaseSync, dbPath, seedNow) {
     deleteKitchenStation,
     assignDishesToStation,
     listGuestSessionsByTable,
+    listActiveGuestSessions,
     getGuestSessionByTokenHash,
     insertGuestSession,
+    revokeGuestSession,
+    revokeExpiredGuestSessions,
+    touchGuestSession,
+    verifyGuestSession,
+    extendOrVerifyGuestSession,
     updateGroupPartySize,
     linkGuestSessionsToOrder,
     purgeGroupSessionsForOrder,
+    getTranslation,
+    getTranslationsBulk,
+    upsertTranslation,
+    listTranslations,
+    getTranslationStats,
+    upsertQrKeyMeta,
+    getQrKeyMeta,
+    listQrKeyMeta,
+    syncQrKeyRing,
     listQrPayments,
     getQrPaymentById,
     getQrPaymentByRef,
@@ -4798,6 +5401,8 @@ function createJsonFallbackStore(dbPath, seedNow) {
       dish_recipes: [],
       audit_logs: [],
       idempotency_keys: [],
+      i18n_translations: [],
+      qr_key_ring: [],
     };
   }
 
@@ -4875,9 +5480,22 @@ function createJsonFallbackStore(dbPath, seedNow) {
           : it
       );
     }
-    for (const key of ['ingredients', 'inventory_logs', 'staff', 'staff_sessions', 'attendance_logs', 'customers', 'promotions', 'shifts', 'cash_movements', 'drawer_events', 'invoice_adjustments', 'kitchen_stations', 'table_guest_sessions', 'qr_payments', 'role_permissions', 'modifier_overrides', 'dish_recipes', 'audit_logs', 'idempotency_keys']) {
+    for (const key of ['ingredients', 'inventory_logs', 'staff', 'staff_sessions', 'attendance_logs', 'customers', 'promotions', 'shifts', 'cash_movements', 'drawer_events', 'invoice_adjustments', 'kitchen_stations', 'table_guest_sessions', 'qr_payments', 'role_permissions', 'modifier_overrides', 'dish_recipes', 'audit_logs', 'idempotency_keys', 'i18n_translations', 'qr_key_ring']) {
       if (!Array.isArray(state[key])) state[key] = [];
     }
+    state.table_guest_sessions = state.table_guest_sessions.map((gs) => {
+      if (!gs) return gs;
+      const normCreated = normalizeIsoTimestamp(gs.created_at, gs.created_at || null);
+      const normExp = normalizeIsoTimestamp(gs.expires_at, null);
+      const normExpires = normExp || computeFallbackGuestExpiresAt(normCreated);
+      return Object.assign({}, gs, {
+        created_at: normCreated ?? gs.created_at,
+        expires_at: normExpires,
+        revoked_at: normalizeIsoTimestamp(gs.revoked_at, null),
+        qr_kid: gs.qr_kid ?? null,
+        last_seen_at: normalizeIsoTimestamp(gs.last_seen_at, normCreated),
+      });
+    });
     const usedCodes = new Set(state.staff.map((s) => String(s?.staff_code || '').toUpperCase()).filter(Boolean));
     state.staff = state.staff.map((s, idx) => {
       if (!s) return s;
@@ -4888,11 +5506,18 @@ function createJsonFallbackStore(dbPath, seedNow) {
         code = `NV${String(seq).padStart(2, '0')}`;
         usedCodes.add(code);
       }
+      const badgeFields = {
+        badge_id: s.badge_id != null ? (String(s.badge_id).trim() || null) : null,
+        badge_version: Math.max(1, Math.round(Number(s.badge_version) || 1)),
+        badge_issued_at: s.badge_issued_at ?? null,
+        badge_revoked_at: s.badge_revoked_at ?? null,
+        badge_issued_by: s.badge_issued_by ?? null,
+      };
       if (!s.pin_hash || !s.pin_salt) {
         const { hash, salt } = hashPin(DEMO_STAFF_PINS[code] || String(100000 + ((Number(s.id || idx + 1) * 7919) % 899999)));
-        return Object.assign({}, s, { staff_code: code, pin_hash: hash, pin_salt: salt, must_change_pin: 1, failed_attempts: 0, locked_until: null });
+        return Object.assign({}, s, badgeFields, { staff_code: code, pin_hash: hash, pin_salt: salt, must_change_pin: 1, failed_attempts: 0, locked_until: null });
       }
-      return Object.assign({}, s, { staff_code: code, must_change_pin: s.must_change_pin ?? 0, failed_attempts: s.failed_attempts ?? 0, locked_until: s.locked_until ?? null });
+      return Object.assign({}, s, badgeFields, { staff_code: code, must_change_pin: s.must_change_pin ?? 0, failed_attempts: s.failed_attempts ?? 0, locked_until: s.locked_until ?? null });
     });
   }
 
@@ -6060,6 +6685,11 @@ function createJsonFallbackStore(dbPath, seedNow) {
       } else {
         throw new Error('Staff PIN is required (provide pin or set auto_pin: true)');
       }
+      const normBadgeId = data.badge_id != null ? (String(data.badge_id).trim() || null) : null;
+      if (normBadgeId && state.staff.some((s) => s.badge_id && s.badge_id === normBadgeId)) {
+        throw new Error('UNIQUE constraint failed: staff.badge_id');
+      }
+      const normBadgeIssuedBy = data.badge_issued_by != null ? (String(data.badge_issued_by).trim() || null) : null;
       const customJson = typeof data.custom_permissions_json === 'string'
         ? data.custom_permissions_json
         : JSON.stringify(parseCustomPermissionsJson(data.custom_permissions));
@@ -6077,6 +6707,11 @@ function createJsonFallbackStore(dbPath, seedNow) {
         failed_attempts: 0,
         locked_until: null,
         custom_permissions_json: customJson,
+        badge_id: normBadgeId,
+        badge_version: Math.max(1, Math.round(Number(data.badge_version) || 1)),
+        badge_issued_at: data.badge_issued_at || null,
+        badge_revoked_at: data.badge_revoked_at || null,
+        badge_issued_by: normBadgeIssuedBy,
         active: data.active === undefined ? 1 : data.active ? 1 : 0,
         created_at: nowIso,
         updated_at: nowIso,
@@ -6153,6 +6788,72 @@ function createJsonFallbackStore(dbPath, seedNow) {
       state.staff_sessions = state.staff_sessions.filter((se) => se.staff_id !== Number(id));
       return true;
     });
+  }
+
+  function issueStaffBadge(
+    staffId,
+    { badgeId = null, issuedBy = '', rotate = false, revokeSessions = Boolean(rotate), nowIso = new Date().toISOString() } = {}
+  ) {
+    return tx(() => {
+      const row = state.staff.find((s) => s.id === Number(staffId));
+      if (!row) return null;
+      const curVer = Math.max(1, Math.round(Number(row.badge_version) || 1));
+      const shouldBump = Boolean(rotate || row.badge_id || row.badge_revoked_at);
+      const nextVersion = shouldBump ? curVer + 1 : curVer;
+      const trimmedBadgeId = badgeId != null ? String(badgeId).trim() : '';
+      const nextBadgeId = trimmedBadgeId || crypto.randomBytes(16).toString('hex');
+      if (state.staff.some((s) => s.id !== row.id && s.badge_id && s.badge_id === nextBadgeId)) {
+        throw new Error('UNIQUE constraint failed: staff.badge_id');
+      }
+      row.badge_id = nextBadgeId;
+      row.badge_version = nextVersion;
+      row.badge_issued_at = nowIso;
+      row.badge_revoked_at = null;
+      row.badge_issued_by = String(issuedBy || '').trim() || null;
+      row.updated_at = nowIso;
+      if (revokeSessions) {
+        revokeAllSessionsForStaff(staffId, nowIso);
+      }
+      return sanitizeStaff(row, getRolePermissionsMap());
+    });
+  }
+
+  function revokeStaffBadge(
+    staffId,
+    { revokedBy = '', revokeSessions = true, nowIso = new Date().toISOString() } = {}
+  ) {
+    return tx(() => {
+      const row = state.staff.find((s) => s.id === Number(staffId));
+      if (!row) return null;
+      row.badge_id = null;
+      row.badge_version = Math.max(1, Math.round(Number(row.badge_version) || 1)) + 1;
+      row.badge_revoked_at = nowIso;
+      row.updated_at = nowIso;
+      const revoked_sessions = revokeSessions ? revokeAllSessionsForStaff(staffId, nowIso) : 0;
+      return {
+        ...sanitizeStaff(row, getRolePermissionsMap()),
+        revoked_sessions,
+        revoked_by: String(revokedBy || '').trim() || null,
+      };
+    });
+  }
+
+  function getStaffBadgeMeta(staffId) {
+    const row = state.staff.find((s) => s.id === Number(staffId));
+    if (!row) return null;
+    return {
+      staff_id: row.id,
+      staff_code: String(row.staff_code || '').toUpperCase(),
+      name: row.name,
+      role: String(row.role || 'hall').toLowerCase(),
+      active: Number(row.active) ? 1 : 0,
+      badge_id: row.badge_id || null,
+      badge_version: Math.max(1, Math.round(Number(row.badge_version) || 1)),
+      badge_issued_at: row.badge_issued_at || null,
+      badge_revoked_at: row.badge_revoked_at || null,
+      badge_issued_by: row.badge_issued_by || null,
+      has_badge: Boolean(row.badge_id && !row.badge_revoked_at),
+    };
   }
 
   // --- Sessions ---
@@ -7014,36 +7715,162 @@ function createJsonFallbackStore(dbPath, seedNow) {
     });
   }
 
-  // --- Group QR Table Sessions (Ephemeral Privacy) ---
-  function listGuestSessionsByTable(tableCode) {
+  // --- Group QR Table Sessions (Ephemeral Privacy & 3h Hard TTL) ---
+  function getGuestSessionTtlSec() {
+    const raw = Number(getSettings().qr_guest_session_ttl_sec);
+    if (Number.isFinite(raw) && raw >= 1) return Math.round(raw);
+    return 10800;
+  }
+
+  function isGuestSessionActiveRow(row, nowIso) {
+    const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+    return isGuestRowActiveAt(row, Date.parse(normNow));
+  }
+
+  function listGuestSessionsByTable(
+    tableCode,
+    { includeExpired = false, nowIso = new Date().toISOString() } = {}
+  ) {
     const code = String(tableCode || '').trim();
+    const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+    const nowMs = Date.parse(normNow);
     return state.table_guest_sessions
-      .filter((s) => s.table_code === code)
+      .filter((s) => s.table_code === code && (includeExpired || isGuestRowActiveAt(s, nowMs)))
       .sort((a, b) => a.id - b.id)
       .map(normRow);
   }
 
-  function getGuestSessionByTokenHash(tokenHash) {
+  function listActiveGuestSessions(nowIso = new Date().toISOString()) {
+    const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+    const nowMs = Date.parse(normNow);
+    return state.table_guest_sessions
+      .filter((s) => isGuestRowActiveAt(s, nowMs))
+      .sort((a, b) => a.id - b.id)
+      .map(normRow);
+  }
+
+  function getGuestSessionByTokenHash(
+    tokenHash,
+    { includeExpired = false, nowIso = new Date().toISOString() } = {}
+  ) {
     if (!tokenHash) return null;
-    return normRow(state.table_guest_sessions.find((s) => s.guest_token_hash === String(tokenHash)) || null);
+    const found = state.table_guest_sessions.find((s) => s.guest_token_hash === String(tokenHash)) || null;
+    if (!found) return null;
+    if (!includeExpired && !isGuestSessionActiveRow(found, nowIso)) return null;
+    return normRow(found);
   }
 
   function insertGuestSession(data, nowIso = new Date().toISOString()) {
     return autoPersist(() => {
+      const tokenHash = String(data.guest_token_hash);
+      if (state.table_guest_sessions.some((s) => s.guest_token_hash === tokenHash)) {
+        throw new Error('UNIQUE constraint failed: table_guest_sessions.guest_token_hash');
+      }
+      const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+      const createdAt = normalizeIsoTimestamp(data.created_at, normNow);
+      const ttlSec =
+        Number.isFinite(Number(data.ttl_sec)) && Number(data.ttl_sec) > 0
+          ? Math.round(Number(data.ttl_sec))
+          : getGuestSessionTtlSec();
+      const createdMs = Date.parse(createdAt);
+      const defaultExpiresAt = new Date(
+        (Number.isFinite(createdMs) ? createdMs : Date.now()) + ttlSec * 1000
+      ).toISOString();
+      const expiresAt = normalizeIsoTimestamp(data.expires_at, defaultExpiresAt);
+      const qrKid = data.qr_kid !== undefined && data.qr_kid !== null ? Number(data.qr_kid) : null;
       const row = {
         id: ++state.seq.table_guest_sessions,
         table_code: String(data.table_code || '').trim(),
         order_id: data.order_id ?? null,
         party_size: Math.max(1, Math.min(30, Math.round(Number(data.party_size) || 1))),
-        guest_token_hash: String(data.guest_token_hash),
+        guest_token_hash: tokenHash,
         guest_name: String(data.guest_name || 'Khách').trim().slice(0, 32),
         role: data.role === 'host' ? 'host' : 'member',
-        created_at: data.created_at || nowIso,
+        created_at: createdAt,
+        expires_at: expiresAt,
+        revoked_at: normalizeIsoTimestamp(data.revoked_at, null),
+        qr_kid: qrKid,
+        last_seen_at: normalizeIsoTimestamp(data.last_seen_at, createdAt),
       };
       state.table_guest_sessions.push(row);
       return normRow(row);
     });
   }
+
+  function revokeGuestSession(idOrTokenHash, nowIso = new Date().toISOString()) {
+    if (idOrTokenHash === null || idOrTokenHash === undefined || idOrTokenHash === '') return false;
+    return autoPersist(() => {
+      const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+      const isNumericId =
+        typeof idOrTokenHash === 'number' || /^\d+$/.test(String(idOrTokenHash).trim());
+      const row = isNumericId
+        ? state.table_guest_sessions.find((s) => s.id === Number(idOrTokenHash))
+        : state.table_guest_sessions.find((s) => s.guest_token_hash === String(idOrTokenHash));
+      if (!row || row.revoked_at) return false;
+      row.revoked_at = normNow;
+      return true;
+    });
+  }
+
+  function revokeExpiredGuestSessions(nowIso = new Date().toISOString()) {
+    return tx(() => {
+      const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+      const nowMs = Date.parse(normNow);
+      const expired = [];
+      for (const s of state.table_guest_sessions) {
+        if (isGuestRowExpiredAt(s, nowMs)) {
+          s.revoked_at = normNow;
+          expired.push(normRow(s));
+        }
+      }
+      expired.sort((a, b) => a.id - b.id);
+      return { count: expired.length, sessions: expired };
+    });
+  }
+
+  function touchGuestSession(idOrTokenHash, nowIso = new Date().toISOString()) {
+    if (idOrTokenHash === null || idOrTokenHash === undefined || idOrTokenHash === '') return null;
+    return autoPersist(() => {
+      const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+      const isNumericId =
+        typeof idOrTokenHash === 'number' || /^\d+$/.test(String(idOrTokenHash).trim());
+      const row = isNumericId
+        ? state.table_guest_sessions.find((s) => s.id === Number(idOrTokenHash))
+        : state.table_guest_sessions.find((s) => s.guest_token_hash === String(idOrTokenHash));
+      if (!row || !isGuestSessionActiveRow(row, normNow)) return null;
+      // SECURITY INVARIANT: updates last_seen_at ONLY — NEVER extends expires_at (3h hard cap)!
+      row.last_seen_at = normNow;
+      return normRow(row);
+    });
+  }
+
+  function verifyGuestSession(tokenHash, { nowIso = new Date().toISOString(), touch = false } = {}) {
+    const normNow = normalizeIsoTimestamp(nowIso, new Date().toISOString());
+    const row = getGuestSessionByTokenHash(tokenHash, { includeExpired: true, nowIso: normNow });
+    if (!row) {
+      return { ok: false, code: 'GUEST_SESSION_NOT_FOUND', session: null, remaining_sec: 0 };
+    }
+    if (row.revoked_at) {
+      return { ok: false, code: 'GUEST_SESSION_REVOKED', session: row, remaining_sec: 0 };
+    }
+    const nowMs = Date.parse(normNow);
+    const expMs = row.expires_at ? Date.parse(row.expires_at) : NaN;
+    if (!Number.isFinite(expMs) || expMs <= nowMs) {
+      return { ok: false, code: 'GUEST_SESSION_EXPIRED', session: row, remaining_sec: 0 };
+    }
+    let session = row;
+    if (touch) {
+      const touched = touchGuestSession(row.id, normNow);
+      if (touched) session = touched;
+    }
+    const remaining_sec =
+      Number.isFinite(expMs) && Number.isFinite(nowMs)
+        ? Math.max(0, Math.floor((expMs - nowMs) / 1000))
+        : 0;
+    return { ok: true, code: 'OK', session, remaining_sec };
+  }
+
+  const extendOrVerifyGuestSession = verifyGuestSession;
 
   function updateGroupPartySize(tableCode, partySize) {
     return autoPersist(() => {
@@ -7079,6 +7906,175 @@ function createJsonFallbackStore(dbPath, seedNow) {
       if (tableCode) {
         state.table_guest_sessions = state.table_guest_sessions.filter((s) => s.table_code !== String(tableCode).trim());
       }
+    });
+  }
+
+  // --- Multi-Language Local AI Translation Cache (i18n_translations) ---
+  function getTranslation(cacheKey) {
+    if (!cacheKey || !Array.isArray(state.i18n_translations)) return null;
+    const hit = state.i18n_translations.find((r) => r && r.cache_key === String(cacheKey));
+    return hit ? normRow(hit) : null;
+  }
+
+  function getTranslationsBulk(cacheKeys = []) {
+    const out = {};
+    if (!Array.isArray(cacheKeys) || cacheKeys.length === 0 || !Array.isArray(state.i18n_translations)) return out;
+    const wanted = new Set(cacheKeys.map((k) => String(k || '')).filter(Boolean));
+    for (const r of state.i18n_translations) {
+      if (r && wanted.has(r.cache_key)) {
+        out[r.cache_key] = normRow(r);
+      }
+    }
+    return out;
+  }
+
+  function upsertTranslation(entry, nowIso = new Date().toISOString()) {
+    if (!entry || !entry.cache_key || String(entry.cache_key).trim() === '') {
+      throw new Error('i18n_translations entry requires non-empty cache_key');
+    }
+    return autoPersist(() => {
+      if (!Array.isArray(state.i18n_translations)) state.i18n_translations = [];
+      const rec = {
+        cache_key: String(entry.cache_key).trim(),
+        src_lang: String(entry.src_lang || 'vi').trim().toLowerCase(),
+        tgt_lang: String(entry.tgt_lang || 'en').trim().toLowerCase(),
+        source_text: String(entry.source_text ?? ''),
+        translated_text: String(entry.translated_text ?? ''),
+        context: String(entry.context || 'general').trim() || 'general',
+        engine: String(entry.engine || 'local-lexicon').trim() || 'local-lexicon',
+        glossary_ver: String(entry.glossary_ver || 'v1').trim() || 'v1',
+        updated_at: entry.updated_at || nowIso,
+      };
+      const idx = state.i18n_translations.findIndex((r) => r && r.cache_key === rec.cache_key);
+      if (idx >= 0) state.i18n_translations[idx] = rec;
+      else state.i18n_translations.push(rec);
+      return normRow(rec);
+    });
+  }
+
+  function listTranslations({ tgtLang = '', srcLang = '', context = '', engine = '', limit = 500 } = {}) {
+    if (!Array.isArray(state.i18n_translations)) return [];
+    const safeLimit = Math.min(2000, Math.max(1, Math.round(Number(limit) || 500)));
+    const tl = tgtLang ? String(tgtLang).trim().toLowerCase() : '';
+    const sl = srcLang ? String(srcLang).trim().toLowerCase() : '';
+    const ctx = context ? String(context).trim() : '';
+    const eng = engine ? String(engine).trim() : '';
+    return state.i18n_translations
+      .filter((r) => {
+        if (!r) return false;
+        if (tl && r.tgt_lang !== tl) return false;
+        if (sl && r.src_lang !== sl) return false;
+        if (ctx && r.context !== ctx) return false;
+        if (eng && r.engine !== eng) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const cmp = String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+        return cmp !== 0 ? cmp : String(a.cache_key || '').localeCompare(String(b.cache_key || ''));
+      })
+      .slice(0, safeLimit)
+      .map(normRow);
+  }
+
+  function getTranslationStats() {
+    const rows = Array.isArray(state.i18n_translations) ? state.i18n_translations : [];
+    const byLang = {};
+    const byEngine = {};
+    const byContext = {};
+    let lastUpdatedAt = null;
+    for (const r of rows) {
+      if (!r) continue;
+      byLang[r.tgt_lang] = (byLang[r.tgt_lang] || 0) + 1;
+      byEngine[r.engine] = (byEngine[r.engine] || 0) + 1;
+      byContext[r.context] = (byContext[r.context] || 0) + 1;
+      if (r.updated_at && (!lastUpdatedAt || String(r.updated_at) > String(lastUpdatedAt))) {
+        lastUpdatedAt = r.updated_at;
+      }
+    }
+    return {
+      total: rows.length,
+      byLang,
+      byEngine,
+      byContext,
+      lastUpdatedAt,
+    };
+  }
+
+  // --- QR Key Ring Metadata (STRICTLY NON-SECRET — ZERO private keys / server_pepper!) ---
+  function normalizeQrKeyMetaInput(entry, nowIso) {
+    const kid = Math.floor(Number(entry?.kid));
+    if (!Number.isFinite(kid) || kid < 1) {
+      throw new RangeError('qr_key_ring entry requires positive integer kid');
+    }
+    const purpose = String(entry?.purpose || '').trim();
+    if (purpose !== 'table_qr' && purpose !== 'employee_badge') {
+      throw new RangeError(`Invalid qr_key_ring purpose: "${purpose}"`);
+    }
+    const status = String(entry?.status || '').trim();
+    if (status !== 'active' && status !== 'grace' && status !== 'revoked') {
+      throw new RangeError(`Invalid qr_key_ring status: "${status}"`);
+    }
+    return {
+      kid,
+      purpose,
+      status,
+      created_at: entry.created_at ? String(entry.created_at) : nowIso,
+      grace_until: entry.grace_until ? String(entry.grace_until) : null,
+      revoked_at: entry.revoked_at ? String(entry.revoked_at) : null,
+    };
+  }
+
+  function upsertQrKeyMeta(entry, nowIso = new Date().toISOString()) {
+    const clean = normalizeQrKeyMetaInput(entry, nowIso);
+    return autoPersist(() => {
+      if (!Array.isArray(state.qr_key_ring)) state.qr_key_ring = [];
+      const idx = state.qr_key_ring.findIndex((r) => r && Number(r.kid) === clean.kid);
+      if (idx >= 0) state.qr_key_ring[idx] = clean;
+      else state.qr_key_ring.push(clean);
+      return normRow(clean);
+    });
+  }
+
+  function getQrKeyMeta(kid) {
+    const id = Math.floor(Number(kid));
+    if (!Number.isFinite(id) || id < 1 || !Array.isArray(state.qr_key_ring)) return null;
+    const hit = state.qr_key_ring.find((r) => r && Number(r.kid) === id);
+    return hit ? normRow(hit) : null;
+  }
+
+  function listQrKeyMeta({ purpose = '', status = '' } = {}) {
+    if (!Array.isArray(state.qr_key_ring)) return [];
+    const p = purpose ? String(purpose).trim() : '';
+    const st = status ? String(status).trim() : '';
+    return state.qr_key_ring
+      .filter((r) => {
+        if (!r) return false;
+        if (p && r.purpose !== p) return false;
+        if (st && r.status !== st) return false;
+        return true;
+      })
+      .sort((a, b) => Number(b.kid) - Number(a.kid))
+      .map(normRow);
+  }
+
+  function syncQrKeyRing(entries = [], { replace = true, nowIso = new Date().toISOString() } = {}) {
+    return tx(() => {
+      if (!Array.isArray(state.qr_key_ring)) state.qr_key_ring = [];
+      const normalized = (Array.isArray(entries) ? entries : []).map((e) => normalizeQrKeyMetaInput(e, nowIso));
+      if (replace) {
+        const byKid = new Map();
+        for (const item of normalized) {
+          byKid.set(item.kid, item);
+        }
+        state.qr_key_ring = Array.from(byKid.values());
+      } else {
+        for (const item of normalized) {
+          const idx = state.qr_key_ring.findIndex((r) => r && Number(r.kid) === item.kid);
+          if (idx >= 0) state.qr_key_ring[idx] = item;
+          else state.qr_key_ring.push(item);
+        }
+      }
+      return listQrKeyMeta();
     });
   }
 
@@ -7291,7 +8287,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
       'inventory_logs', 'staff', 'role_permissions', 'attendance_logs', 'customers',
       'promotions', 'shifts', 'cash_movements', 'drawer_events', 'reservations',
       'orders', 'order_items', 'invoices', 'invoice_items', 'invoice_adjustments',
-      'qr_payments', 'alerts', 'modifier_overrides', 'table_guest_sessions', 'audit_logs',
+      'qr_payments', 'alerts', 'modifier_overrides', 'table_guest_sessions', 'i18n_translations', 'qr_key_ring', 'audit_logs',
     ];
     for (const key of expectedArrays) {
       if (!Array.isArray(state[key])) {
@@ -7359,7 +8355,7 @@ function createJsonFallbackStore(dbPath, seedNow) {
     'inventory_logs', 'staff', 'role_permissions', 'attendance_logs', 'customers',
     'promotions', 'shifts', 'cash_movements', 'drawer_events', 'reservations',
     'orders', 'order_items', 'invoices', 'invoice_items', 'invoice_adjustments',
-    'qr_payments', 'alerts', 'modifier_overrides', 'table_guest_sessions', 'audit_logs',
+    'qr_payments', 'alerts', 'modifier_overrides', 'table_guest_sessions', 'i18n_translations', 'audit_logs',
   ];
 
   function exportFullBackup({ includeAuth = false } = {}) {
@@ -7370,6 +8366,8 @@ function createJsonFallbackStore(dbPath, seedNow) {
       const rows = Array.isArray(state[key]) ? state[key] : [];
       if (key === 'staff' && !includeAuth) {
         data[key] = rows.map(({ pin_hash: _ph, pin_salt: _ps, ...rest }) => structuredClone(rest));
+      } else if (key === 'table_guest_sessions' && !includeAuth) {
+        data[key] = rows.map(({ guest_token_hash: _gth, ...rest }) => structuredClone(rest));
       } else {
         data[key] = structuredClone(rows);
       }
@@ -7443,23 +8441,63 @@ function createJsonFallbackStore(dbPath, seedNow) {
         let rows = structuredClone(data[key]);
         if (key === 'staff') {
           rows = rows.map((row) => {
-            if (row && (!row.pin_hash || !row.pin_salt)) {
+            if (!row) return row;
+            const next = Object.assign({}, row);
+            if (!next.pin_hash || !next.pin_salt) {
               const prev =
-                (row.id !== undefined && authById.get(Number(row.id))) ||
-                (row.staff_code && authByCode.get(String(row.staff_code).toUpperCase())) ||
+                (next.id !== undefined && authById.get(Number(next.id))) ||
+                (next.staff_code && authByCode.get(String(next.staff_code).toUpperCase())) ||
                 null;
               if (prev && prev.pin_hash && prev.pin_salt) {
-                return Object.assign({}, row, { pin_hash: prev.pin_hash, pin_salt: prev.pin_salt });
+                next.pin_hash = prev.pin_hash;
+                next.pin_salt = prev.pin_salt;
+              } else {
+                const { hash, salt } = hashPin(String(crypto.randomInt(100000, 1000000)));
+                next.pin_hash = hash;
+                next.pin_salt = salt;
+                next.must_change_pin = 1;
               }
-              const { hash, salt } = hashPin(String(crypto.randomInt(100000, 1000000)));
-              return Object.assign({}, row, { pin_hash: hash, pin_salt: salt, must_change_pin: 1 });
             }
-            return row;
+            if (next.badge_version == null) next.badge_version = 1;
+            next.badge_id = next.badge_id != null ? (String(next.badge_id).trim() || null) : null;
+            if (next.badge_issued_at === undefined) next.badge_issued_at = null;
+            if (next.badge_revoked_at === undefined) next.badge_revoked_at = null;
+            if (next.badge_issued_by === undefined) next.badge_issued_by = null;
+            return next;
+          });
+        } else if (key === 'table_guest_sessions') {
+          const fallbackNow = new Date().toISOString();
+          rows = rows.map((row) => {
+            if (!row) return row;
+            const next = Object.assign({}, row);
+            if (!next.guest_token_hash) {
+              next.guest_token_hash = crypto.randomBytes(32).toString('hex');
+              next.revoked_at = normalizeIsoTimestamp(next.revoked_at, null) || fallbackNow;
+            }
+            if (next.created_at) {
+              next.created_at = normalizeIsoTimestamp(next.created_at, next.created_at);
+            }
+            const normExp = normalizeIsoTimestamp(next.expires_at, null);
+            next.expires_at = normExp || computeFallbackGuestExpiresAt(next.created_at);
+            next.revoked_at = normalizeIsoTimestamp(next.revoked_at, null);
+            if (next.qr_kid === undefined) next.qr_kid = null;
+            next.last_seen_at = normalizeIsoTimestamp(next.last_seen_at, next.created_at || null);
+            return next;
+          });
+        } else if (key === 'i18n_translations') {
+          const fallbackNow = new Date().toISOString();
+          rows = rows.map((row) => {
+            if (!row) return row;
+            const next = Object.assign({}, row);
+            if (next.context == null || next.context === '') next.context = 'general';
+            if (next.glossary_ver == null || next.glossary_ver === '') next.glossary_ver = 'v1';
+            if (next.updated_at == null || next.updated_at === '') next.updated_at = fallbackNow;
+            return next;
           });
         }
         state[key] = rows;
         counts[key] = rows.length;
-        if (key !== 'menu_items' && key !== 'kitchen_stations' && key !== 'role_permissions' && key !== 'modifier_overrides') {
+        if (key !== 'menu_items' && key !== 'kitchen_stations' && key !== 'role_permissions' && key !== 'modifier_overrides' && key !== 'i18n_translations') {
           let maxId = 0;
           for (const r of rows) {
             const nid = Number(r && r.id);
@@ -7548,6 +8586,9 @@ function createJsonFallbackStore(dbPath, seedNow) {
     resetStaffLoginFailures,
     updateStaffPin,
     deleteStaff,
+    issueStaffBadge,
+    revokeStaffBadge,
+    getStaffBadgeMeta,
     createSession,
     getSessionByTokenHash,
     revokeSession,
@@ -7610,11 +8651,26 @@ function createJsonFallbackStore(dbPath, seedNow) {
     deleteKitchenStation,
     assignDishesToStation,
     listGuestSessionsByTable,
+    listActiveGuestSessions,
     getGuestSessionByTokenHash,
     insertGuestSession,
+    revokeGuestSession,
+    revokeExpiredGuestSessions,
+    touchGuestSession,
+    verifyGuestSession,
+    extendOrVerifyGuestSession,
     updateGroupPartySize,
     linkGuestSessionsToOrder,
     purgeGroupSessionsForOrder,
+    getTranslation,
+    getTranslationsBulk,
+    upsertTranslation,
+    listTranslations,
+    getTranslationStats,
+    upsertQrKeyMeta,
+    getQrKeyMeta,
+    listQrKeyMeta,
+    syncQrKeyRing,
     listQrPayments,
     getQrPaymentById,
     getQrPaymentByRef,
@@ -7624,8 +8680,14 @@ function createJsonFallbackStore(dbPath, seedNow) {
 }
 
 function createDatabase(options = {}) {
-  const dbPath = resolveDbPath(options.dbPath);
-  if (!options.forceJsonFallback) {
+  const opts =
+    typeof options === 'string'
+      ? { dbPath: options }
+      : options && typeof options === 'object'
+      ? options
+      : {};
+  const dbPath = resolveDbPath(opts.dbPath);
+  if (!opts.forceJsonFallback) {
     let DatabaseSync;
     try {
       ({ DatabaseSync } = require('node:sqlite'));
@@ -7641,12 +8703,12 @@ function createDatabase(options = {}) {
         '[Hương Việt] node:sqlite không khả dụng trên phiên bản Node này — chuyển sang chế độ lưu trữ JSON nguyên tử:',
         err.message
       );
-      return createJsonFallbackStore(dbPath, options.seedNow);
+      return createJsonFallbackStore(dbPath, opts.seedNow);
     }
     // Never silently fall back to an empty JSON DB on SQLite corruption/lock/migration errors!
-    return createSqliteStore(DatabaseSync, dbPath, options.seedNow);
+    return createSqliteStore(DatabaseSync, dbPath, opts.seedNow);
   }
-  return createJsonFallbackStore(dbPath, options.seedNow);
+  return createJsonFallbackStore(dbPath, opts.seedNow);
 }
 
 module.exports = {

@@ -27,8 +27,12 @@ const {
 } = require('./db');
 const Modifiers = require('./modifiers');
 const security = require('./security');
+const i18nPack = require('../shared/i18n-pack');
+const { createLocalAiTranslator, SUPPORTED_LANGS } = require('./ai-translator');
 const {
   SESSION_COOKIE_NAME,
+  GUEST_SESSION_COOKIE_NAME,
+  DEFAULT_GUEST_SESSION_MAX_AGE_SEC,
   isValidPin,
   hashPin,
   verifyPin,
@@ -40,12 +44,26 @@ const {
   parseCookies,
   buildSessionCookie,
   buildClearSessionCookie,
+  buildGuestSessionCookie,
+  buildClearGuestSessionCookie,
   isRequestHttps,
   getClientIp,
   createRateLimiter,
   isSafeSameOrigin,
   hasRole,
 } = security;
+
+const VALID_LANGS = new Set(Array.isArray(SUPPORTED_LANGS) ? SUPPORTED_LANGS : ['vi', 'en', 'zh', 'ja', 'ko']);
+const VALID_SCREEN_LANGS = new Set(['inherit', 'vi', 'en', 'zh', 'ja', 'ko']);
+const SCREEN_LANG_KEYS = Object.freeze([
+  ['storefront', 'lang_screen_storefront'],
+  ['order', 'lang_screen_order'],
+  ['clock', 'lang_screen_clock'],
+  ['kitchen', 'lang_screen_kitchen'],
+  ['hall', 'lang_screen_hall'],
+  ['pos', 'lang_screen_pos'],
+  ['admin', 'lang_screen_admin'],
+]);
 
 function isWeakSequentialPin(pin) {
   const s = String(pin || '');
@@ -266,10 +284,45 @@ function formatStoreSettings(raw = {}) {
     bank_name: String(s.bank_name ?? ''),
     bank_account: String(s.bank_account ?? ''),
     bank_holder: String(s.bank_holder ?? ''),
-    // Wave-6 QR security & cash drawer hardware settings
-    qr_security_mode: ['signed', 'approval_queue', 'open_demo'].includes(String(s.qr_security_mode || 'signed'))
-      ? String(s.qr_security_mode || 'signed')
-      : 'signed',
+    // Wave-6 + M3 QR security & cash drawer hardware settings
+    qr_security_mode: ['rsa_aes256', 'signed', 'approval_queue', 'open_demo'].includes(String(s.qr_security_mode || 'rsa_aes256'))
+      ? String(s.qr_security_mode || 'rsa_aes256')
+      : 'rsa_aes256',
+    qr_rotation_interval_sec: Number.isFinite(Number(s.qr_rotation_interval_sec))
+      ? Math.max(60, Math.min(3600, Math.round(Number(s.qr_rotation_interval_sec))))
+      : 900,
+    qr_rotation_grace_sec:
+      s.qr_rotation_grace_sec !== undefined && s.qr_rotation_grace_sec !== null && String(s.qr_rotation_grace_sec).trim() !== '' && Number.isFinite(Number(s.qr_rotation_grace_sec))
+        ? Math.max(0, Math.min(1800, Math.round(Number(s.qr_rotation_grace_sec))))
+        : 180,
+    qr_guest_session_ttl_sec: Number.isFinite(Number(s.qr_guest_session_ttl_sec))
+      ? Math.max(60, Math.min(86400, Math.round(Number(s.qr_guest_session_ttl_sec))))
+      : DEFAULT_GUEST_SESSION_MAX_AGE_SEC,
+    // Multi-language settings (VI/EN/ZH/JA/KO)
+    lang_global: VALID_LANGS.has(String(s.lang_global || 'vi').trim().toLowerCase())
+      ? String(s.lang_global || 'vi').trim().toLowerCase()
+      : 'vi',
+    lang_screen_storefront: VALID_SCREEN_LANGS.has(String(s.lang_screen_storefront || 'inherit').trim().toLowerCase())
+      ? String(s.lang_screen_storefront || 'inherit').trim().toLowerCase()
+      : 'inherit',
+    lang_screen_order: VALID_SCREEN_LANGS.has(String(s.lang_screen_order || 'inherit').trim().toLowerCase())
+      ? String(s.lang_screen_order || 'inherit').trim().toLowerCase()
+      : 'inherit',
+    lang_screen_clock: VALID_SCREEN_LANGS.has(String(s.lang_screen_clock || 'inherit').trim().toLowerCase())
+      ? String(s.lang_screen_clock || 'inherit').trim().toLowerCase()
+      : 'inherit',
+    lang_screen_kitchen: VALID_SCREEN_LANGS.has(String(s.lang_screen_kitchen || 'inherit').trim().toLowerCase())
+      ? String(s.lang_screen_kitchen || 'inherit').trim().toLowerCase()
+      : 'inherit',
+    lang_screen_hall: VALID_SCREEN_LANGS.has(String(s.lang_screen_hall || 'inherit').trim().toLowerCase())
+      ? String(s.lang_screen_hall || 'inherit').trim().toLowerCase()
+      : 'inherit',
+    lang_screen_pos: VALID_SCREEN_LANGS.has(String(s.lang_screen_pos || 'inherit').trim().toLowerCase())
+      ? String(s.lang_screen_pos || 'inherit').trim().toLowerCase()
+      : 'inherit',
+    lang_screen_admin: VALID_SCREEN_LANGS.has(String(s.lang_screen_admin || 'inherit').trim().toLowerCase())
+      ? String(s.lang_screen_admin || 'inherit').trim().toLowerCase()
+      : 'inherit',
     qr_max_items: Math.max(1, Math.min(200, Math.round(Number(s.qr_max_items) || 20))),
     qr_max_qty_per_line: Math.max(1, Math.min(99, Math.round(Number(s.qr_max_qty_per_line) || 10))),
     qr_approval_threshold: Math.max(0, Math.round(Number(s.qr_approval_threshold) || 1500000)),
@@ -309,6 +362,21 @@ function formatStoreSettings(raw = {}) {
   };
 }
 
+function buildLanguageConfig(rawSettings = {}) {
+  const s = formatStoreSettings(rawSettings);
+  const screens = {};
+  for (let i = 0; i < SCREEN_LANG_KEYS.length; i++) {
+    const [screen, key] = SCREEN_LANG_KEYS[i];
+    screens[screen] = s[key];
+  }
+  return {
+    global_lang: s.lang_global,
+    lang_global: s.lang_global,
+    screens,
+    supported_langs: Array.from(VALID_LANGS),
+  };
+}
+
 /**
  * Redacts internal secrets/topology from settings for unauthenticated HTTP and WS payloads (BE-005).
  */
@@ -339,6 +407,17 @@ function toPublicSettings(rawOrFormatted = {}) {
     bank_account_no: s.bank_account_no,
     bank_account_name: s.bank_account_name,
     qr_security_mode: s.qr_security_mode,
+    qr_rotation_interval_sec: s.qr_rotation_interval_sec,
+    qr_rotation_grace_sec: s.qr_rotation_grace_sec,
+    qr_guest_session_ttl_sec: s.qr_guest_session_ttl_sec,
+    lang_global: s.lang_global,
+    lang_screen_storefront: s.lang_screen_storefront,
+    lang_screen_order: s.lang_screen_order,
+    lang_screen_clock: s.lang_screen_clock,
+    lang_screen_kitchen: s.lang_screen_kitchen,
+    lang_screen_hall: s.lang_screen_hall,
+    lang_screen_pos: s.lang_screen_pos,
+    lang_screen_admin: s.lang_screen_admin,
     qr_max_items: s.qr_max_items,
     qr_max_qty_per_line: s.qr_max_qty_per_line,
     station_split_enabled: s.station_split_enabled,
@@ -1020,6 +1099,30 @@ function createApiHandler(options = {}) {
   const drawerMod = options.drawer || (() => { try { return require('./drawer'); } catch (_) { return null; } })();
   const networkMod = options.network || (() => { try { return require('./network'); } catch (_) { return null; } })();
   const voiceMod = options.voice || (() => { try { return require('./voice'); } catch (_) { return null; } })();
+  const qrCrypto =
+    options.qrCrypto ||
+    (sec && typeof sec.createQrCryptoManager === 'function'
+      ? sec.createQrCryptoManager({
+          keyFilePath:
+            db.dbPath && db.dbPath !== ':memory:'
+              ? path.join(path.dirname(db.dbPath), '.qr_keys.json')
+              : null,
+          db,
+        })
+      : require('./qr-crypto').createQrCryptoManager({
+          keyFilePath:
+            db.dbPath && db.dbPath !== ':memory:'
+              ? path.join(path.dirname(db.dbPath), '.qr_keys.json')
+              : null,
+          db,
+        }));
+  const aiTranslator =
+    options.aiTranslator ||
+    createLocalAiTranslator({
+      db,
+      pack: i18nPack,
+    });
+  const badgeDisplayCache = new Map();
   const getPort =
     typeof options.getPort === 'function'
       ? options.getPort
@@ -1036,6 +1139,10 @@ function createApiHandler(options = {}) {
   const publicPostLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 40, lockMs: 60 * 1000 });
   const qrTableLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 20, lockMs: 60 * 1000 });
   const qrBadTokenLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 15, lockMs: 2 * 60 * 1000 });
+  const qrVerifyLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 60, lockMs: 60 * 1000 });
+  const qrEnterLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 30, lockMs: 60 * 1000 });
+  const qrRenderLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 60, lockMs: 60 * 1000 });
+  const i18nTranslateLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 90, lockMs: 60 * 1000 });
   const alertsIpLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 20, lockMs: 60 * 1000 });
   const reservationsIpLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 12, lockMs: 2 * 60 * 1000 });
   const payClaimLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 10, lockMs: 60 * 1000 });
@@ -1057,19 +1164,42 @@ function createApiHandler(options = {}) {
     return true;
   }
 
-  function attachTableQr(table, effectiveBaseUrl = '') {
+  function attachTableQr(table, effectiveBaseUrl = '', settingsArg = null) {
     if (!table) return table;
+    const s = settingsArg || formatStoreSettings(db.getSettings());
     const ver = Math.max(1, Math.round(Number(table.qr_token_version) || 1));
-    const qr_token = signQr(table.code, ver);
     const base = String(effectiveBaseUrl || '').replace(/\/+$/, '');
+
+    if (s.qr_security_mode === 'rsa_aes256' && qrCrypto && typeof qrCrypto.sealTableQr === 'function') {
+      const rotInterval = Math.max(60, Math.min(3600, Math.round(Number(s.qr_rotation_interval_sec) || 900)));
+      const rotGrace = Math.max(0, Math.min(1800, Math.round(Number(s.qr_rotation_grace_sec ?? 180))));
+      const sealed = qrCrypto.sealTableQr({
+        tableCode: table.code,
+        rotEpoch: ver,
+        ttlSec: rotInterval + rotGrace,
+      });
+      const qr_url = `${base}/order?ban=${encodeURIComponent(table.code)}&e=${encodeURIComponent(sealed.token)}`;
+      return {
+        ...table,
+        qr_token_version: ver,
+        qr_token: sealed.token,
+        qr_url,
+        qr_kid: sealed.kid,
+        qr_expires_at: new Date(sealed.expSec * 1000).toISOString(),
+        qr_mode: 'rsa_aes256',
+      };
+    }
+
+    const qr_token = signQr(table.code, ver);
     const qr_url = `${base}/order?ban=${encodeURIComponent(table.code)}&t=${encodeURIComponent(qr_token)}`;
-    return { ...table, qr_token_version: ver, qr_token, qr_url };
+    return { ...table, qr_token_version: ver, qr_token, qr_url, qr_mode: s.qr_security_mode };
   }
 
   function attachTablesQr(tables, req) {
-    const settings = db.getSettings();
-    const net = buildNetworkInfo({ settings, port: getPort(), req });
-    return (tables || []).map((t) => attachTableQr(t, net.effectiveQrBaseUrl));
+    const rawSettings = db.getSettings();
+    const formatted = formatStoreSettings(rawSettings);
+    const net = buildNetworkInfo({ settings: rawSettings, port: getPort(), req });
+    return (tables || []).map((t) => attachTableQr(t, net.effectiveQrBaseUrl, formatted));
   }
 
   function checkHoneypot(body, req, entityCode = '') {
@@ -1085,18 +1215,327 @@ function createApiHandler(options = {}) {
     const ip = getClientIp(req);
     const cookies = parseCookies(req.headers && req.headers.cookie);
     const rawToken = cookies[SESSION_COOKIE_NAME] || '';
+    const hadSessionCookie = Boolean(rawToken);
     if (!rawToken || typeof db.getSessionByTokenHash !== 'function') {
-      req.auth = { authenticated: false, tokenHash: '', staff: null, ip };
+      req.auth = { authenticated: false, hadSessionCookie, sessionInvalid: false, tokenHash: '', staff: null, ip };
       return req.auth;
     }
     const tokenHash = hashToken(rawToken);
     const sess = db.getSessionByTokenHash(tokenHash);
     if (!sess || !sess.staff) {
-      req.auth = { authenticated: false, tokenHash: '', staff: null, ip };
+      req.auth = { authenticated: false, hadSessionCookie: true, sessionInvalid: true, tokenHash: '', staff: null, ip };
       return req.auth;
     }
-    req.auth = { authenticated: true, tokenHash, staff: sess.staff, session: sess, ip };
+    req.auth = { authenticated: true, hadSessionCookie: true, sessionInvalid: false, tokenHash, staff: sess.staff, session: sess, ip };
     return req.auth;
+  }
+
+  function isPosScreenReferer(req) {
+    const ref = req && req.headers && req.headers.referer;
+    if (typeof ref !== 'string') return false;
+    const trimmedRef = ref.trim();
+    if (!trimmedRef || /[\x00-\x20\x7f\\]/.test(trimmedRef)) return false;
+    if (!isSafeSameOrigin(req)) return false;
+    const rawPathMatch = /^https?:\/\/[^/?#\\]+([^?#]*)/i.exec(trimmedRef);
+    if (!rawPathMatch) return false;
+    const rawPath = rawPathMatch[1];
+    if (!/^\/(?:pos|thanh-toan)\/?$/i.test(rawPath)) {
+      return false;
+    }
+    const expectedHost =
+      process.env.TRUST_PROXY === '1' && req.headers['x-forwarded-host']
+        ? String(req.headers['x-forwarded-host']).split(',')[0].trim().toLowerCase()
+        : String((req.headers && req.headers.host) || '').trim().toLowerCase();
+    if (!expectedHost) return false;
+    try {
+      const u = new URL(trimmedRef);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+      if (u.host.toLowerCase() !== expectedHost) return false;
+      const p = u.pathname.replace(/\/+$/, '').toLowerCase();
+      return p === '/pos' || p === '/thanh-toan';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isDeferredPosRequest(req, body) {
+    if (!body || body.source !== 'pos') return false;
+    if (req._listenerRole === 'public') return false;
+    if (req._internalOpsAllowed === false) return false;
+    if (body.qr_token || body.e || body.t) return false;
+    if (req._listenerRole === 'internal') return isSafeSameOrigin(req);
+    return isPosScreenReferer(req);
+  }
+
+  function resolveGuestSession(req, { touch = false } = {}) {
+    const cookies = parseCookies(req.headers && req.headers.cookie);
+    const headerTok = String((req.headers && req.headers['x-hv-guest-session']) || '').trim();
+    const cookieTok = String(cookies[GUEST_SESSION_COOKIE_NAME] || '').trim();
+    const rawToken = headerTok || cookieTok;
+    if (!rawToken) {
+      return { present: false, ok: false, code: 'GUEST_SESSION_MISSING', session: null, remaining_sec: 0 };
+    }
+    const tokenHash = hashToken(rawToken);
+    if (!tokenHash || typeof db.verifyGuestSession !== 'function') {
+      return { present: true, ok: false, code: 'GUEST_SESSION_NOT_FOUND', session: null, remaining_sec: 0 };
+    }
+    const res = db.verifyGuestSession(tokenHash, { touch });
+    return { present: true, tokenHash, ...res };
+  }
+
+  function parseStrictPartySize(raw, maxAllowed = 30) {
+    if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 1 || raw > maxAllowed) {
+      return NaN;
+    }
+    return raw;
+  }
+
+  function extractRawTableQrToken(input) {
+    if (typeof input !== 'string') return '';
+    const trimmed = input.trim();
+    if (!trimmed) return '';
+    if (/[\x00-\x1f\x7f]/.test(trimmed) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(trimmed)) return '';
+    if (trimmed.length > 1024) return trimmed;
+    if (/^https?:\/\//i.test(trimmed) || trimmed.includes('?')) {
+      try {
+        const u = new URL(trimmed, 'http://localhost');
+        const eParam = u.searchParams.get('e') || u.searchParams.get('t') || u.searchParams.get('qr_token');
+        if (eParam) return String(eParam).trim();
+      } catch (_) {}
+    }
+    return trimmed;
+  }
+
+  function extractUrlTableCodeHints(rawInput) {
+    const hints = [];
+    if (typeof rawInput !== 'string') return hints;
+    const trimmed = rawInput.trim();
+    if (!trimmed || trimmed.length > 1024) return hints;
+    if (/^https?:\/\//i.test(trimmed) || trimmed.includes('?')) {
+      try {
+        const u = new URL(trimmed, 'http://localhost');
+        for (const key of ['table_code', 'ban']) {
+          for (const v of u.searchParams.getAll(key)) {
+            if (String(v || '').trim()) hints.push(String(v).trim());
+          }
+        }
+      } catch (_) {}
+    }
+    return hints;
+  }
+
+  function assertTableCodeHintsMatch(actualTableCode, { body, url, rawInput } = {}) {
+    const expected = normalizeTableCode(String(actualTableCode || ''));
+    const hints = [];
+    if (body && typeof body === 'object') {
+      if (body.table_code !== undefined && String(body.table_code).trim() !== '') {
+        hints.push(String(body.table_code).trim());
+      }
+      if (body.ban !== undefined && String(body.ban).trim() !== '') {
+        hints.push(String(body.ban).trim());
+      }
+    }
+    if (url && url.searchParams) {
+      for (const key of ['table_code', 'ban']) {
+        for (const v of url.searchParams.getAll(key)) {
+          if (String(v || '').trim()) hints.push(String(v).trim());
+        }
+      }
+    }
+    if (rawInput) {
+      hints.push(...extractUrlTableCodeHints(rawInput));
+    }
+    for (const h of hints) {
+      if (normalizeTableCode(h) !== expected) {
+        throw new ApiError(403, 'TABLE_MISMATCH', 'Mã bàn không khớp với mã QR đã quét');
+      }
+    }
+  }
+
+  async function autoTranslateMenuItemBounded(savedItem) {
+    if (!savedItem || !aiTranslator || typeof aiTranslator.translateMenuCatalog !== 'function') return;
+    let timer = null;
+    try {
+      const done = await Promise.race([
+        aiTranslator
+          .translateMenuCatalog({
+            menuItems: [savedItem],
+            modifiers: [],
+            langs: ['en', 'zh', 'ja', 'ko'],
+            forceRefresh: true,
+          })
+          .then(() => true),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(false), 1500);
+          if (typeof timer.unref === 'function') timer.unref();
+        }),
+      ]);
+      if (done) {
+        broadcastEvents([
+          { type: 'i18n:updated', payload: { action: 'dish_translated', dishId: savedItem.id }, options: { staffOnly: false } },
+        ]);
+      }
+    } catch (_) {
+      // Best-effort auto-translation must never fail menu mutations
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function verifyGuestAccess(req, table, suppliedQrToken, settingsArg = null) {
+    const s = settingsArg || formatStoreSettings(db.getSettings());
+    const auth = req.auth || { ip: getClientIp(req) };
+    // 1. Check 3-hour guest session cookie / X-HV-Guest-Session header first (unaffected by RSA key rotation)
+    const gs = resolveGuestSession(req, { touch: true });
+    if (gs.present) {
+      if (!gs.ok) {
+        throw new ApiError(
+          401,
+          'GUEST_SESSION_EXPIRED',
+          'Phiên bàn đã hết hạn (quá 3 tiếng) — vui lòng quét lại mã QR tại bàn',
+          {},
+          { 'Set-Cookie': buildClearGuestSessionCookie({ isSecure: isRequestHttps(req) }) }
+        );
+      }
+      if (normalizeTableCode(gs.session.table_code) !== normalizeTableCode(table.code)) {
+        throw new ApiError(
+          403,
+          'TABLE_MISMATCH',
+          'Phiên bàn hiện tại không khớp với bàn yêu cầu'
+        );
+      }
+      return { ok: true, via: 'guest_session', guestSession: gs.session };
+    }
+
+    // 2. Legacy open_demo bypass
+    if (s.qr_security_mode === 'open_demo') {
+      return { ok: true, via: 'open_demo', guestSession: null };
+    }
+
+    // 3. Direct QR token fallback (RSA+AES-256 HVQR1 or legacy HMAC under non-rsa mode)
+    const tok = extractRawTableQrToken(String(suppliedQrToken || ''));
+    if (tok) {
+      const badChk = qrBadTokenLimiter.check(`qr_bad:${auth.ip}`);
+      if (!badChk.allowed) {
+        throw new ApiError(
+          429,
+          'RATE_LIMITED',
+          `Quá nhiều mã QR không hợp lệ. Vui lòng thử lại sau ${badChk.retryAfterSec}s.`,
+          { retryAfterSec: badChk.retryAfterSec },
+          { 'Retry-After': String(badChk.retryAfterSec) }
+        );
+      }
+    }
+    if (tok && tok.length <= 1024) {
+      if (qrCrypto && typeof qrCrypto.unsealTableQr === 'function') {
+        const unsealed = qrCrypto.unsealTableQr(tok);
+        if (
+          unsealed &&
+          unsealed.ok &&
+          normalizeTableCode(unsealed.tableCode) === normalizeTableCode(table.code) &&
+          Number(unsealed.rotEpoch) === Math.max(1, Number(table.qr_token_version) || 1)
+        ) {
+          return { ok: true, via: 'rsa_qr', guestSession: null };
+        }
+      }
+      if (s.qr_security_mode !== 'rsa_aes256') {
+        if (verifyQr(table.code, tok, table.qr_token_version || 1)) {
+          return { ok: true, via: 'hmac_qr', guestSession: null };
+        }
+      }
+    }
+    if (tok) {
+      qrBadTokenLimiter.recordFailure(`qr_bad:${auth.ip}`);
+    }
+    auditForReq(req, {
+      action: 'qr.blocked',
+      entity_type: 'table',
+      entity_id: table.code,
+      detail: `Mã QR bàn ${table.code} không hợp lệ hoặc đã xoay phiên bản v${table.qr_token_version || 1}`,
+    });
+    throw new ApiError(
+      403,
+      'INVALID_QR_TOKEN',
+      'Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn'
+    );
+  }
+
+  function verifyEmployeeQrBadge(rawQrToken) {
+    if (typeof rawQrToken !== 'string') {
+      return { ok: false, status: 401, code: 'INVALID_QR_TOKEN', message: 'Thẻ QR nhân viên không hợp lệ' };
+    }
+    const trimmed = rawQrToken.trim();
+    if (!trimmed || trimmed.length > 768) {
+      return { ok: false, status: 401, code: 'INVALID_QR_TOKEN', message: 'Thẻ QR nhân viên không hợp lệ' };
+    }
+    if (!qrCrypto || typeof qrCrypto.unsealEmployeeBadge !== 'function') {
+      return { ok: false, status: 503, code: 'QR_CRYPTO_UNAVAILABLE', message: 'Hệ thống mã hóa thẻ QR chưa sẵn sàng' };
+    }
+    const unsealed = qrCrypto.unsealEmployeeBadge(trimmed);
+    if (!unsealed || !unsealed.ok) {
+      return { ok: false, status: 401, code: 'INVALID_QR_TOKEN', message: 'Thẻ QR nhân viên không hợp lệ hoặc bị giả mạo' };
+    }
+    const staffRow = typeof db.getStaffAuthById === 'function' ? db.getStaffAuthById(unsealed.staffId) : null;
+    if (!staffRow || Number(staffRow.active) !== 1) {
+      return { ok: false, status: 401, code: 'INVALID_QR_TOKEN', message: 'Tài khoản nhân viên không tồn tại hoặc đã ngừng hoạt động' };
+    }
+    if (staffRow.locked_until && Date.parse(staffRow.locked_until) > Date.now()) {
+      const retryAfterSec = Math.max(1, Math.ceil((Date.parse(staffRow.locked_until) - Date.now()) / 1000));
+      return {
+        ok: false,
+        status: 423,
+        code: 'ACCOUNT_LOCKED',
+        message: `Tài khoản ${staffRow.staff_code} đang bị tạm khóa. Vui lòng thử lại sau ${retryAfterSec} giây.`,
+        retryAfterSec,
+      };
+    }
+    if (
+      staffRow.badge_revoked_at ||
+      !staffRow.badge_id ||
+      String(staffRow.badge_id) !== String(unsealed.badgeId) ||
+      Math.max(1, Number(staffRow.badge_version) || 1) !== Number(unsealed.badgeVersion)
+    ) {
+      return { ok: false, status: 401, code: 'BADGE_REVOKED', message: 'Thẻ QR nhân viên đã bị thu hồi hoặc đã được cấp mới' };
+    }
+    const safeStaff = db.getStaffById(staffRow.id);
+    if (!safeStaff) {
+      return { ok: false, status: 401, code: 'INVALID_QR_TOKEN', message: 'Không tìm thấy thông tin nhân viên' };
+    }
+    return { ok: true, staffRow, staff: safeStaff, unsealed };
+  }
+
+  function clearBadgeDisplayCacheForStaff(staffId) {
+    const prefix = `${staffId}:`;
+    for (const k of badgeDisplayCache.keys()) {
+      if (k.startsWith(prefix)) badgeDisplayCache.delete(k);
+    }
+  }
+
+  function getOrSealStaffBadgeDisplay(staffRec) {
+    if (!staffRec || !staffRec.has_badge || !staffRec.badge_id || staffRec.badge_revoked_at) {
+      return null;
+    }
+    const st = qrCrypto.getStatus();
+    const cacheKey = `${staffRec.id}:${staffRec.badge_version}:${staffRec.badge_id}:${st.employeeActiveKid || 0}`;
+    if (badgeDisplayCache.has(cacheKey)) {
+      return badgeDisplayCache.get(cacheKey);
+    }
+    const sealed = qrCrypto.sealEmployeeBadge({
+      staffId: staffRec.id,
+      badgeVersion: Math.max(1, Number(staffRec.badge_version) || 1),
+      badgeId: staffRec.badge_id,
+    });
+    const svg = qr.toSVG(sealed.base45Token, { ecc: 'M', size: 280 });
+    const entry = {
+      base45Token: sealed.base45Token,
+      base45_token: sealed.base45Token,
+      token: sealed.token,
+      kid: sealed.kid,
+      svg,
+      qr_svg: svg,
+    };
+    badgeDisplayCache.set(cacheKey, entry);
+    return entry;
   }
 
   function enrichStaffWithAttendance(staff) {
@@ -1181,6 +1620,57 @@ function createApiHandler(options = {}) {
     throw new ApiError(403, 'FORBIDDEN', msg, { required_permissions: permKeys });
   }
 
+  function normalizeLoginRequirementList(raw) {
+    if (raw === undefined || raw === null) return [];
+    const items = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw : [];
+    const out = [];
+    const maxItems = Math.min(items.length, 32);
+    for (let i = 0; i < maxItems; i++) {
+      if (typeof items[i] !== 'string') continue;
+      const trimmed = items[i].trim().slice(0, 64);
+      if (trimmed && !out.includes(trimmed)) {
+        out.push(trimmed);
+      }
+    }
+    return out;
+  }
+
+  function enforceLoginRequirements(req, staff, body, nowIso) {
+    const reqPerms = normalizeLoginRequirementList(body && body.required_permissions);
+    const reqRoles = normalizeLoginRequirementList(body && body.required_roles);
+    if (reqPerms.length === 0 && reqRoles.length === 0) return;
+    if (isOwner(staff)) return;
+
+    const permOk = reqPerms.length === 0 || reqPerms.some((p) => staffCan(staff, p));
+    const roleOk = reqRoles.length === 0 || hasRole(staff.role, reqRoles);
+    if (permOk && roleOk) return;
+
+    const missingParts = [];
+    if (!permOk) missingParts.push(`quyền ${reqPerms.join(' / ')}`);
+    if (!roleOk) missingParts.push(`vai trò ${reqRoles.join(' / ')}`);
+    const reqDesc = missingParts.join(' và ');
+
+    auditForReq(req, {
+      _staff: staff,
+      action: 'auth.stepup_permission_denied',
+      entity_type: 'staff',
+      entity_id: String(staff.id),
+      detail: `Từ chối xác thực bước thêm (${staff.staff_code} · ${staff.role}): chưa có ${reqDesc}`,
+    }, nowIso);
+
+    throw new ApiError(
+      403,
+      'PERMISSION_DENIED',
+      `Tài khoản ${staff.staff_code} (${staff.role}) chưa được cấp ${reqDesc}. Vui lòng quét thẻ nhân viên có quyền.`,
+      {
+        required_permissions: reqPerms,
+        required_roles: reqRoles,
+        staff_code: staff.staff_code,
+        role: staff.role,
+      }
+    );
+  }
+
   function requireManagerOverride(req, overridePin, actionLabel = 'Thao tác nhạy cảm', bypassPerm = '') {
     const staff = requireAuth(req);
     if (isOwner(staff)) return staff;
@@ -1225,26 +1715,71 @@ function createApiHandler(options = {}) {
     return { id: matched.id, staff_code: matched.staff_code, name: matched.name, role: matched.role };
   }
 
-  async function requireManagerOverrideAsync(req, overridePin, actionLabel = 'Thao tác nhạy cảm', bypassPerm = '', { ownerOnly = false } = {}) {
+  async function requireManagerOverrideAsync(
+    req,
+    overridePin,
+    actionLabel = 'Thao tác nhạy cảm',
+    bypassPerm = '',
+    { ownerOnly = false, overrideQrToken = '', forceVerifyToken = false } = {}
+  ) {
     const staff = requireAuth(req);
-    if (!ownerOnly && isOwner(staff)) return staff;
-    if (!ownerOnly && bypassPerm && staffCan(staff, bypassPerm)) {
-      return staff;
+    const rawQr = String(overrideQrToken ?? '').trim();
+    if (!forceVerifyToken) {
+      if (!ownerOnly && isOwner(staff)) return staff;
+      if (!ownerOnly && bypassPerm && staffCan(staff, bypassPerm)) {
+        return staff;
+      }
+      if (!ownerOnly && !bypassPerm && hasRole(staff.role, ['manager'])) {
+        return staff;
+      }
     }
-    if (!ownerOnly && !bypassPerm && hasRole(staff.role, ['manager'])) {
-      return staff;
+    const key = `${req.auth.ip}:${staff.id}`;
+    if (rawQr) {
+      const chk = overrideLimiter.check(key);
+      if (!chk.allowed) {
+        throw new ApiError(
+          429,
+          'OVERRIDE_LOCKED',
+          `Xác minh duyệt quản lý thất bại quá nhiều lần. Vui lòng thử lại sau ${chk.retryAfterSec} giây.`,
+          { retryAfterSec: chk.retryAfterSec },
+          { 'Retry-After': String(chk.retryAfterSec) }
+        );
+      }
+      const v = verifyEmployeeQrBadge(rawQr);
+      if (!v.ok) {
+        overrideLimiter.recordFailure(key);
+        auditForReq(req, { action: 'auth.override_failed', entity_type: 'auth', entity_id: staff.staff_code, detail: `Từ chối duyệt thẻ QR cho ${actionLabel} (${v.code})` });
+        throw new ApiError(v.status, v.code, v.message);
+      }
+      const holder = v.staff;
+      const allowed = ownerOnly
+        ? isOwner(holder)
+        : isOwner(holder) || hasRole(holder.role, ['manager']) || (bypassPerm && staffCan(holder, bypassPerm));
+      if (!allowed) {
+        overrideLimiter.recordFailure(key);
+        auditForReq(req, { action: 'auth.override_failed', entity_type: 'auth', entity_id: staff.staff_code, detail: `Thẻ QR ${holder.staff_code} không đủ quyền duyệt cho ${actionLabel}` });
+        throw new ApiError(
+          403,
+          ownerOnly ? 'OWNER_ONLY' : 'FORBIDDEN',
+          ownerOnly
+            ? `${actionLabel} cần thẻ QR xác nhận của Chủ quán (owner)`
+            : `${actionLabel} cần thẻ QR xác nhận của Chủ quán hoặc Quản lý`
+        );
+      }
+      overrideLimiter.reset(key);
+      return { id: holder.id, staff_code: holder.staff_code, name: holder.name, role: holder.role };
     }
+
     const rawPin = String(overridePin ?? '').trim();
     if (!rawPin) {
       throw new ApiError(
         403,
         ownerOnly ? 'OWNER_OVERRIDE_REQUIRED' : 'MANAGER_OVERRIDE_REQUIRED',
         ownerOnly
-          ? `${actionLabel} cần mã PIN xác nhận của Chủ quán (owner)`
-          : `${actionLabel} cần mã PIN xác nhận của Chủ quán hoặc Quản lý`
+          ? `${actionLabel} cần mã PIN hoặc thẻ QR xác nhận của Chủ quán (owner)`
+          : `${actionLabel} cần mã PIN hoặc thẻ QR xác nhận của Chủ quán hoặc Quản lý`
       );
     }
-    const key = `${req.auth.ip}:${staff.id}`;
     const chk = overrideLimiter.check(key);
     if (!chk.allowed) {
       throw new ApiError(
@@ -1378,8 +1913,12 @@ function createApiHandler(options = {}) {
         pathname === '/api/settings' ||
         pathname === '/api/settings/public' ||
         pathname === '/api/qr' ||
+        pathname === '/api/qr/status' ||
+        pathname === '/api/qr/my-session' ||
         pathname === '/api/qr/session' ||
         pathname === '/api/qr/bill' ||
+        pathname === '/api/i18n/config' ||
+        /^\/api\/i18n\/bundle\/[^/]+$/.test(pathname) ||
         pathname === '/api/promotions' ||
         pathname === '/api/bootstrap' ||
         pathname === '/api/auth/me' ||
@@ -1394,20 +1933,53 @@ function createApiHandler(options = {}) {
     if (method === 'POST') {
       if (
         pathname === '/api/auth/login' ||
+        pathname === '/api/auth/login-qr' ||
         pathname === '/api/auth/logout' ||
         pathname === '/api/clock/punch' ||
         pathname === '/api/orders' ||
         pathname === '/api/alerts' ||
         pathname === '/api/reservations' ||
+        pathname === '/api/qr/verify' ||
+        pathname === '/api/qr/enter' ||
         pathname === '/api/qr/session/join' ||
         pathname === '/api/qr/session/update-qty' ||
         pathname === '/api/qr/pay-claim' ||
+        pathname === '/api/i18n/translate' ||
         pathname === '/api/webhooks/vietqr' ||
         /^\/api\/orders\/[^/]+\/items$/.test(pathname)
       ) {
         return true;
       }
       return false;
+    }
+    return false;
+  }
+
+  function isDeferredOpsRequest(method, pathname) {
+    if (method === 'GET') {
+      return (
+        pathname === '/api/orders' ||
+        /^\/api\/orders\/[^/]+$/.test(pathname) ||
+        pathname === '/api/stations' ||
+        pathname === '/api/alerts' ||
+        pathname === '/api/reservations' ||
+        pathname === '/api/pos/qr-payments'
+      );
+    }
+    if (method === 'POST') {
+      return (
+        pathname === '/api/kitchen/batch' ||
+        pathname === '/api/hall/serve-batch' ||
+        /^\/api\/reservations\/[^/]+\/check-in$/.test(pathname) ||
+        /^\/api\/orders\/[^/]+\/(move-table|merge-table)$/.test(pathname)
+      );
+    }
+    if (method === 'PATCH') {
+      return (
+        /^\/api\/order-items\/[^/]+$/.test(pathname) ||
+        /^\/api\/alerts\/[^/]+\/resolve$/.test(pathname) ||
+        /^\/api\/pos\/tables\/[^/]+\/party-size$/.test(pathname)
+      );
     }
     return false;
   }
@@ -1420,8 +1992,34 @@ function createApiHandler(options = {}) {
     }
     if (isPublicRequest(method, pathname)) return;
 
+    // Deferred operational routes: allow anonymous (no cookie), reject revoked/invalid hv_session cookie with 401!
+    if (isDeferredOpsRequest(method, pathname)) {
+      if (req.auth && req.auth.sessionInvalid) {
+        throw new ApiError(
+          401,
+          'SESSION_INVALID',
+          'Phiên đăng nhập đã hết hạn hoặc bị thu hồi',
+          {},
+          { 'Set-Cookie': buildClearSessionCookie({ isSecure: isRequestHttps(req) }) }
+        );
+      }
+      if (!req.auth || !req.auth.authenticated) {
+        return;
+      }
+      // If authenticated, fall through to enforce RBAC permissions below
+    }
+
     // Require login for everything else
     requireAuth(req);
+
+    // Owner-only Employee QR Badge Studio (MUST precede /api/admin/staff generic RBAC rule!)
+    if (
+      (pathname === '/api/admin/staff-badges' && method === 'GET') ||
+      (/^\/api\/admin\/staff\/[^/]+\/badge\/(issue|revoke)$/.test(pathname) && method === 'POST')
+    ) {
+      requireOwner(req, 'Chỉ Chủ quán (owner) mới được truy cập Xưởng thẻ QR nhân viên');
+      return;
+    }
 
     // Granular Permissions API (Wave 8)
     if (pathname === '/api/admin/permissions' && method === 'GET') {
@@ -1433,6 +2031,24 @@ function createApiHandler(options = {}) {
       (method === 'PUT' || method === 'PATCH')
     ) {
       requireOwner(req, 'Chỉ Chủ quán (owner) mới được thay đổi phân quyền');
+      return;
+    }
+
+    // Rotating QR keys & Local AI i18n Admin APIs (M3)
+    if (pathname === '/api/admin/qr-keys/rotate' && method === 'POST') {
+      requireAnyPermission(req, ['admin:tables', 'admin:settings']);
+      return;
+    }
+    if (pathname === '/api/admin/settings/language' && method === 'PUT') {
+      requirePermission(req, 'admin:settings');
+      return;
+    }
+    if (pathname === '/api/admin/i18n/translate-all' && method === 'POST') {
+      requireAnyPermission(req, ['admin:settings', 'admin:menu']);
+      return;
+    }
+    if (pathname === '/api/admin/i18n/status' && method === 'GET') {
+      requireAnyPermission(req, ['admin:settings', 'view:admin']);
       return;
     }
 
@@ -1558,8 +2174,12 @@ function createApiHandler(options = {}) {
       requireAnyPermission(req, ['view:hall', 'view:pos', 'view:admin']);
       return;
     }
-    if (/^\/api\/reservations\/[^/]+(\/check-in)?$/.test(pathname)) {
+    if (/^\/api\/reservations\/[^/]+\/check-in$/.test(pathname)) {
       requireAnyPermission(req, ['action:pos_order', 'action:hall_serve', 'view:pos']);
+      return;
+    }
+    if (/^\/api\/reservations\/[^/]+$/.test(pathname)) {
+      requireAnyPermission(req, ['action:pos_order', 'action:pos_checkout', 'admin:tables']);
       return;
     }
     // Admin granular tabs (Wave 8)
@@ -1626,8 +2246,10 @@ function createApiHandler(options = {}) {
       const ev = events[i];
       try {
         if (ev.publicPayload !== undefined) {
-          wsHub.broadcast(ev.type, ev.payload, { staffOnly: true });
-          wsHub.broadcast(ev.type, ev.publicPayload, { staffOnly: false });
+          wsHub.broadcast(ev.type, ev.payload, {
+            ...(ev.options || {}),
+            publicPayload: ev.publicPayload,
+          });
         } else {
           wsHub.broadcast(ev.type, ev.payload, ev.options || undefined);
         }
@@ -1655,12 +2277,10 @@ function createApiHandler(options = {}) {
       const auth = resolveAuth(req);
       const isMutation = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
 
-      // CSRF protection on cookie-authenticated mutations AND login/clock endpoints (BE-026)
-      if (
-        isMutation &&
-        (auth.authenticated || pathname === '/api/auth/login' || pathname === '/api/clock/punch') &&
-        !isSafeSameOrigin(req)
-      ) {
+      // Global CSRF Origin/Referer check on all state-changing mutations (BE-026 + deferred-auth ops).
+      // isSafeSameOrigin(req) permits requests with neither Origin nor Referer (CLI/curl/webhook/tests)
+      // and rejects cross-origin, cross-port, opaque "null", or non-http(s) Origin/Referer.
+      if (isMutation && !isSafeSameOrigin(req)) {
         throw new ApiError(403, 'CSRF_REJECTED', 'Yêu cầu bị từ chối do nguồn gốc không hợp lệ');
       }
 
@@ -1670,6 +2290,24 @@ function createApiHandler(options = {}) {
 
       // GET /api/auth/me
       if (method === 'GET' && pathname === '/api/auth/me') {
+        if (auth.sessionInvalid) {
+          sendJson(
+            res,
+            401,
+            {
+              ok: false,
+              authenticated: false,
+              is_owner: false,
+              permissions: [],
+              staff: null,
+              code: 'SESSION_INVALID',
+              error: 'Phiên đăng nhập đã hết hạn hoặc bị thu hồi',
+              details: {},
+            },
+            { 'Set-Cookie': buildClearSessionCookie({ isSecure: isRequestHttps(req) }) }
+          );
+          return true;
+        }
         const enriched = auth.authenticated && auth.staff ? enrichStaffWithAttendance(auth.staff) : null;
         sendJson(res, 200, {
           ok: true,
@@ -1801,6 +2439,8 @@ function createApiHandler(options = {}) {
         // BE-024: Reset only per-account limiter on success, never IP-wide limiter!
         loginAcctLimiter.reset(acctKey);
         db.resetStaffLoginFailures(staffRow.id, nowIso);
+        const liveStaff = db.getStaffById(staffRow.id);
+        enforceLoginRequirements(req, liveStaff, body, nowIso);
         const rawToken = generateSessionToken();
         const tokenHash = hashToken(rawToken);
         const expiresAt = new Date(Date.now() + SESSION_TTL_SEC * 1000).toISOString();
@@ -1813,7 +2453,7 @@ function createApiHandler(options = {}) {
           user_agent: String((req.headers && req.headers['user-agent']) || ''),
           expires_at: expiresAt,
         }, nowIso);
-        const safeStaff = enrichStaffWithAttendance(db.getStaffById(staffRow.id));
+        const safeStaff = enrichStaffWithAttendance(liveStaff);
         auditForReq(req, {
           _staff: safeStaff,
           action: 'auth.login_ok',
@@ -1920,12 +2560,95 @@ function createApiHandler(options = {}) {
         return true;
       }
 
+      // POST /api/auth/login-qr (RSA-2048 + AES-256-GCM Employee QR Badge login with live SQLite permissions)
+      if (method === 'POST' && pathname === '/api/auth/login-qr') {
+        const ipKey = auth.ip;
+        const ipChk = loginIpLimiter.check(ipKey);
+        if (!ipChk.allowed) {
+          throw new ApiError(
+            429,
+            'TOO_MANY_ATTEMPTS',
+            `Quá nhiều lần đăng nhập sai từ thiết bị này. Thử lại sau ${ipChk.retryAfterSec} giây.`,
+            { retryAfterSec: ipChk.retryAfterSec },
+            { 'Retry-After': String(ipChk.retryAfterSec) }
+          );
+        }
+        const body = await readJsonBody(req);
+        const rawQr = typeof body.qr_token === 'string'
+          ? body.qr_token
+          : typeof body.token === 'string'
+          ? body.token
+          : '';
+        const nowIso = new Date().toISOString();
+        const v = verifyEmployeeQrBadge(rawQr);
+        if (!v.ok) {
+          loginIpLimiter.recordFailure(ipKey);
+          auditForReq(req, {
+            action: 'auth.login_qr_failed',
+            entity_type: 'auth',
+            entity_id: 'qr_badge',
+            detail: `Đăng nhập thẻ QR thất bại (${v.code})`,
+          }, nowIso);
+          throw new ApiError(
+            v.status,
+            v.code,
+            v.message,
+            v.retryAfterSec ? { retryAfterSec: v.retryAfterSec } : {},
+            v.retryAfterSec ? { 'Retry-After': String(v.retryAfterSec) } : {}
+          );
+        }
+
+        db.resetStaffLoginFailures(v.staffRow.id, nowIso);
+        enforceLoginRequirements(req, v.staff, body, nowIso);
+        const rawToken = generateSessionToken();
+        const tokenHash = hashToken(rawToken);
+        const expiresAt = new Date(Date.now() + SESSION_TTL_SEC * 1000).toISOString();
+        db.createSession({
+          token_hash: tokenHash,
+          staff_id: v.staffRow.id,
+          staff_code: v.staffRow.staff_code,
+          role: v.staffRow.role,
+          ip_address: auth.ip,
+          user_agent: String((req.headers && req.headers['user-agent']) || ''),
+          expires_at: expiresAt,
+        }, nowIso);
+        const safeStaff = enrichStaffWithAttendance(v.staff);
+        auditForReq(req, {
+          _staff: safeStaff,
+          action: 'auth.login_qr_ok',
+          entity_type: 'staff',
+          entity_id: String(safeStaff.id),
+          detail: `Đăng nhập bằng thẻ QR nhân viên thành công (${safeStaff.role}, v${v.unsealed.badgeVersion})`,
+        }, nowIso);
+        const cookieStr = buildSessionCookie(rawToken, {
+          maxAgeSec: SESSION_TTL_SEC,
+          isSecure: isRequestHttps(req),
+        });
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            is_owner: Boolean(safeStaff.is_owner),
+            permissions: safeStaff.permissions || [],
+            staff: safeStaff,
+          },
+          { 'Set-Cookie': cookieStr }
+        );
+        return true;
+      }
+
       // POST /api/auth/verify-override
       if (method === 'POST' && pathname === '/api/auth/verify-override') {
         requireAuth(req);
         const body = await readJsonBody(req);
-        const mgr = await requireManagerOverrideAsync(req, body.pin, 'Xác minh Quản lý');
-        sendJson(res, 200, { ok: true, manager: { id: mgr.id, staff_code: mgr.staff_code, name: mgr.name } });
+        const rawQr = String(body.qr_token ?? body.override_qr_token ?? '').trim();
+        const mgr = await requireManagerOverrideAsync(req, body.pin, 'Xác minh Quản lý', '', {
+          overrideQrToken: rawQr,
+          forceVerifyToken: Boolean(rawQr),
+        });
+        const info = { id: mgr.id, staff_code: mgr.staff_code, name: mgr.name, role: mgr.role };
+        sendJson(res, 200, { ok: true, manager: info, authorizer: info, staff: info });
         return true;
       }
 
@@ -1945,13 +2668,14 @@ function createApiHandler(options = {}) {
         return true;
       }
 
-      // POST /api/clock/punch (PIN-verified anti-buddy-punching with per-account DB lockout, BE-004)
+      // POST /api/clock/punch (Employee QR Badge OR PIN-verified anti-buddy-punching, BE-004 + M3)
       if (method === 'POST' && pathname === '/api/clock/punch') {
         const ipChk = clockIpLimiter.check(auth.ip);
         if (!ipChk.allowed) {
           throw new ApiError(429, 'RATE_LIMITED', `Quá nhiều lượt chấm công. Thử lại sau ${ipChk.retryAfterSec}s.`, { retryAfterSec: ipChk.retryAfterSec }, { 'Retry-After': String(ipChk.retryAfterSec) });
         }
         const body = await readJsonBody(req);
+        const rawQr = typeof body.qr_token === 'string' ? body.qr_token.trim() : '';
         const staffCode = String(body.staff_code ?? '').trim().toUpperCase();
         const pin = String(body.pin ?? '').trim();
         const action = String(body.action ?? '').trim().toLowerCase();
@@ -1959,68 +2683,95 @@ function createApiHandler(options = {}) {
         if (!['clock_in', 'break_start', 'break_end', 'clock_out'].includes(action)) {
           throw new ApiError(400, 'INVALID_CLOCK_ACTION', 'Thao tác chấm công không hợp lệ');
         }
-        if (!staffCode || !pin) {
-          throw new ApiError(400, 'INVALID_CREDENTIALS', 'Vui lòng nhập mã nhân viên và PIN cá nhân');
-        }
-        if (staffCode.length > 24 || !/^[A-Z0-9_-]{2,24}$/.test(staffCode)) {
-          clockIpLimiter.recordFailure(auth.ip);
-          throw new ApiError(401, 'INVALID_CREDENTIALS', 'Mã nhân viên hoặc PIN chấm công không chính xác');
-        }
-        const acctKey = `${auth.ip}:${staffCode}`;
-        const acctChk = loginAcctLimiter.check(acctKey);
-        if (!acctChk.allowed) {
-          throw new ApiError(
-            423,
-            'ACCOUNT_LOCKED',
-            `Tài khoản ${staffCode} đang bị tạm khóa. Vui lòng thử lại sau ${acctChk.retryAfterSec} giây.`,
-            { retryAfterSec: acctChk.retryAfterSec },
-            { 'Retry-After': String(acctChk.retryAfterSec) }
-          );
-        }
-        const staffRow = db.getStaffAuthByCode(staffCode);
         const nowIso = new Date().toISOString();
-        if (!staffRow || Number(staffRow.active) !== 1) {
-          clockIpLimiter.recordFailure(auth.ip);
-          loginAcctLimiter.recordFailure(acctKey);
-          throw new ApiError(401, 'INVALID_CREDENTIALS', 'Mã nhân viên hoặc PIN chấm công không chính xác');
-        }
-        if (staffRow.locked_until && Date.parse(staffRow.locked_until) > Date.now()) {
-          const retryAfterSec = Math.max(1, Math.ceil((Date.parse(staffRow.locked_until) - Date.now()) / 1000));
-          throw new ApiError(
-            423,
-            'ACCOUNT_LOCKED',
-            `Tài khoản ${staffCode} đang bị tạm khóa. Vui lòng thử lại sau ${retryAfterSec} giây.`,
-            { retryAfterSec },
-            { 'Retry-After': String(retryAfterSec) }
-          );
-        }
-        const pinOk = isValidPin(pin) && (await verifyPinAsync(pin, staffRow.pin_hash, staffRow.pin_salt));
-        if (!pinOk) {
-          clockIpLimiter.recordFailure(auth.ip);
-          loginAcctLimiter.recordFailure(acctKey);
-          const failState = db.recordStaffLoginFailure(staffRow.id, { maxAttempts: 5, lockMs: 5 * 60 * 1000, nowIso });
-          if (failState && failState.locked) {
+        let staffRow = null;
+        let safeStaff = null;
+
+        if (rawQr) {
+          const v = verifyEmployeeQrBadge(rawQr);
+          if (!v.ok) {
+            clockIpLimiter.recordFailure(auth.ip);
             auditForReq(req, {
-              _staff: { id: staffRow.id, staff_code: staffRow.staff_code, name: staffRow.name, role: staffRow.role },
-              action: 'auth.lockout',
-              entity_type: 'staff',
-              entity_id: String(staffRow.id),
-              detail: 'Khóa tạm 5 phút do nhập sai PIN chấm công 5 lần liên tiếp',
+              action: 'attendance.punch_qr_failed',
+              entity_type: 'attendance',
+              entity_id: 'qr_badge',
+              detail: `Chấm công thẻ QR thất bại (${v.code})`,
             }, nowIso);
+            throw new ApiError(
+              v.status,
+              v.code,
+              v.message,
+              v.retryAfterSec ? { retryAfterSec: v.retryAfterSec } : {},
+              v.retryAfterSec ? { 'Retry-After': String(v.retryAfterSec) } : {}
+            );
+          }
+          staffRow = v.staffRow;
+          safeStaff = v.staff;
+          db.resetStaffLoginFailures(staffRow.id, nowIso);
+        } else {
+          if (!staffCode || !pin) {
+            throw new ApiError(400, 'INVALID_CREDENTIALS', 'Vui lòng quét thẻ QR nhân viên hoặc nhập mã nhân viên và PIN cá nhân');
+          }
+          if (staffCode.length > 24 || !/^[A-Z0-9_-]{2,24}$/.test(staffCode)) {
+            clockIpLimiter.recordFailure(auth.ip);
+            throw new ApiError(401, 'INVALID_CREDENTIALS', 'Mã nhân viên hoặc PIN chấm công không chính xác');
+          }
+          const acctKey = `${auth.ip}:${staffCode}`;
+          const acctChk = loginAcctLimiter.check(acctKey);
+          if (!acctChk.allowed) {
             throw new ApiError(
               423,
               'ACCOUNT_LOCKED',
-              `Nhập sai PIN 5 lần — tài khoản ${staffCode} bị tạm khóa 5 phút.`,
-              { retryAfterSec: 300, attemptsLeft: 0 },
-              { 'Retry-After': '300' }
+              `Tài khoản ${staffCode} đang bị tạm khóa. Vui lòng thử lại sau ${acctChk.retryAfterSec} giây.`,
+              { retryAfterSec: acctChk.retryAfterSec },
+              { 'Retry-After': String(acctChk.retryAfterSec) }
             );
           }
-          throw new ApiError(401, 'INVALID_CREDENTIALS', 'Mã nhân viên hoặc PIN chấm công không chính xác');
+          staffRow = db.getStaffAuthByCode(staffCode);
+          if (!staffRow || Number(staffRow.active) !== 1) {
+            clockIpLimiter.recordFailure(auth.ip);
+            loginAcctLimiter.recordFailure(acctKey);
+            throw new ApiError(401, 'INVALID_CREDENTIALS', 'Mã nhân viên hoặc PIN chấm công không chính xác');
+          }
+          if (staffRow.locked_until && Date.parse(staffRow.locked_until) > Date.now()) {
+            const retryAfterSec = Math.max(1, Math.ceil((Date.parse(staffRow.locked_until) - Date.now()) / 1000));
+            throw new ApiError(
+              423,
+              'ACCOUNT_LOCKED',
+              `Tài khoản ${staffCode} đang bị tạm khóa. Vui lòng thử lại sau ${retryAfterSec} giây.`,
+              { retryAfterSec },
+              { 'Retry-After': String(retryAfterSec) }
+            );
+          }
+          const pinOk = isValidPin(pin) && (await verifyPinAsync(pin, staffRow.pin_hash, staffRow.pin_salt));
+          if (!pinOk) {
+            clockIpLimiter.recordFailure(auth.ip);
+            loginAcctLimiter.recordFailure(acctKey);
+            const failState = db.recordStaffLoginFailure(staffRow.id, { maxAttempts: 5, lockMs: 5 * 60 * 1000, nowIso });
+            if (failState && failState.locked) {
+              auditForReq(req, {
+                _staff: { id: staffRow.id, staff_code: staffRow.staff_code, name: staffRow.name, role: staffRow.role },
+                action: 'auth.lockout',
+                entity_type: 'staff',
+                entity_id: String(staffRow.id),
+                detail: 'Khóa tạm 5 phút do nhập sai PIN chấm công 5 lần liên tiếp',
+              }, nowIso);
+              throw new ApiError(
+                423,
+                'ACCOUNT_LOCKED',
+                `Nhập sai PIN 5 lần — tài khoản ${staffCode} bị tạm khóa 5 phút.`,
+                { retryAfterSec: 300, attemptsLeft: 0 },
+                { 'Retry-After': '300' }
+              );
+            }
+            throw new ApiError(401, 'INVALID_CREDENTIALS', 'Mã nhân viên hoặc PIN chấm công không chính xác');
+          }
+          // Reset only per-account failures; NEVER reset clockIpLimiter on another account's success (BE-004)!
+          loginAcctLimiter.reset(acctKey);
+          db.resetStaffLoginFailures(staffRow.id, nowIso);
+          safeStaff = db.getStaffById(staffRow.id);
         }
-        // Reset only per-account failures; NEVER reset clockIpLimiter on another account's success (BE-004)!
-        loginAcctLimiter.reset(acctKey);
-        db.resetStaffLoginFailures(staffRow.id, nowIso);
-        const safeStaff = db.getStaffById(staffRow.id);
+
         const { record, message } = db.tx(() => {
           const open = db.getOpenAttendanceForStaff(staffRow.id);
           if (action === 'clock_in') {
@@ -2082,7 +2833,7 @@ function createApiHandler(options = {}) {
           action: `attendance.${action}`,
           entity_type: 'attendance',
           entity_id: String(record.id),
-          detail: `${message}${note ? ` · ${note}` : ''}`,
+          detail: `${message}${rawQr ? ' · Thẻ QR' : ''}${note ? ` · ${note}` : ''}`,
         }, nowIso);
         broadcastEvents([{ type: 'attendance:updated', payload: { action, record } }]);
         sendJson(res, 200, { ok: true, record, staff: enrichStaffWithAttendance(safeStaff), message });
@@ -2091,6 +2842,747 @@ function createApiHandler(options = {}) {
 
       // Enforce RBAC gate on all remaining endpoints
       enforceRbacGate(req, method, pathname);
+
+      /* ====================================================================
+         M3: ROTATING RSA+AES-256 TABLE QR, 3H GUEST SESSIONS,
+             OWNER-ONLY EMPLOYEE QR BADGE STUDIO & LOCAL AI I18N APIS
+         ==================================================================== */
+
+      // GET /api/qr/status (public/admin — zero secrets!)
+      if (method === 'GET' && pathname === '/api/qr/status') {
+        const s = formatStoreSettings(db.getSettings());
+        const st = qrCrypto.getStatus();
+        sendJson(res, 200, {
+          ok: true,
+          mode: s.qr_security_mode,
+          tableActiveKid: st.tableActiveKid,
+          tableGraceKids: st.tableGraceKids,
+          tableRevokedCount: st.tableRevokedCount,
+          employeeActiveKid: st.employeeActiveKid,
+          lastRotatedAt: st.lastRotatedAt,
+          nextRotationAt: st.nextRotationAt,
+          rotationIntervalSec: s.qr_rotation_interval_sec,
+          rotationGraceSec: s.qr_rotation_grace_sec,
+          guestSessionTtlSec: s.qr_guest_session_ttl_sec,
+          rotation_interval_sec: s.qr_rotation_interval_sec,
+          rotation_grace_sec: s.qr_rotation_grace_sec,
+          guest_session_ttl_sec: s.qr_guest_session_ttl_sec,
+          ttl_sec: s.qr_guest_session_ttl_sec,
+        });
+        return true;
+      }
+
+      // POST /api/qr/verify (public, rate-limited — verifies rotating Table QR before party_size step)
+      if (method === 'POST' && pathname === '/api/qr/verify') {
+        const vChk = qrVerifyLimiter.check(`qr_ver:${auth.ip}`);
+        if (!vChk.allowed) {
+          throw new ApiError(429, 'RATE_LIMITED', `Quá nhiều lượt kiểm tra mã QR. Thử lại sau ${vChk.retryAfterSec}s.`, { retryAfterSec: vChk.retryAfterSec }, { 'Retry-After': String(vChk.retryAfterSec) });
+        }
+        qrVerifyLimiter.recordFailure(`qr_ver:${auth.ip}`);
+        const body = await readJsonBody(req);
+        const rawInput = typeof body.qr_token === 'string'
+          ? body.qr_token
+          : typeof body.token === 'string'
+          ? body.token
+          : typeof body.e === 'string'
+          ? body.e
+          : typeof body.url === 'string'
+          ? body.url
+          : '';
+        const rawToken = extractRawTableQrToken(rawInput);
+        if (!rawToken || rawToken.length > 1024) {
+          throw new ApiError(401, 'INVALID_QR_TOKEN', 'Mã QR bàn không hợp lệ');
+        }
+        const unsealed = qrCrypto.unsealTableQr(rawToken);
+        if (!unsealed || !unsealed.ok) {
+          const errCode = unsealed && unsealed.code === 'QR_TOKEN_EXPIRED' ? 'QR_TOKEN_EXPIRED' : 'INVALID_QR_TOKEN';
+          throw new ApiError(
+            401,
+            errCode,
+            errCode === 'QR_TOKEN_EXPIRED'
+              ? 'Mã QR bàn đã hết hạn hoặc đã xoay khóa — vui lòng quét lại mã QR mới trên bàn'
+              : 'Mã QR bàn không hợp lệ hoặc bị giả mạo'
+          );
+        }
+        const table = db.findTableByCode(unsealed.tableCode);
+        if (!table) {
+          throw new ApiError(404, 'TABLE_NOT_FOUND', 'Bàn không tồn tại hoặc đã ngừng phục vụ');
+        }
+        if (Number(unsealed.rotEpoch) !== Math.max(1, Number(table.qr_token_version) || 1)) {
+          throw new ApiError(401, 'QR_TOKEN_EXPIRED', 'Mã QR bàn đã được cấp mới — vui lòng quét mã mới trên bàn');
+        }
+        assertTableCodeHintsMatch(table.code, { body, url, rawInput });
+        const sessions = db.listGuestSessionsByTable(table.code);
+        const partySize = sessions.length > 0 ? Math.max(...sessions.map((s) => Number(s.party_size) || 1)) : 0;
+        sendJson(res, 200, {
+          ok: true,
+          valid: true,
+          table_code: table.code,
+          table_name: table.name,
+          zone: table.zone,
+          seats: table.seats,
+          kid: unsealed.kid,
+          exp_sec: unsealed.expSec,
+          has_active_session: sessions.length > 0,
+          party_size: partySize,
+          requires_party_size: true,
+        });
+        return true;
+      }
+
+      // POST /api/qr/enter (public, rate-limited — verifies Table QR + mandatory integer party_size 1..30 -> 3h guest session)
+      if (method === 'POST' && pathname === '/api/qr/enter') {
+        const s = formatStoreSettings(db.getSettings());
+        enforcePanicLockdown(s);
+        const eChk = qrEnterLimiter.check(`qr_ent:${auth.ip}`);
+        if (!eChk.allowed) {
+          throw new ApiError(429, 'RATE_LIMITED', `Quá nhiều lượt vào bàn. Thử lại sau ${eChk.retryAfterSec}s.`, { retryAfterSec: eChk.retryAfterSec }, { 'Retry-After': String(eChk.retryAfterSec) });
+        }
+        qrEnterLimiter.recordFailure(`qr_ent:${auth.ip}`);
+        const body = await readJsonBody(req);
+        checkHoneypot(body, req, String(body.table_code || ''));
+
+        const rawInput = typeof body.qr_token === 'string'
+          ? body.qr_token
+          : typeof body.token === 'string'
+          ? body.token
+          : typeof body.e === 'string'
+          ? body.e
+          : typeof body.url === 'string'
+          ? body.url
+          : '';
+        const rawToken = extractRawTableQrToken(rawInput);
+        if (!rawToken || rawToken.length > 1024) {
+          throw new ApiError(401, 'INVALID_QR_TOKEN', 'Mã QR bàn không hợp lệ');
+        }
+        const unsealed = qrCrypto.unsealTableQr(rawToken);
+        if (!unsealed || !unsealed.ok) {
+          const errCode = unsealed && unsealed.code === 'QR_TOKEN_EXPIRED' ? 'QR_TOKEN_EXPIRED' : 'INVALID_QR_TOKEN';
+          throw new ApiError(
+            401,
+            errCode,
+            errCode === 'QR_TOKEN_EXPIRED'
+              ? 'Mã QR bàn đã hết hạn hoặc đã xoay khóa — vui lòng quét lại mã QR mới trên bàn'
+              : 'Mã QR bàn không hợp lệ hoặc bị giả mạo'
+          );
+        }
+        const table = db.findTableByCode(unsealed.tableCode);
+        if (!table) {
+          throw new ApiError(404, 'TABLE_NOT_FOUND', 'Bàn không tồn tại hoặc đã ngừng phục vụ');
+        }
+        if (Number(unsealed.rotEpoch) !== Math.max(1, Number(table.qr_token_version) || 1)) {
+          throw new ApiError(401, 'QR_TOKEN_EXPIRED', 'Mã QR bàn đã được cấp mới — vui lòng quét mã mới trên bàn');
+        }
+        assertTableCodeHintsMatch(table.code, { body, url, rawInput });
+
+        const partySize = parseStrictPartySize(body.party_size, 30);
+        if (!Number.isFinite(partySize)) {
+          throw new ApiError(400, 'INVALID_PARTY_SIZE', 'Vui lòng chọn số lượng khách hợp lệ (1–30 người)');
+        }
+
+        const rawGuestToken = generateSessionToken();
+        const guestTokenHash = hashToken(rawGuestToken);
+        const ttlSec = Math.max(60, Math.min(86400, Math.round(Number(s.qr_guest_session_ttl_sec) || DEFAULT_GUEST_SESSION_MAX_AGE_SEC)));
+        const guestName = String(body.guest_name || '').trim().replace(/[<>]/g, '').slice(0, 32) || 'Khách';
+        const nowIso = new Date().toISOString();
+
+        const { created, tablePublic } = db.tx(() => {
+          const existing = db.listGuestSessionsByTable(table.code);
+          const openOrd = db.getOpenOrderByTableId(table.id);
+          const sess = db.insertGuestSession({
+            table_code: table.code,
+            order_id: openOrd ? openOrd.id : null,
+            party_size: partySize,
+            guest_token_hash: guestTokenHash,
+            guest_name: guestName,
+            role: existing.length === 0 ? 'host' : 'member',
+            ttl_sec: ttlSec,
+            qr_kid: unsealed.kid,
+          }, nowIso);
+          if (table.status === 'empty' || Number(table.guest_count) <= 0) {
+            db.updateTable(table.id, { guest_count: partySize }, nowIso);
+          }
+          if (openOrd && Number(openOrd.guest_count) <= 0) {
+            db.updateOrder(openOrd.id, { guest_count: partySize, updated_at: nowIso });
+          }
+          const refreshed = db.getTableSummaryById(table.id) || table;
+          return { created: sess, tablePublic: toPublicTable(refreshed) };
+        });
+
+        const safeSession = {
+          id: created.id,
+          table_code: created.table_code,
+          order_id: created.order_id,
+          party_size: created.party_size,
+          guest_name: created.guest_name,
+          role: created.role,
+          created_at: created.created_at,
+          expires_at: created.expires_at,
+          qr_kid: created.qr_kid,
+        };
+        const cookieStr = buildGuestSessionCookie(rawGuestToken, {
+          maxAgeSec: ttlSec,
+          isSecure: isRequestHttps(req),
+        });
+        sendJson(
+          res,
+          201,
+          {
+            ok: true,
+            guest_session_token: rawGuestToken,
+            token: rawGuestToken,
+            session: safeSession,
+            table: tablePublic,
+            expires_at: created.expires_at,
+            ttl_sec: ttlSec,
+            remaining_sec: ttlSec,
+          },
+          { 'Set-Cookie': cookieStr }
+        );
+        return true;
+      }
+
+      // GET /api/qr/my-session (public — verifies 3-hour guest session cookie or X-HV-Guest-Session header)
+      if (method === 'GET' && pathname === '/api/qr/my-session') {
+        const gs = resolveGuestSession(req, { touch: true });
+        if (!gs.present) {
+          throw new ApiError(401, 'GUEST_SESSION_REQUIRED', 'Chưa có phiên bàn — vui lòng quét mã QR tại bàn');
+        }
+        if (!gs.ok) {
+          throw new ApiError(
+            401,
+            'GUEST_SESSION_EXPIRED',
+            'Phiên bàn đã hết hạn (quá 3 tiếng) — vui lòng quét lại mã QR tại bàn',
+            {},
+            { 'Set-Cookie': buildClearGuestSessionCookie({ isSecure: isRequestHttps(req) }) }
+          );
+        }
+        const table = db.findTableByCode(gs.session.table_code);
+        const openRaw = table ? db.getOpenOrderByTableId(table.id) : null;
+        const order = openRaw ? db.getHydratedOrder(openRaw.id) : null;
+        const s = formatStoreSettings(db.getSettings());
+        const safeSession = {
+          id: gs.session.id,
+          table_code: gs.session.table_code,
+          order_id: gs.session.order_id,
+          party_size: gs.session.party_size,
+          guest_name: gs.session.guest_name,
+          role: gs.session.role,
+          created_at: gs.session.created_at,
+          expires_at: gs.session.expires_at,
+          last_seen_at: gs.session.last_seen_at,
+          qr_kid: gs.session.qr_kid,
+        };
+        sendJson(res, 200, {
+          ok: true,
+          session: safeSession,
+          table: table ? toPublicTable(db.getTableSummaryById(table.id) || table) : null,
+          order,
+          expires_at: gs.session.expires_at,
+          remaining_sec: gs.remaining_sec,
+          ttl_sec: s.qr_guest_session_ttl_sec,
+        });
+        return true;
+      }
+
+      // POST /api/admin/qr-keys/rotate (auth: admin:tables | admin:settings | owner)
+      if (method === 'POST' && pathname === '/api/admin/qr-keys/rotate') {
+        requireAnyPermission(req, ['admin:tables', 'admin:settings']);
+        const body = await readJsonBody(req);
+        const s = formatStoreSettings(db.getSettings());
+        const revokeGrace = body.revoke_grace === true;
+        const graceSec = revokeGrace
+          ? 0
+          : body.grace_sec !== undefined && Number.isFinite(toFiniteNumber(body.grace_sec))
+          ? Math.max(0, Math.min(1800, Math.round(toFiniteNumber(body.grace_sec))))
+          : s.qr_rotation_grace_sec;
+        const rotated = qrCrypto.rotateTableQrKeys({ graceSec, force: revokeGrace });
+        if (revokeGrace) {
+          qrCrypto.revokeGraceKeys();
+        }
+        const nowIso = new Date().toISOString();
+        const status = qrCrypto.getStatus();
+        auditForReq(req, {
+          action: 'qr.keys_rotated',
+          entity_type: 'qr_key_ring',
+          entity_id: String(rotated.activeKid),
+          detail: `Xoay khóa RSA mã QR bàn sang kid=${rotated.activeKid} (trước: ${rotated.previousKid ?? 'none'}, revoke_grace=${revokeGrace ? 'có' : 'không'})`,
+        }, nowIso);
+        const rawTables = db.getTablesWithSummary();
+        const staffTables = attachTablesQr(rawTables, req);
+        broadcastEvents([
+          {
+            type: 'tables:updated',
+            payload: { action: 'keys_rotated', tables: staffTables },
+            publicPayload: { action: 'keys_rotated', tables: rawTables.map(toPublicTable) },
+          },
+          {
+            type: 'qr:keys_rotated',
+            payload: {
+              activeKid: rotated.activeKid,
+              previousKid: rotated.previousKid,
+              graceUntil: rotated.graceUntil,
+              rotatedAt: rotated.rotatedAt,
+              active_kid: rotated.activeKid,
+              previous_kid: rotated.previousKid,
+              grace_until: rotated.graceUntil,
+              rotated_at: rotated.rotatedAt,
+              status,
+            },
+            options: { staffOnly: true },
+          },
+        ]);
+        sendJson(res, 200, {
+          ok: true,
+          activeKid: rotated.activeKid,
+          previousKid: rotated.previousKid,
+          graceUntil: rotated.graceUntil,
+          rotatedAt: rotated.rotatedAt,
+          status,
+        });
+        return true;
+      }
+
+      // GET /api/admin/staff-badges (OWNER ONLY -> 403 OWNER_ONLY)
+      if (method === 'GET' && pathname === '/api/admin/staff-badges') {
+        requireOwner(req, 'Chỉ Chủ quán (owner) mới được truy cập Xưởng thẻ QR nhân viên');
+        const allStaff = db.listStaff().items;
+        const items = allStaff.map((s) => {
+          const display = getOrSealStaffBadgeDisplay(s);
+          return {
+            id: s.id,
+            staff_id: s.id,
+            staff_code: s.staff_code,
+            name: s.name,
+            role: s.role,
+            active: s.active,
+            shift: s.shift,
+            is_owner: Boolean(s.is_owner),
+            has_badge: Boolean(s.has_badge && display),
+            badge_id: s.badge_id || null,
+            badge_version: Math.max(1, Number(s.badge_version) || 1),
+            badge_issued_at: s.badge_issued_at || null,
+            badge_revoked_at: s.badge_revoked_at || null,
+            badge_issued_by: s.badge_issued_by || null,
+            permissions: s.permissions || [],
+            effective_permissions: s.effective_permissions || s.permissions || [],
+            custom_permissions: s.custom_permissions || {},
+            permissions_count: (s.permissions || []).length,
+            base45Token: display ? display.base45Token : null,
+            base45_token: display ? display.base45Token : null,
+            token: display ? display.token : null,
+            svg: display ? display.svg : null,
+            qr_svg: display ? display.svg : null,
+            badge: display
+              ? {
+                  staff_id: s.id,
+                  staff_code: s.staff_code,
+                  badge_id: s.badge_id,
+                  badge_version: Math.max(1, Number(s.badge_version) || 1),
+                  issued_at: s.badge_issued_at || null,
+                  badge_issued_at: s.badge_issued_at || null,
+                  kid: display.kid,
+                  base45Token: display.base45Token,
+                  base45_token: display.base45Token,
+                  token: display.token,
+                  svg: display.svg,
+                  qr_svg: display.svg,
+                }
+              : null,
+          };
+        });
+        sendJson(res, 200, {
+          ok: true,
+          items,
+          staff: items,
+          badges: items,
+          qr_status: qrCrypto.getStatus(),
+        });
+        return true;
+      }
+
+      // POST /api/admin/staff/:id/badge/issue (OWNER ONLY -> 403 OWNER_ONLY)
+      m = /^\/api\/admin\/staff\/([^/]+)\/badge\/issue$/.exec(pathname);
+      if (method === 'POST' && m) {
+        const owner = requireOwner(req, 'Chỉ Chủ quán (owner) mới được cấp thẻ QR nhân viên');
+        const staffId = parseEntityId(m[1], 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
+        const body = await readJsonBody(req);
+        const rotate = body.rotate === true;
+        const nowIso = new Date().toISOString();
+        const existing = db.getStaffById(staffId);
+        if (!existing) {
+          throw new ApiError(404, 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
+        }
+        const hadPriorBadge = Boolean(existing.badge_id);
+        const shouldRevoke = rotate || hadPriorBadge;
+        const isSelf = staffId === owner.id;
+        const updated = db.issueStaffBadge(staffId, {
+          issuedBy: `${owner.staff_code} · ${owner.name}`,
+          rotate,
+          revokeSessions: shouldRevoke && !isSelf,
+          nowIso,
+        });
+        if (!updated) {
+          throw new ApiError(404, 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
+        }
+        if (shouldRevoke && isSelf && typeof db.revokeOtherSessionsForStaff === 'function') {
+          db.revokeOtherSessionsForStaff(staffId, auth.tokenHash, nowIso);
+        }
+        clearBadgeDisplayCacheForStaff(staffId);
+        const sealed = qrCrypto.sealEmployeeBadge({
+          staffId: updated.id,
+          badgeVersion: Math.max(1, Number(updated.badge_version) || 1),
+          badgeId: updated.badge_id,
+        });
+        const svg = qr.toSVG(sealed.base45Token, { ecc: 'M', size: 320 });
+        const st = qrCrypto.getStatus();
+        badgeDisplayCache.set(
+          `${updated.id}:${updated.badge_version}:${updated.badge_id}:${st.employeeActiveKid || 0}`,
+          {
+            base45Token: sealed.base45Token,
+            base45_token: sealed.base45Token,
+            token: sealed.token,
+            kid: sealed.kid,
+            svg,
+            qr_svg: svg,
+          }
+        );
+        auditForReq(req, {
+          action: 'staff.badge_issued',
+          entity_type: 'staff',
+          entity_id: String(staffId),
+          detail: `${shouldRevoke ? 'Cấp mới (xoay)' : 'Cấp'} thẻ QR cho ${updated.staff_code} · ${updated.name} (v${updated.badge_version})`,
+        }, nowIso);
+        if (shouldRevoke && typeof wsHub.disconnectByStaffId === 'function') {
+          wsHub.disconnectByStaffId(staffId, {
+            keepTokenHash: isSelf ? auth.tokenHash : '',
+            payload: { scope: 'badge_reissued', staff_id: staffId },
+          });
+        }
+        broadcastEvents([
+          { type: 'staff:updated', payload: { action: 'badge_issued', item: updated }, options: { staffOnly: true } },
+        ]);
+        const badgePayload = {
+          staff_id: updated.id,
+          staff_code: updated.staff_code,
+          badge_id: updated.badge_id,
+          badge_version: updated.badge_version,
+          issued_at: updated.badge_issued_at,
+          badge_issued_at: updated.badge_issued_at,
+          kid: sealed.kid,
+          base45Token: sealed.base45Token,
+          base45_token: sealed.base45Token,
+          token: sealed.token,
+          svg,
+          qr_svg: svg,
+        };
+        sendJson(res, 201, {
+          ok: true,
+          staff: updated,
+          badge: badgePayload,
+          base45Token: sealed.base45Token,
+          base45_token: sealed.base45Token,
+          token: sealed.token,
+          svg,
+          qr_svg: svg,
+        });
+        return true;
+      }
+
+      // POST /api/admin/staff/:id/badge/revoke (OWNER ONLY -> 403 OWNER_ONLY, disconnects WS 4401)
+      m = /^\/api\/admin\/staff\/([^/]+)\/badge\/revoke$/.exec(pathname);
+      if (method === 'POST' && m) {
+        const owner = requireOwner(req, 'Chỉ Chủ quán (owner) mới được thu hồi thẻ QR nhân viên');
+        const staffId = parseEntityId(m[1], 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
+        const nowIso = new Date().toISOString();
+        const revoked = db.revokeStaffBadge(staffId, {
+          revokedBy: `${owner.staff_code} · ${owner.name}`,
+          revokeSessions: true,
+          nowIso,
+        });
+        if (!revoked) {
+          throw new ApiError(404, 'STAFF_NOT_FOUND', 'Không tìm thấy nhân viên');
+        }
+        clearBadgeDisplayCacheForStaff(staffId);
+        auditForReq(req, {
+          action: 'staff.badge_revoked',
+          entity_type: 'staff',
+          entity_id: String(staffId),
+          detail: `Thu hồi thẻ QR và ${revoked.revoked_sessions || 0} phiên của ${revoked.staff_code} · ${revoked.name}`,
+        }, nowIso);
+        if (typeof wsHub.disconnectByStaffId === 'function') {
+          wsHub.disconnectByStaffId(staffId, {
+            payload: { scope: 'badge_revoked', staff_id: staffId },
+          });
+        }
+        broadcastEvents([
+          { type: 'staff:updated', payload: { action: 'badge_revoked', item: revoked }, options: { staffOnly: true } },
+        ]);
+        sendJson(res, 200, {
+          ok: true,
+          staff: revoked,
+          revoked_sessions: revoked.revoked_sessions || 0,
+        });
+        return true;
+      }
+
+      // GET /api/i18n/config (public)
+      if (method === 'GET' && pathname === '/api/i18n/config') {
+        const rawSettings = db.getSettings();
+        const langCfg = buildLanguageConfig(rawSettings);
+        const aiSt = aiTranslator.getStatus();
+        sendJson(res, 200, {
+          ok: true,
+          ...langCfg,
+          lang_meta: i18nPack.LANG_META || {},
+          ai_status: {
+            available: aiSt.available,
+            activeEngine: aiSt.activeEngine,
+            localLlmReachable: aiSt.localLlmReachable,
+            supportedLangs: aiSt.supportedLangs,
+            cacheCount: aiSt.cacheCount,
+            glossaryVersion: aiSt.glossaryVersion,
+            zeroExternalApi: true,
+          },
+        });
+        return true;
+      }
+
+      // GET /api/i18n/bundle/:lang (public)
+      m = /^\/api\/i18n\/bundle\/([^/]+)$/.exec(pathname);
+      if (method === 'GET' && m) {
+        let lang;
+        try {
+          lang = decodeURIComponent(m[1]).trim().toLowerCase();
+        } catch (_) {
+          throw new ApiError(400, 'INVALID_LOCALE', 'Mã ngôn ngữ không hợp lệ');
+        }
+        if (!VALID_LANGS.has(lang)) {
+          throw new ApiError(400, 'INVALID_LOCALE', 'Ngôn ngữ không được hỗ trợ (chỉ hỗ trợ vi, en, zh, ja, ko)');
+        }
+        const menuItems = db.listMenuItems({ includeInactive: false });
+        const rawBundle = await aiTranslator.getBundle(lang, {
+          menuItems,
+          modifiers: Modifiers.ALL_MODIFIERS || [],
+        });
+        const bundle = { ...rawBundle, menuById: { ...(rawBundle.menuById || {}) } };
+        const staticMenuItems = (i18nPack && i18nPack.MENU_TRANSLATIONS && i18nPack.MENU_TRANSLATIONS.items) || {};
+        for (let i = 0; i < menuItems.length; i++) {
+          const item = menuItems[i];
+          if (!item || !item.id) continue;
+          const liveName = String(item.name || '');
+          const liveDesc = String(item.description || '');
+          const livePortion = String(item.portion || '');
+          if (lang === 'vi') {
+            bundle.menuById[item.id] = {
+              name: liveName,
+              description: liveDesc,
+              portion: livePortion,
+            };
+            continue;
+          }
+          const staticEntry = staticMenuItems[item.id];
+          const staticVi = staticEntry && staticEntry.vi ? staticEntry.vi : null;
+          if (!staticVi) continue;
+          const nameChanged = liveName !== String(staticVi.name || '');
+          const descChanged = liveDesc !== String(staticVi.description || '');
+          const portionChanged = livePortion !== String(staticVi.portion || '');
+          if (!nameChanged && !descChanged && !portionChanged) continue;
+          const base = bundle.menuById[item.id]
+            ? { ...bundle.menuById[item.id] }
+            : { name: liveName, description: liveDesc, portion: livePortion };
+          const [nameRes, descRes, portRes] = await Promise.all([
+            nameChanged && liveName
+              ? aiTranslator.translateText({ text: liveName, src: 'vi', tgt: lang, context: 'menu_name' })
+              : null,
+            descChanged && liveDesc
+              ? aiTranslator.translateText({ text: liveDesc, src: 'vi', tgt: lang, context: 'menu_desc' })
+              : null,
+            portionChanged && livePortion
+              ? aiTranslator.translateText({ text: livePortion, src: 'vi', tgt: lang, context: 'menu_portion' })
+              : null,
+          ]);
+          if (nameChanged) base.name = nameRes ? nameRes.translated : liveName;
+          if (descChanged) base.description = descRes ? descRes.translated : liveDesc;
+          if (portionChanged) base.portion = portRes ? portRes.translated : livePortion;
+          bundle.menuById[item.id] = base;
+        }
+        sendJson(res, 200, { ok: true, ...bundle });
+        return true;
+      }
+
+      // POST /api/i18n/translate (public, rate-limited)
+      if (method === 'POST' && pathname === '/api/i18n/translate') {
+        const tChk = i18nTranslateLimiter.check(`i18n:${auth.ip}`);
+        if (!tChk.allowed) {
+          throw new ApiError(429, 'RATE_LIMITED', `Quá nhiều lượt dịch. Vui lòng thử lại sau ${tChk.retryAfterSec}s.`, { retryAfterSec: tChk.retryAfterSec }, { 'Retry-After': String(tChk.retryAfterSec) });
+        }
+        i18nTranslateLimiter.recordFailure(`i18n:${auth.ip}`);
+        const body = await readJsonBody(req);
+        if (typeof body.text !== 'string' || !body.text.trim()) {
+          throw new ApiError(400, 'INVALID_TEXT', 'Nội dung cần dịch không được để trống');
+        }
+        if (Buffer.byteLength(body.text, 'utf8') > 4096 || body.text.length > 4096) {
+          throw new ApiError(400, 'TEXT_TOO_LONG', 'Nội dung dịch vượt quá giới hạn 4096 byte');
+        }
+        const src = String(body.src || 'vi').trim().toLowerCase();
+        const tgt = String(body.tgt || '').trim().toLowerCase();
+        if (!VALID_LANGS.has(src) || !VALID_LANGS.has(tgt)) {
+          throw new ApiError(400, 'INVALID_LOCALE', 'Ngôn ngữ nguồn hoặc đích không hợp lệ (chỉ hỗ trợ vi, en, zh, ja, ko)');
+        }
+        const context = String(body.context || 'general').trim().slice(0, 64) || 'general';
+        const canForceRefresh = Boolean(
+          auth.authenticated &&
+          auth.staff &&
+          (staffCan(auth.staff, 'admin:settings') || staffCan(auth.staff, 'admin:menu'))
+        );
+        let result;
+        try {
+          result = await aiTranslator.translateText({
+            text: body.text,
+            src,
+            tgt,
+            context,
+            forceRefresh: canForceRefresh && Boolean(body.forceRefresh),
+          });
+        } catch (trErr) {
+          if (trErr && (trErr.code === 'INVALID_LOCALE' || trErr.code === 'TEXT_TOO_LONG')) {
+            throw new ApiError(400, trErr.code, trErr.message);
+          }
+          throw trErr;
+        }
+        sendJson(res, 200, { ok: true, ...result });
+        return true;
+      }
+
+      // PUT /api/admin/settings/language (auth: admin:settings or owner)
+      if (method === 'PUT' && pathname === '/api/admin/settings/language') {
+        requirePermission(req, 'admin:settings');
+        const body = await readJsonBody(req);
+        const patch = {};
+        const rawGlobal = body.lang_global !== undefined ? body.lang_global : body.global_lang;
+        if (rawGlobal !== undefined) {
+          const gl = String(rawGlobal ?? '').trim().toLowerCase();
+          if (!VALID_LANGS.has(gl)) {
+            throw new ApiError(400, 'INVALID_LOCALE', 'Ngôn ngữ mặc định toàn hệ thống không hợp lệ (vi, en, zh, ja, ko)');
+          }
+          patch.lang_global = gl;
+        }
+        if (body.screens !== undefined) {
+          if (!body.screens || typeof body.screens !== 'object' || Array.isArray(body.screens)) {
+            throw new ApiError(400, 'INVALID_LOCALE', 'Trường screens phải là một đối tượng cấu hình ngôn ngữ');
+          }
+          for (let i = 0; i < SCREEN_LANG_KEYS.length; i++) {
+            const [screen, key] = SCREEN_LANG_KEYS[i];
+            if (body.screens[screen] !== undefined) {
+              const sv = String(body.screens[screen] ?? '').trim().toLowerCase();
+              if (!VALID_SCREEN_LANGS.has(sv)) {
+                throw new ApiError(400, 'INVALID_LOCALE', `Ngôn ngữ cho màn hình "${screen}" không hợp lệ`);
+              }
+              patch[key] = sv;
+            }
+          }
+        }
+        for (let i = 0; i < SCREEN_LANG_KEYS.length; i++) {
+          const [screen, key] = SCREEN_LANG_KEYS[i];
+          if (body[key] !== undefined) {
+            const sv = String(body[key] ?? '').trim().toLowerCase();
+            if (!VALID_SCREEN_LANGS.has(sv)) {
+              throw new ApiError(400, 'INVALID_LOCALE', `Ngôn ngữ cho màn hình "${screen}" không hợp lệ`);
+            }
+            patch[key] = sv;
+          }
+        }
+
+        const nowIso = new Date().toISOString();
+        const rawUpdated = db.tx(() => {
+          const upd = db.updateSettings(patch, nowIso);
+          auditForReq(req, {
+            action: 'settings.language_updated',
+            entity_type: 'settings',
+            entity_id: 'language',
+            detail: `Cập nhật cài đặt ngôn ngữ hệ thống (${Object.keys(patch).join(', ') || 'không đổi'})`,
+          }, nowIso);
+          return upd;
+        });
+        const formatted = formatStoreSettings(rawUpdated);
+        const langCfg = buildLanguageConfig(rawUpdated);
+        const net = buildNetworkInfo({ settings: rawUpdated, port: getPort(), req });
+        broadcastEvents([
+          {
+            type: 'settings:language_updated',
+            payload: langCfg,
+            options: { staffOnly: false },
+          },
+          {
+            type: 'settings:updated',
+            payload: { settings: formatted, network: net, effectiveQrBaseUrl: net.effectiveQrBaseUrl },
+            publicPayload: { settings: toPublicSettings(formatted), effectiveQrBaseUrl: net.effectiveQrBaseUrl },
+          },
+        ]);
+        sendJson(res, 200, { ok: true, ...langCfg, settings: formatted });
+        return true;
+      }
+
+      // POST /api/admin/i18n/translate-all (auth: admin:settings | admin:menu | owner)
+      if (method === 'POST' && pathname === '/api/admin/i18n/translate-all') {
+        requireAnyPermission(req, ['admin:settings', 'admin:menu']);
+        const body = await readJsonBody(req);
+        let langs = ['en', 'zh', 'ja', 'ko'];
+        if (body.langs !== undefined) {
+          if (!Array.isArray(body.langs) || body.langs.length === 0) {
+            throw new ApiError(400, 'INVALID_LOCALE', 'Danh sách ngôn ngữ cần dịch không hợp lệ');
+          }
+          langs = body.langs.map((l) => String(l || '').trim().toLowerCase());
+          for (const l of langs) {
+            if (!VALID_LANGS.has(l)) {
+              throw new ApiError(400, 'INVALID_LOCALE', `Ngôn ngữ "${l}" không được hỗ trợ`);
+            }
+          }
+        }
+        const menuItems = db.listMenuItems({ includeInactive: false });
+        const result = await aiTranslator.translateMenuCatalog({
+          menuItems,
+          modifiers: Modifiers.ALL_MODIFIERS || [],
+          langs,
+          forceRefresh: Boolean(body.forceRefresh),
+        });
+        const nowIso = new Date().toISOString();
+        auditForReq(req, {
+          action: 'i18n.translate_all',
+          entity_type: 'i18n',
+          entity_id: 'catalog',
+          detail: `Dịch tự động thực đơn (${result.translatedCount} mới, ${result.cachedCount} cache, engine=${result.engine})`,
+        }, nowIso);
+        broadcastEvents([
+          {
+            type: 'i18n:updated',
+            payload: { action: 'translate_all', ...result },
+            options: { staffOnly: false },
+          },
+        ]);
+        sendJson(res, 200, { ok: true, ...result, result });
+        return true;
+      }
+
+      // GET /api/admin/i18n/status (auth: admin:settings | view:admin | owner)
+      if (method === 'GET' && pathname === '/api/admin/i18n/status') {
+        requireAnyPermission(req, ['admin:settings', 'view:admin']);
+        if (url.searchParams.get('probe') === '1' && typeof aiTranslator.probeLocalLlm === 'function') {
+          await aiTranslator.probeLocalLlm();
+        }
+        const st = aiTranslator.getStatus();
+        const stats = typeof db.getTranslationStats === 'function'
+          ? db.getTranslationStats()
+          : { total: st.cacheCount, byLang: {}, byEngine: {}, byContext: {}, lastUpdatedAt: null };
+        sendJson(res, 200, {
+          ok: true,
+          status: { ...st, stats },
+          ...st,
+          stats,
+        });
+        return true;
+      }
 
       /* ====================================================================
          WAVE-8: OWNER PERMISSIONS MATRIX & PER-STAFF CUSTOM OVERRIDES
@@ -2435,8 +3927,9 @@ function createApiHandler(options = {}) {
       if (method === 'GET' && pathname === '/api/bootstrap') {
         const clock = getBusinessClock(new Date());
         const rawSettings = db.getSettings();
+        const formattedSettings = formatStoreSettings(rawSettings);
         const safeSettings = auth.authenticated
-          ? formatStoreSettings(rawSettings)
+          ? formattedSettings
           : toPublicSettings(rawSettings);
         const networkRaw = buildNetworkInfo({ settings: rawSettings, port: getPort(), req });
         const network = auth.authenticated
@@ -2449,7 +3942,7 @@ function createApiHandler(options = {}) {
           url.searchParams.get('include_inactive_menu') === '1';
         const rawTables = db.getTablesWithSummary();
         const tables = auth.authenticated && auth.staff && hasRole(auth.staff.role, ['cashier', 'manager'])
-          ? rawTables.map((t) => attachTableQr(t, networkRaw.effectiveQrBaseUrl))
+          ? rawTables.map((t) => attachTableQr(t, networkRaw.effectiveQrBaseUrl, formattedSettings))
           : auth.authenticated
           ? rawTables.map(({ qr_token_version: _qv, ...rest }) => rest)
           : rawTables.map(toPublicTable);
@@ -2458,6 +3951,7 @@ function createApiHandler(options = {}) {
           serverTime: clock.iso,
           businessDate: clock.business_date,
           settings: safeSettings,
+          i18n: buildLanguageConfig(rawSettings),
           network,
           menu: db.listMenuItems({ includeInactive }),
           tables,
@@ -2633,10 +4127,65 @@ function createApiHandler(options = {}) {
 
         if (body.qr_security_mode !== undefined) {
           const qm = String(body.qr_security_mode).trim();
-          if (!['signed', 'approval_queue', 'open_demo'].includes(qm)) {
+          if (!['rsa_aes256', 'signed', 'approval_queue', 'open_demo'].includes(qm)) {
             throw new ApiError(400, 'INVALID_QR_MODE', 'Chế độ bảo mật QR không hợp lệ');
           }
           patch.qr_security_mode = qm;
+        }
+        if (body.qr_rotation_interval_sec !== undefined) {
+          const ri = Math.round(toFiniteNumber(body.qr_rotation_interval_sec));
+          if (!Number.isFinite(ri) || ri < 60 || ri > 3600) {
+            throw new ApiError(400, 'INVALID_QR_ROTATION', 'Chu kỳ xoay khóa QR phải từ 60 đến 3600 giây');
+          }
+          patch.qr_rotation_interval_sec = String(ri);
+        }
+        if (body.qr_rotation_grace_sec !== undefined) {
+          const rg = Math.round(toFiniteNumber(body.qr_rotation_grace_sec));
+          if (!Number.isFinite(rg) || rg < 0 || rg > 1800) {
+            throw new ApiError(400, 'INVALID_QR_ROTATION', 'Thời gian chuyển tiếp khóa QR phải từ 0 đến 1800 giây');
+          }
+          patch.qr_rotation_grace_sec = String(rg);
+        }
+        if (body.qr_guest_session_ttl_sec !== undefined) {
+          const gt = Math.round(toFiniteNumber(body.qr_guest_session_ttl_sec));
+          if (!Number.isFinite(gt) || gt < 60 || gt > 86400) {
+            throw new ApiError(400, 'INVALID_GUEST_TTL', 'Thời hạn phiên khách QR phải từ 60 đến 86400 giây');
+          }
+          patch.qr_guest_session_ttl_sec = String(gt);
+        }
+        let langChanged = false;
+        const rawLangGlobal = body.lang_global !== undefined ? body.lang_global : body.global_lang;
+        if (rawLangGlobal !== undefined) {
+          const gl = String(rawLangGlobal ?? '').trim().toLowerCase();
+          if (!VALID_LANGS.has(gl)) {
+            throw new ApiError(400, 'INVALID_LOCALE', 'Ngôn ngữ mặc định toàn hệ thống không hợp lệ');
+          }
+          patch.lang_global = gl;
+          langChanged = true;
+        }
+        if (body.screens && typeof body.screens === 'object' && !Array.isArray(body.screens)) {
+          for (let i = 0; i < SCREEN_LANG_KEYS.length; i++) {
+            const [screen, key] = SCREEN_LANG_KEYS[i];
+            if (body.screens[screen] !== undefined) {
+              const sv = String(body.screens[screen] ?? '').trim().toLowerCase();
+              if (!VALID_SCREEN_LANGS.has(sv)) {
+                throw new ApiError(400, 'INVALID_LOCALE', `Ngôn ngữ màn hình "${screen}" không hợp lệ`);
+              }
+              patch[key] = sv;
+              langChanged = true;
+            }
+          }
+        }
+        for (let i = 0; i < SCREEN_LANG_KEYS.length; i++) {
+          const [screen, key] = SCREEN_LANG_KEYS[i];
+          if (body[key] !== undefined) {
+            const sv = String(body[key] ?? '').trim().toLowerCase();
+            if (!VALID_SCREEN_LANGS.has(sv)) {
+              throw new ApiError(400, 'INVALID_LOCALE', `Ngôn ngữ màn hình "${screen}" không hợp lệ`);
+            }
+            patch[key] = sv;
+            langChanged = true;
+          }
         }
         if (body.qr_max_items !== undefined) {
           const n = Math.round(toFiniteNumber(body.qr_max_items));
@@ -2750,6 +4299,13 @@ function createApiHandler(options = {}) {
             publicPayload: { settings: toPublicSettings(settings), effectiveQrBaseUrl: network.effectiveQrBaseUrl },
           },
         ];
+        if (langChanged) {
+          events.push({
+            type: 'settings:language_updated',
+            payload: buildLanguageConfig(rawUpdated),
+            options: { staffOnly: false },
+          });
+        }
         if (patch.panic_lockdown_enabled !== undefined || patch.panic_lockdown_message !== undefined) {
           events.push({
             type: 'security:lockdown',
@@ -2762,15 +4318,28 @@ function createApiHandler(options = {}) {
         return true;
       }
 
-      // #4 GET /api/qr
+      // #4 GET /api/qr (M3: V1-V20 up to 1200 bytes + Alphanumeric auto-mode)
       if (method === 'GET' && pathname === '/api/qr') {
+        if (!auth.authenticated) {
+          const rChk = qrRenderLimiter.check(`qr_svg:${auth.ip}`);
+          if (!rChk.allowed) {
+            throw new ApiError(
+              429,
+              'RATE_LIMITED',
+              `Quá nhiều yêu cầu tạo ảnh QR. Vui lòng thử lại sau ${rChk.retryAfterSec}s.`,
+              { retryAfterSec: rChk.retryAfterSec },
+              { 'Retry-After': String(rChk.retryAfterSec) }
+            );
+          }
+          qrRenderLimiter.recordFailure(`qr_svg:${auth.ip}`);
+        }
         const text = String(url.searchParams.get('text') || '').trim();
         if (!text) {
           throw new ApiError(400, 'QR_EMPTY_TEXT', 'Nội dung mã QR không được để trống');
         }
         const byteLen = Buffer.byteLength(text, 'utf8');
-        if (byteLen > 250) {
-          throw new ApiError(400, 'QR_PAYLOAD_TOO_LARGE', 'Nội dung mã QR vượt quá giới hạn 250 byte');
+        if (byteLen > 1200) {
+          throw new ApiError(400, 'QR_PAYLOAD_TOO_LARGE', 'Nội dung mã QR vượt quá giới hạn 1200 byte');
         }
         const format = String(url.searchParams.get('format') || 'svg').toLowerCase();
         if (format !== 'svg' && format !== 'json') {
@@ -2780,6 +4349,8 @@ function createApiHandler(options = {}) {
         if (!['L', 'M', 'Q', 'H'].includes(ecc)) {
           throw new ApiError(400, 'INVALID_ECC', 'Mức sửa lỗi QR chỉ hỗ trợ L, M, Q, H');
         }
+        const rawMode = String(url.searchParams.get('mode') || 'auto').toLowerCase();
+        const mode = ['auto', 'byte', 'alphanumeric'].includes(rawMode) ? rawMode : 'auto';
         const rawSize = url.searchParams.get('size');
         const parsedSize = rawSize !== null && rawSize !== '' ? toFiniteNumber(rawSize) : 256;
         const sizeParam =
@@ -2794,12 +4365,16 @@ function createApiHandler(options = {}) {
 
         let qrData;
         try {
-          qrData = qr.encode(text, { ecc });
+          qrData = qr.encode(text, { ecc, mode });
         } catch (qrErr) {
+          const errCode =
+            qrErr && (qrErr.code === 'QR_PAYLOAD_TOO_LARGE' || /too large|exceed/i.test(String(qrErr.message || '')))
+              ? 'QR_PAYLOAD_TOO_LARGE'
+              : (qrErr && qrErr.code) || 'QR_ENCODE_ERROR';
           throw new ApiError(
             400,
-            qrErr.code || 'QR_ENCODE_ERROR',
-            qrErr.message || 'Không thể tạo mã QR cho nội dung này'
+            errCode,
+            (qrErr && qrErr.message) || 'Không thể tạo mã QR cho nội dung này'
           );
         }
 
@@ -2809,6 +4384,7 @@ function createApiHandler(options = {}) {
             text: qrData.text,
             version: qrData.version,
             ecc: qrData.ecc,
+            mode: qrData.mode || mode,
             mask: qrData.mask,
             size: qrData.size,
             modules: qrData.modules,
@@ -2875,12 +4451,18 @@ function createApiHandler(options = {}) {
             action: 'table.rotate_all_qr',
             entity_type: 'table',
             entity_id: 'all',
-            detail: `Xoay mã QR HMAC cho toàn bộ ${rot.updatedCount} bàn (vô hiệu hóa ảnh QR cũ)`,
+            detail: `Xoay mã QR cho toàn bộ ${rot.updatedCount} bàn (vô hiệu hóa ảnh QR cũ)`,
           }, nowIso);
           return rot;
         });
         const tables = attachTablesQr(result.tables, req);
-        broadcastEvents([{ type: 'tables:updated', payload: { action: 'rotated_all', tables } }]);
+        broadcastEvents([
+          {
+            type: 'tables:updated',
+            payload: { action: 'rotated_all', tables },
+            publicPayload: { action: 'rotated_all', tables: result.tables.map(toPublicTable) },
+          },
+        ]);
         sendJson(res, 200, { ok: true, updatedCount: result.updatedCount, tables });
         return true;
       }
@@ -2903,10 +4485,18 @@ function createApiHandler(options = {}) {
           return t;
         });
         const settings = db.getSettings();
+        const formattedSettings = formatStoreSettings(settings);
         const net = buildNetworkInfo({ settings, port: getPort(), req });
-        const tableWithQr = attachTableQr(updated, net.effectiveQrBaseUrl);
-        const allTables = attachTablesQr(db.getTablesWithSummary(), req);
-        broadcastEvents([{ type: 'tables:updated', payload: { action: 'rotated', table: tableWithQr, tables: allTables } }]);
+        const tableWithQr = attachTableQr(updated, net.effectiveQrBaseUrl, formattedSettings);
+        const rawTables = db.getTablesWithSummary();
+        const allTables = attachTablesQr(rawTables, req);
+        broadcastEvents([
+          {
+            type: 'tables:updated',
+            payload: { action: 'rotated', table: tableWithQr, tables: allTables },
+            publicPayload: { action: 'rotated', table: toPublicTable(updated), tables: rawTables.map(toPublicTable) },
+          },
+        ]);
         sendJson(res, 200, {
           ok: true,
           table: tableWithQr,
@@ -2933,18 +4523,10 @@ function createApiHandler(options = {}) {
         const isStaffCaller = auth.authenticated && auth.staff;
         if (!isStaffCaller) {
           const w6s = formatStoreSettings(db.getSettings());
-          if (w6s.qr_security_mode !== 'open_demo') {
-            const suppliedToken = String(
-              url.searchParams.get('t') || url.searchParams.get('qr_token') || ''
-            ).trim();
-            if (!verifyQr(table.code, suppliedToken, table.qr_token_version || 1)) {
-              throw new ApiError(
-                403,
-                'INVALID_QR_TOKEN',
-                'Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn'
-              );
-            }
-          }
+          const suppliedToken = String(
+            url.searchParams.get('e') || url.searchParams.get('t') || url.searchParams.get('qr_token') || ''
+          ).trim();
+          verifyGuestAccess(req, table, suppliedToken, w6s);
         }
         const rawSummary = db.getTableSummaryById(table.id);
         const tableSummary = isStaffCaller
@@ -3357,6 +4939,8 @@ function createApiHandler(options = {}) {
           },
         ]);
 
+        await autoTranslateMenuItemBounded(item);
+
         sendJson(res, 201, { ok: true, item });
         return true;
       }
@@ -3479,6 +5063,17 @@ function createApiHandler(options = {}) {
             },
           ]);
 
+          if (
+            body.name !== undefined ||
+            body.description !== undefined ||
+            body.desc !== undefined ||
+            body.portion !== undefined ||
+            body.tab !== undefined ||
+            body.cat !== undefined
+          ) {
+            await autoTranslateMenuItemBounded(updated);
+          }
+
           sendJson(res, 200, { ok: true, item: updated });
           return true;
         }
@@ -3521,13 +5116,29 @@ function createApiHandler(options = {}) {
       // #15 POST /api/orders
       if (method === 'POST' && pathname === '/api/orders') {
         const body = await readJsonBody(req);
-        const isPosCaller = auth.authenticated && auth.staff && staffCan(auth.staff, 'action:pos_order');
+        if (auth.sessionInvalid && (body.source === 'pos' || req._listenerRole === 'internal')) {
+          throw new ApiError(
+            401,
+            'SESSION_INVALID',
+            'Phiên đăng nhập đã hết hạn hoặc bị thu hồi',
+            {},
+            { 'Set-Cookie': buildClearSessionCookie({ isSecure: isRequestHttps(req) }) }
+          );
+        }
+        if (auth.authenticated && auth.staff && !staffCan(auth.staff, 'action:pos_order') && body.source === 'pos') {
+          throw new ApiError(403, 'FORBIDDEN', 'Bạn không có quyền tạo đơn POS');
+        }
+        const isPosCaller = Boolean(
+          (auth.authenticated && auth.staff && staffCan(auth.staff, 'action:pos_order')) ||
+            (!auth.authenticated && !auth.sessionInvalid && isDeferredPosRequest(req, body))
+        );
         const w6Settings = formatStoreSettings(db.getSettings());
         if (!isPosCaller) {
           enforcePanicLockdown(w6Settings);
         }
         const idem = checkIdempotencyReplay(req, res, 'POST', pathname, body);
         if (idem.replayed) return true;
+        let verifiedGuest = null;
         if (!isPosCaller) {
           checkHoneypot(body, req, String(body.table_code || ''));
           const chk = publicPostLimiter.check(`orders:${auth.ip}`);
@@ -3539,20 +5150,9 @@ function createApiHandler(options = {}) {
           if (tblCodeRaw) {
             const tblCheck = db.findTableByCode(tblCodeRaw);
             const normCode = tblCheck ? tblCheck.code : normalizeTableCode(tblCodeRaw);
-            if (tblCheck && w6Settings.qr_security_mode !== 'open_demo') {
-              const badChk = qrBadTokenLimiter.check(`qr_bad:${auth.ip}`);
-              if (!badChk.allowed) {
-                throw new ApiError(429, 'RATE_LIMITED', `Quá nhiều mã QR không hợp lệ. Vui lòng thử lại sau ${badChk.retryAfterSec}s.`, { retryAfterSec: badChk.retryAfterSec }, { 'Retry-After': String(badChk.retryAfterSec) });
-              }
-              const suppliedToken = String(body.qr_token ?? body.t ?? '').trim();
-              if (!verifyQr(tblCheck.code, suppliedToken, tblCheck.qr_token_version || 1)) {
-                qrBadTokenLimiter.recordFailure(`qr_bad:${auth.ip}`);
-                auditForReq(req, { action: 'qr.blocked', entity_type: 'table', entity_id: tblCheck.code, detail: `Mã QR bàn ${tblCheck.code} không hợp lệ hoặc đã xoay phiên bản v${tblCheck.qr_token_version || 1}` });
-                throw new ApiError(403, 'INVALID_QR_TOKEN', 'Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn');
-              }
-            }
             if (tblCheck) {
-              // Increment qrTableLimiter ONLY after verifyQr succeeds so spoofers can't lock out a table (BE-018)
+              verifiedGuest = verifyGuestAccess(req, tblCheck, body.qr_token ?? body.e ?? body.t, w6Settings);
+              // Increment qrTableLimiter ONLY after guest verification succeeds so spoofers can't lock out a table (BE-018)
               const tChk = qrTableLimiter.check(`qr_tbl:${normCode}`);
               if (!tChk.allowed) {
                 auditForReq(req, { action: 'qr.blocked', entity_type: 'table', entity_id: normCode, detail: 'Vượt giới hạn tốc độ gọi món QR theo bàn' });
@@ -3676,9 +5276,15 @@ function createApiHandler(options = {}) {
             const existingOpen = db.getOpenOrderByTableId(table.id);
             if (!existingOpen) {
               nextRound = parsedItems.length > 0 ? 1 : 0;
+              const verifiedPartySize =
+                verifiedGuest && verifiedGuest.guestSession && Number(verifiedGuest.guestSession.party_size) > 0
+                  ? Math.round(clampNum(verifiedGuest.guestSession.party_size, 1, 60))
+                  : 0;
               const guests =
                 body.guest_count !== undefined && Number.isFinite(toFiniteNumber(body.guest_count))
                   ? Math.round(clampNum(toFiniteNumber(body.guest_count), 1, 60))
+                  : verifiedPartySize > 0
+                  ? verifiedPartySize
                   : table.guest_count > 0
                   ? table.guest_count
                   : Math.min(2, table.seats);
@@ -3801,7 +5407,7 @@ function createApiHandler(options = {}) {
           const rawGuestToken = String(body.guest_token ?? body.gt ?? '').trim();
           const guestSess = rawGuestToken && typeof db.getGuestSessionByTokenHash === 'function'
             ? db.getGuestSessionByTokenHash(hashToken(rawGuestToken))
-            : null;
+            : (verifiedGuest && verifiedGuest.guestSession ? verifiedGuest.guestSession : null);
           const validGuestSess = guestSess && activeOrder.table_code && guestSess.table_code === activeOrder.table_code
             ? guestSess
             : null;
@@ -4018,9 +5624,21 @@ function createApiHandler(options = {}) {
       if (method === 'POST' && m) {
         const orderId = parseEntityId(m[1], 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
         const body = await readJsonBody(req);
+        if (auth.sessionInvalid && (body.source === 'pos' || req._listenerRole === 'internal')) {
+          throw new ApiError(
+            401,
+            'SESSION_INVALID',
+            'Phiên đăng nhập đã hết hạn hoặc bị thu hồi',
+            {},
+            { 'Set-Cookie': buildClearSessionCookie({ isSecure: isRequestHttps(req) }) }
+          );
+        }
         const w6Settings = formatStoreSettings(db.getSettings());
         const isStaffCaller = Boolean(auth.authenticated && auth.staff);
-        const isPosCaller = Boolean(isStaffCaller && staffCan(auth.staff, 'action:pos_order'));
+        const isPosCaller = Boolean(
+          (isStaffCaller && staffCan(auth.staff, 'action:pos_order')) ||
+            (!isStaffCaller && !auth.sessionInvalid && isDeferredPosRequest(req, body))
+        );
         if (isStaffCaller && !isPosCaller) {
           throw new ApiError(403, 'FORBIDDEN', 'Bạn không có quyền thêm món vào đơn hàng');
         }
@@ -4036,6 +5654,7 @@ function createApiHandler(options = {}) {
         const idem = checkIdempotencyReplay(req, res, 'POST', pathname, body);
         if (idem.replayed) return true;
 
+        let verifiedGuestForItems = null;
         if (!isPosCaller) {
           const preOrder = db.getOrderRaw(orderId);
           if (!preOrder) {
@@ -4051,18 +5670,7 @@ function createApiHandler(options = {}) {
           if (!tblCheck) {
             throw new ApiError(404, 'TABLE_NOT_FOUND', 'Không tìm thấy bàn tương ứng với đơn hàng');
           }
-          if (w6Settings.qr_security_mode !== 'open_demo') {
-            const badChk = qrBadTokenLimiter.check(`qr_bad:${auth.ip}`);
-            if (!badChk.allowed) {
-              throw new ApiError(429, 'RATE_LIMITED', `Quá nhiều mã QR không hợp lệ. Vui lòng thử lại sau ${badChk.retryAfterSec}s.`, { retryAfterSec: badChk.retryAfterSec }, { 'Retry-After': String(badChk.retryAfterSec) });
-            }
-            const suppliedToken = String(body.qr_token ?? body.t ?? '').trim();
-            if (!verifyQr(tblCheck.code, suppliedToken, tblCheck.qr_token_version || 1)) {
-              qrBadTokenLimiter.recordFailure(`qr_bad:${auth.ip}`);
-              auditForReq(req, { action: 'qr.blocked', entity_type: 'table', entity_id: tblCheck.code, detail: `Chặn thêm món vào đơn ${preOrder.order_code}: mã QR không hợp lệ hoặc đã xoay phiên bản` });
-              throw new ApiError(403, 'INVALID_QR_TOKEN', 'Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn');
-            }
-          }
+          verifiedGuestForItems = verifyGuestAccess(req, tblCheck, body.qr_token ?? body.e ?? body.t, w6Settings);
           const tChk = qrTableLimiter.check(`qr_tbl:${tblCheck.code}`);
           if (!tChk.allowed) {
             auditForReq(req, { action: 'qr.blocked', entity_type: 'table', entity_id: tblCheck.code, detail: 'Vượt giới hạn tốc độ gọi thêm món QR theo bàn' });
@@ -4170,6 +5778,10 @@ function createApiHandler(options = {}) {
           const nextRound = order.current_round + 1;
           db.updateOrder(order.id, { current_round: nextRound, updated_at: nowIso });
 
+          const validItemGuestSess =
+            verifiedGuestForItems && verifiedGuestForItems.guestSession && verifiedGuestForItems.guestSession.table_code === order.table_code
+              ? verifiedGuestForItems.guestSession
+              : null;
           const inserted = [];
           for (let i = 0; i < parsedItems.length; i++) {
             const p = parsedItems[i];
@@ -4200,6 +5812,8 @@ function createApiHandler(options = {}) {
                 round_note: roundNote,
                 source: isPosCaller ? 'pos' : 'qr',
                 status: itemStatus,
+                guest_session_id: validItemGuestSess ? validItemGuestSess.id : null,
+                guest_label: validItemGuestSess ? validItemGuestSess.guest_name : null,
                 ordered_at: nowIso,
                 cooking_at: p.instant_serve ? nowIso : null,
                 ready_at: p.instant_serve ? nowIso : null,
@@ -4313,7 +5927,8 @@ function createApiHandler(options = {}) {
               req,
               body.override_pin,
               'Giảm giá trên 20%',
-              'action:pos_discount_high'
+              'action:pos_discount_high',
+              { overrideQrToken: body.override_qr_token || body.qr_token }
             );
           }
         }
@@ -4775,6 +6390,49 @@ function createApiHandler(options = {}) {
 
         const clock = getBusinessClock(new Date());
 
+        // RTB-001: Enforce >20% high-discount manager override BEFORE db.tx() so failed override audit logs persist
+        let highDiscAuthorizer = null;
+        if (body.discount_type !== undefined || body.discount_value !== undefined) {
+          const preDiscountType = body.discount_type !== undefined ? body.discount_type : 'amount';
+          if (!['amount', 'percent'].includes(preDiscountType)) {
+            throw new ApiError(400, 'INVALID_DISCOUNT_TYPE', 'Loại giảm giá không hợp lệ');
+          }
+          const preDiscountVal = body.discount_value !== undefined ? toFiniteNumber(body.discount_value) : 0;
+          if (!Number.isFinite(preDiscountVal) || preDiscountVal < 0) {
+            throw new ApiError(400, 'INVALID_DISCOUNT_VALUE', 'Giá trị giảm giá không hợp lệ');
+          }
+          const preClampedVal =
+            preDiscountType === 'percent'
+              ? Math.round(clampNum(preDiscountVal, 0, 100))
+              : Math.min(MAX_VND, Math.max(0, Math.round(preDiscountVal)));
+          const preParent = db.getOrderRaw(orderId);
+          if (preParent && preParent.status === 'open') {
+            const preLineMap = new Map(db.listOrderItems(preParent.id).map((l) => [l.id, l]));
+            let preSub = 0;
+            for (const [lineId, splitQty] of requestedById.entries()) {
+              const line = preLineMap.get(lineId);
+              if (line && line.status !== 'cancelled' && splitQty <= line.qty) {
+                preSub += (Number(line.unit_price) || 0) * splitQty;
+              }
+            }
+            const effPctPre =
+              preDiscountType === 'percent'
+                ? preClampedVal
+                : preSub > 0
+                ? (Math.min(preSub, preClampedVal) / preSub) * 100
+                : 0;
+            if (effPctPre > 20) {
+              highDiscAuthorizer = await requireManagerOverrideAsync(
+                req,
+                body.override_pin,
+                'Giảm giá trên 20%',
+                'action:pos_discount_high',
+                { overrideQrToken: body.override_qr_token || body.qr_token }
+              );
+            }
+          }
+        }
+
         const {
           hydratedInvoice,
           remainingOrder,
@@ -4792,6 +6450,9 @@ function createApiHandler(options = {}) {
           }
 
           const parentLines = db.listOrderItems(parentOrder.id);
+          const preSplitSub = parentLines
+            .filter((it) => it.status !== 'cancelled')
+            .reduce((acc, it) => acc + (Number(it.unit_price) || 0) * (Number(it.qty) || 0), 0);
           const lineById = new Map(parentLines.map((l) => [l.id, l]));
           const splitPlan = [];
           const virtualSplitItems = [];
@@ -4859,9 +6520,35 @@ function createApiHandler(options = {}) {
             service_rate: serviceRate,
           });
           assertOrderTotalsWithinBounds(totals, { checkLineCount: false });
+          const splitEffPct =
+            totals.discount_type === 'percent'
+              ? totals.discount_value
+              : totals.subtotal > 0
+              ? (totals.discount_amount / totals.subtotal) * 100
+              : 0;
+          if (splitEffPct > 20 && (body.discount_type !== undefined || body.discount_value !== undefined)) {
+            if (!highDiscAuthorizer) {
+              throw new ApiError(
+                403,
+                'MANAGER_OVERRIDE_REQUIRED',
+                'Giảm giá trên 20% cần mã PIN hoặc thẻ QR xác nhận của Chủ quán hoặc Quản lý'
+              );
+            }
+            auditForReq(req, {
+              _authorizer: highDiscAuthorizer,
+              action: 'order.high_discount',
+              entity_type: 'order',
+              entity_id: String(parentOrder.id),
+              detail: `Áp dụng giảm giá tách đơn ${Math.round(splitEffPct)}% (${totals.discount_amount.toLocaleString('vi-VN')}đ) cho ${parentOrder.order_code}`,
+            }, clock.iso);
+          }
 
           const rawCashInput =
-            body.cash_tendered !== undefined ? body.cash_tendered : body.cash_received;
+            body.cash_tendered !== undefined
+              ? body.cash_tendered
+              : body.amount_received !== undefined
+              ? body.amount_received
+              : body.cash_received;
           let cashTendered = totals.grand_total;
           let changeDue = 0;
           if (paymentMethod === 'cash') {
@@ -5014,7 +6701,26 @@ function createApiHandler(options = {}) {
           let finishedResv = null;
 
           if (remainingItems.length > 0) {
-            db.updateOrder(parentOrder.id, { updated_at: clock.iso });
+            const parentPatch = { updated_at: clock.iso };
+            // S2CB-001: Proportionally prorate fixed-amount discount onto the remaining items so
+            // splitting cannot inflate a <=20% fixed-amount discount to >20% (up to 100%) on remainder
+            if (parentOrder.discount_type === 'amount' && Number(parentOrder.discount_value) > 0) {
+              const remainingSub = remainingItems.reduce(
+                (acc, it) => acc + (Number(it.unit_price) || 0) * (Number(it.qty) || 0),
+                0
+              );
+              const origAmt = Number(parentOrder.discount_value) || 0;
+              const origEffPct = preSplitSub > 0 ? (Math.min(preSplitSub, origAmt) / preSplitSub) * 100 : 0;
+              let proratedDiscountVal =
+                preSplitSub > 0
+                  ? Math.min(Math.round(origAmt * (remainingSub / preSplitSub)), remainingSub)
+                  : 0;
+              if (origEffPct <= 20 && remainingSub > 0 && (proratedDiscountVal / remainingSub) * 100 > 20) {
+                proratedDiscountVal = Math.floor(remainingSub * 0.2);
+              }
+              parentPatch.discount_value = Math.max(0, proratedDiscountVal);
+            }
+            db.updateOrder(parentOrder.id, parentPatch);
             remOrder = db.getHydratedOrder(parentOrder.id);
             assertOrderTotalsWithinBounds(remOrder.totals);
           } else {
@@ -5028,6 +6734,9 @@ function createApiHandler(options = {}) {
               if (r && r.status === 'checked_in') {
                 finishedResv = db.updateReservation(r.id, { status: 'completed' });
               }
+            }
+            if (typeof db.purgeGroupSessionsForOrder === 'function') {
+              db.purgeGroupSessionsForOrder(parentOrder.id, parentOrder.table_code);
             }
             if (parentOrder.table_id != null) {
               resIds = db.resolveAlertsForTable(parentOrder.table_id, clock.iso);
@@ -5065,6 +6774,13 @@ function createApiHandler(options = {}) {
             }, clock.iso);
             drawerHint = { kick_recommended: true, escpos_hex: pulse.hex };
           }
+
+          auditForReq(req, {
+            action: 'order.split_checkout',
+            entity_type: 'invoice',
+            entity_id: String(invoice.id),
+            detail: `Tách thanh toán HĐ ${invoice.invoice_code} (Đơn ${parentOrder.order_code}, Bàn ${invoice.table_code}, ${splitPlan.length} dòng món, PT: ${paymentMethod}, giảm ${totals.discount_amount.toLocaleString('vi-VN')}đ, tổng ${totals.grand_total.toLocaleString('vi-VN')}đ)`,
+          }, clock.iso);
 
           return {
             hydratedInvoice: invoice,
@@ -5114,6 +6830,12 @@ function createApiHandler(options = {}) {
           });
         }
         broadcastEvents(events);
+        const closedTableCode = !remainingOrder
+          ? ((parentOrderSnapshot && parentOrderSnapshot.table_code) || (tableSummary && tableSummary.code) || null)
+          : null;
+        if (closedTableCode && typeof wsHub.disconnectGuestSessionsByTable === 'function') {
+          wsHub.disconnectGuestSessionsByTable(closedTableCode, 'TABLE_CHECKED_OUT');
+        }
 
         sendJsonIdem(
           res,
@@ -5150,6 +6872,108 @@ function createApiHandler(options = {}) {
         }
 
         const clock = getBusinessClock(new Date());
+
+        // S2CB-001 helper: verify whether this order already has a prior non-split manager approval covering targetEffPct
+        const hasPriorOrderHighDiscountApproval = (targetOrderId, targetEffPct) => {
+          if (typeof db.listAuditLogs !== 'function') return false;
+          const logs = db.listAuditLogs({ action: 'order.high_discount', limit: 500 });
+          const idStr = String(targetOrderId);
+          for (let i = 0; i < logs.length; i++) {
+            const l = logs[i];
+            if (l.entity_type !== 'order' || String(l.entity_id) !== idStr) continue;
+            const detail = String(l.detail || '');
+            // Ignore split-checkout high-discount approvals (those approved only the split child invoice)
+            if (/giảm giá tách đơn/i.test(detail)) continue;
+            const pctMatch = /giảm giá(?:\s+khi thanh toán)?\s+(\d+(?:\.\d+)?)%/i.exec(detail);
+            if (!pctMatch) continue;
+            const approvedPct = Number(pctMatch[1]);
+            if (Number.isFinite(approvedPct) && targetEffPct <= approvedPct + 0.5) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        // RTB-001, RTB-002 & S2CB-001: Enforce manager override for cancel_unserved and >20% high discount BEFORE db.tx()
+        let voidUnservedAuthorizer = null;
+        let highDiscAuthorizer = null;
+        let discountChangedOnCheckout = false;
+        const preOrder = db.getOrderRaw(orderId);
+        if (preOrder && preOrder.status === 'open') {
+          const preActiveItems = db.listOrderItems(preOrder.id).filter((it) => it.status !== 'cancelled');
+          const preUnserved = preActiveItems.filter((it) => it.status !== 'served');
+          if (body.unserved_action === 'cancel_unserved' && preUnserved.length > 0) {
+            voidUnservedAuthorizer = await requireManagerOverrideAsync(
+              req,
+              body.override_pin,
+              'Huỷ món chưa làm khi thanh toán',
+              'action:pos_void_cancel',
+              { overrideQrToken: body.override_qr_token || body.qr_token }
+            );
+          }
+          // Always evaluate effective discount % (even when body.discount_* is omitted or unchanged)
+          // so subtotal shrinks via split-checkout, item voids, or cancel_unserved cannot silently exceed 20%
+          const hasDiscountInput =
+            body.discount_type !== undefined || body.discount_value !== undefined;
+          const preDiscountType =
+            body.discount_type !== undefined ? body.discount_type : preOrder.discount_type;
+          if (!['amount', 'percent'].includes(preDiscountType)) {
+            throw new ApiError(400, 'INVALID_DISCOUNT_TYPE', 'Loại giảm giá không hợp lệ');
+          }
+          const preDiscountVal =
+            body.discount_value !== undefined
+              ? toFiniteNumber(body.discount_value)
+              : Number(preOrder.discount_value) || 0;
+          if (!Number.isFinite(preDiscountVal) || preDiscountVal < 0) {
+            throw new ApiError(400, 'INVALID_DISCOUNT_VALUE', 'Giá trị giảm giá không hợp lệ');
+          }
+          const preClampedVal =
+            preDiscountType === 'percent'
+              ? Math.round(clampNum(preDiscountVal, 0, 100))
+              : Math.min(MAX_VND, Math.max(0, Math.round(preDiscountVal)));
+          const preBillableItems =
+            body.unserved_action === 'cancel_unserved'
+              ? preActiveItems.filter((it) => it.status === 'served')
+              : preActiveItems;
+          const preAllSub = preActiveItems.reduce(
+            (acc, it) => acc + (Number(it.unit_price) || 0) * (Number(it.qty) || 0),
+            0
+          );
+          const preBillSub = preBillableItems.reduce(
+            (acc, it) => acc + (Number(it.unit_price) || 0) * (Number(it.qty) || 0),
+            0
+          );
+          const prevType = preOrder.discount_type;
+          const prevVal = Number(preOrder.discount_value) || 0;
+          const prevEffPct =
+            prevType === 'percent'
+              ? prevVal
+              : preAllSub > 0
+              ? (Math.min(preAllSub, prevVal) / preAllSub) * 100
+              : 0;
+          const effPctPre =
+            preDiscountType === 'percent'
+              ? preClampedVal
+              : preBillSub > 0
+              ? (Math.min(preBillSub, preClampedVal) / preBillSub) * 100
+              : 0;
+          discountChangedOnCheckout =
+            hasDiscountInput &&
+            (preDiscountType !== prevType ||
+              preClampedVal > prevVal ||
+              effPctPre > prevEffPct + 0.001);
+          const hasPriorHighDiscApproval =
+            effPctPre > 20 ? hasPriorOrderHighDiscountApproval(preOrder.id, effPctPre) : false;
+          if (effPctPre > 20 && (discountChangedOnCheckout || !hasPriorHighDiscApproval)) {
+            highDiscAuthorizer = await requireManagerOverrideAsync(
+              req,
+              body.override_pin,
+              'Giảm giá trên 20%',
+              'action:pos_discount_high',
+              { overrideQrToken: body.override_qr_token || body.qr_token }
+            );
+          }
+        }
 
         const {
           hydratedInvoice,
@@ -5231,9 +7055,18 @@ function createApiHandler(options = {}) {
                 );
               }
             } else {
+              if (!voidUnservedAuthorizer) {
+                throw new ApiError(
+                  403,
+                  'MANAGER_OVERRIDE_REQUIRED',
+                  'Huỷ món chưa làm khi thanh toán cần mã PIN hoặc thẻ QR xác nhận của Chủ quán hoặc Quản lý'
+                );
+              }
               targetStatus = 'cancelled';
+              const cancelledSummary = [];
               for (let i = 0; i < unserved.length; i++) {
                 const it = unserved[i];
+                cancelledSummary.push(`"${it.dish_name}" ×${it.qty}`);
                 transitioned.push(
                   db.updateOrderItem(it.id, {
                     status: 'cancelled',
@@ -5242,6 +7075,13 @@ function createApiHandler(options = {}) {
                   })
                 );
               }
+              auditForReq(req, {
+                _authorizer: voidUnservedAuthorizer,
+                action: 'order.void_item',
+                entity_type: 'order',
+                entity_id: String(order.id),
+                detail: `Huỷ ${unserved.length} món chưa phục vụ khi thanh toán (${order.table_name || 'Mang về'}): ${cancelledSummary.join(', ')}`,
+              }, clock.iso);
             }
           }
 
@@ -5297,9 +7137,37 @@ function createApiHandler(options = {}) {
             service_rate: serviceRate,
           });
           assertOrderTotalsWithinBounds(totals, { checkLineCount: false });
+          const checkoutEffPct =
+            totals.discount_type === 'percent'
+              ? totals.discount_value
+              : totals.subtotal > 0
+              ? (totals.discount_amount / totals.subtotal) * 100
+              : 0;
+          const txHasPriorHighDiscApproval =
+            checkoutEffPct > 20 ? hasPriorOrderHighDiscountApproval(order.id, checkoutEffPct) : false;
+          if (checkoutEffPct > 20 && (discountChangedOnCheckout || !txHasPriorHighDiscApproval)) {
+            if (!highDiscAuthorizer) {
+              throw new ApiError(
+                403,
+                'MANAGER_OVERRIDE_REQUIRED',
+                'Giảm giá trên 20% cần mã PIN hoặc thẻ QR xác nhận của Chủ quán hoặc Quản lý'
+              );
+            }
+            auditForReq(req, {
+              _authorizer: highDiscAuthorizer,
+              action: 'order.high_discount',
+              entity_type: 'order',
+              entity_id: String(order.id),
+              detail: `Áp dụng giảm giá khi thanh toán ${Math.round(checkoutEffPct)}% (${totals.discount_amount.toLocaleString('vi-VN')}đ) cho ${order.order_code}`,
+            }, clock.iso);
+          }
 
           const rawCashInput =
-            body.cash_tendered !== undefined ? body.cash_tendered : body.cash_received;
+            body.cash_tendered !== undefined
+              ? body.cash_tendered
+              : body.amount_received !== undefined
+              ? body.amount_received
+              : body.cash_received;
           let cashTendered = totals.grand_total;
           let changeDue = 0;
           if (paymentMethod === 'cash') {
@@ -5447,6 +7315,13 @@ function createApiHandler(options = {}) {
             drawerHint = { kick_recommended: true, escpos_hex: pulse.hex };
           }
 
+          auditForReq(req, {
+            action: 'order.checkout',
+            entity_type: 'invoice',
+            entity_id: String(invoice.id),
+            detail: `Thanh toán HĐ ${invoice.invoice_code} (Đơn ${order.order_code}, Bàn ${invoice.table_code}, PT: ${paymentMethod}, giảm ${totals.discount_amount.toLocaleString('vi-VN')}đ, tổng ${totals.grand_total.toLocaleString('vi-VN')}đ)`,
+          }, clock.iso);
+
           return {
             hydratedInvoice: invoice,
             closedOrder: db.getHydratedOrder(order.id),
@@ -5508,6 +7383,10 @@ function createApiHandler(options = {}) {
           });
         }
         broadcastEvents(events);
+        const closedTableCode = (closedOrder && closedOrder.table_code) || (tableSummary && tableSummary.code) || null;
+        if (closedTableCode && typeof wsHub.disconnectGuestSessionsByTable === 'function') {
+          wsHub.disconnectGuestSessionsByTable(closedTableCode, 'TABLE_CHECKED_OUT');
+        }
 
         sendJsonIdem(
           res,
@@ -5531,10 +7410,12 @@ function createApiHandler(options = {}) {
         const orderId = parseEntityId(m[1], 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
         const body = await readJsonBody(req);
         const reason = String(body.reason || 'Huỷ toàn bộ đơn').trim() || 'Huỷ toàn bộ đơn';
-        const authorizer = await requireManagerOverrideAsync(req, body.override_pin, 'Huỷ đơn hàng', 'action:pos_void_cancel');
+        const authorizer = await requireManagerOverrideAsync(req, body.override_pin, 'Huỷ đơn hàng', 'action:pos_void_cancel', {
+          overrideQrToken: body.override_qr_token || body.qr_token,
+        });
         const nowIso = new Date().toISOString();
 
-        const { cancelledOrder, tableSummary, allTables, resolvedAlertIds, completedReservation } =
+        const { cancelledOrder, tableSummary, allTables, resolvedAlertIds, completedReservation, didClose } =
           db.tx(() => {
             const order = db.getOrderRaw(orderId);
             if (!order) throw new ApiError(404, 'ORDER_NOT_FOUND', 'Không tìm thấy đơn hàng');
@@ -5542,9 +7423,10 @@ function createApiHandler(options = {}) {
               throw new ApiError(409, 'ORDER_ALREADY_PAID', 'Đơn hàng đã thanh toán, không thể huỷ');
             }
 
+            const didClose = order.status === 'open';
             let resIds = [];
             let finishedResv = null;
-            if (order.status === 'open') {
+            if (didClose) {
               const items = db.listOrderItems(order.id);
               for (let i = 0; i < items.length; i++) {
                 if (items[i].status !== 'cancelled') {
@@ -5602,26 +7484,33 @@ function createApiHandler(options = {}) {
               allTables: db.getTablesWithSummary(),
               resolvedAlertIds: resIds,
               completedReservation: finishedResv,
+              didClose,
             };
           });
 
-        const events = [
-          { type: 'order:updated', payload: { order: cancelledOrder } },
-          { type: 'tables:updated', payload: { table: tableSummary, tables: allTables } },
-        ];
-        if (completedReservation) {
-          events.push({
-            type: 'reservation:updated',
-            payload: { reservation: completedReservation },
-          });
+        if (didClose) {
+          const events = [
+            { type: 'order:updated', payload: { order: cancelledOrder } },
+            { type: 'tables:updated', payload: { table: tableSummary, tables: allTables } },
+          ];
+          if (completedReservation) {
+            events.push({
+              type: 'reservation:updated',
+              payload: { reservation: completedReservation },
+            });
+          }
+          if (resolvedAlertIds.length > 0) {
+            events.push({
+              type: 'alert:resolved',
+              payload: { alertIds: resolvedAlertIds, tableCode: cancelledOrder.table_code },
+            });
+          }
+          broadcastEvents(events);
         }
-        if (resolvedAlertIds.length > 0) {
-          events.push({
-            type: 'alert:resolved',
-            payload: { alertIds: resolvedAlertIds, tableCode: cancelledOrder.table_code },
-          });
+        const closedTableCode = (cancelledOrder && cancelledOrder.table_code) || (tableSummary && tableSummary.code) || null;
+        if (didClose && closedTableCode && typeof wsHub.disconnectGuestSessionsByTable === 'function') {
+          wsHub.disconnectGuestSessionsByTable(closedTableCode, 'TABLE_CHECKED_OUT');
         }
-        broadcastEvents(events);
 
         sendJson(res, 200, {
           ok: true,
@@ -5649,21 +7538,84 @@ function createApiHandler(options = {}) {
       if (method === 'PATCH' && m) {
         const itemId = parseEntityId(m[1], 'ORDER_ITEM_NOT_FOUND', 'Không tìm thấy dòng món gọi');
         const body = await readJsonBody(req);
+        const preItem = db.getOrderItemById(itemId);
+        const hasStatus = body.status !== undefined;
+        const normalizedStatus = hasStatus ? String(body.status ?? '').trim().toLowerCase() : '';
+        const wantsUndo = body.undo === true;
+        const hasQty = body.qty !== undefined;
+        const rawQ = hasQty ? toFiniteNumber(body.qty) : NaN;
+        const isAuthenticated = Boolean(req.auth && req.auth.authenticated && req.auth.staff);
+
+        // 1. Block unauthenticated promotion/mutation out of pending_approval (QR approval queue)
+        if (preItem && preItem.status === 'pending_approval' && hasStatus && normalizedStatus !== 'pending_approval') {
+          if (normalizedStatus === 'cancelled') {
+            requireAnyPermission(req, ['action:pos_void_cancel', 'action:qr_approve']);
+          } else {
+            requirePermission(req, 'action:qr_approve');
+          }
+        }
+
+        // 2. Auth-first on non-positive/invalid qty or ANY qty decrement (before 400 INVALID_QTY)
+        if (hasQty) {
+          const isBadOrNonPositive = !Number.isFinite(rawQ) || rawQ <= 0 || !Number.isInteger(rawQ);
+          const isDecrementRaw =
+            Number.isFinite(rawQ) && Number.isInteger(rawQ) && preItem != null && rawQ < Number(preItem.qty);
+          if ((isBadOrNonPositive || isDecrementRaw) && !isAuthenticated) {
+            requireAnyPermission(req, ['action:pos_void_cancel', 'action:pos_order']);
+          }
+        }
+
+        // 3. Auth-first on status rollbacks & cancellations (before 400 INVALID_STATUS / 409 ALREADY_SERVED)
+        if (wantsUndo) {
+          requirePermission(req, 'action:kitchen_bump');
+        }
+        if (hasStatus && !wantsUndo) {
+          if (normalizedStatus === 'cancelled') {
+            if (preItem && preItem.status === 'pending_approval') {
+              requireAnyPermission(req, ['action:pos_void_cancel', 'action:qr_approve']);
+            } else {
+              requireAnyPermission(req, ['action:pos_void_cancel', 'action:pos_order']);
+            }
+          } else if (
+            normalizedStatus === 'pending' ||
+            (preItem && preItem.status === 'ready_for_hall' && normalizedStatus === 'cooking') ||
+            (preItem && preItem.status === 'served' && normalizedStatus !== 'served')
+          ) {
+            requirePermission(req, 'action:kitchen_bump');
+          }
+        }
+
+        // 4. Block unauthenticated cancel_reason tampering (even on already-cancelled items)
+        if (body.cancel_reason !== undefined) {
+          requireAnyPermission(req, ['action:pos_void_cancel', 'action:pos_order']);
+        }
+
         let parsedQty = NaN;
-        if (body.qty !== undefined) {
-          const rawQ = toFiniteNumber(body.qty);
+        if (hasQty) {
           if (!Number.isFinite(rawQ) || rawQ < 0 || rawQ > 999 || !Number.isInteger(rawQ)) {
             throw new ApiError(400, 'INVALID_QTY', 'Số lượng món phải là số nguyên từ 0 đến 999');
           }
           parsedQty = rawQ;
         }
-        const wantsCancel =
-          String(body.status || '').trim() === 'cancelled' ||
-          (body.qty !== undefined && parsedQty === 0);
+
+        const wantsCancelStatus = hasStatus && normalizedStatus === 'cancelled';
+        const wantsQtyZero = hasQty && parsedQty === 0;
+        const wantsQtyDecrement = hasQty && preItem != null && parsedQty < Number(preItem.qty);
+        const wantsCancelOrDecrement = wantsCancelStatus || wantsQtyZero || wantsQtyDecrement;
         let cancelAuthorizer = null;
-        if (wantsCancel) {
-          requireAnyPermission(req, ['action:pos_void_cancel', 'action:pos_order']);
-          cancelAuthorizer = await requireManagerOverrideAsync(req, body.override_pin, 'Huỷ món trong đơn', 'action:pos_void_cancel');
+        if (wantsCancelOrDecrement) {
+          if (preItem && preItem.status === 'pending_approval' && wantsCancelStatus && !wantsQtyZero && !wantsQtyDecrement) {
+            requireAnyPermission(req, ['action:pos_void_cancel', 'action:qr_approve']);
+          } else {
+            requireAnyPermission(req, ['action:pos_void_cancel', 'action:pos_order']);
+          }
+          cancelAuthorizer = await requireManagerOverrideAsync(
+            req,
+            body.override_pin,
+            wantsQtyDecrement && parsedQty > 0 && !wantsCancelStatus ? 'Giảm số lượng món trong đơn' : 'Huỷ món trong đơn',
+            'action:pos_void_cancel',
+            { overrideQrToken: body.override_qr_token || body.qr_token }
+          );
         }
         const nowIso = new Date().toISOString();
 
@@ -5683,8 +7635,9 @@ function createApiHandler(options = {}) {
           const prevStatus = item.status;
           const patch = {};
           let qtyCancelled = false;
+          let didUndoRollback = false;
 
-          // 1. Undo transfer to Hall -> back to cooking (ONLY if still ready_for_hall)
+          // 1. Undo transfer to Hall -> back to cooking (ONLY if still ready_for_hall; requires staff auth + audit)
           if (body.undo === true) {
             if (prevStatus === 'served') {
               throw new ApiError(
@@ -5706,9 +7659,10 @@ function createApiHandler(options = {}) {
             patch.status = 'cooking';
             patch.ready_at = null;
             patch.cooking_at = item.cooking_at || nowIso;
+            didUndoRollback = true;
           }
 
-          // 2. Quantity adjustment (+/-; strictly validated integer >= 0; 0 cancels with override/perm)
+          // 2. Quantity adjustment (+/-; strictly validated integer >= 0; 0 cancels & decrement requires auth+override+audit)
           if (body.qty !== undefined) {
             const q = parsedQty;
             if (prevStatus === 'cancelled') {
@@ -5717,6 +7671,9 @@ function createApiHandler(options = {}) {
                 'ITEM_CANCELLED',
                 'Không thể điều chỉnh số lượng món đã huỷ'
               );
+            }
+            if (q < Number(item.qty)) {
+              requireAnyPermission(req, ['action:pos_void_cancel', 'action:pos_order']);
             }
             if (q === 0) {
               qtyCancelled = true;
@@ -5737,7 +7694,14 @@ function createApiHandler(options = {}) {
 
           // 4. Explicit status transition
           if (body.status !== undefined && body.undo !== true && !qtyCancelled) {
-            const to = String(body.status).trim();
+            const to = normalizedStatus;
+            if (prevStatus === 'pending_approval' && to !== 'pending_approval') {
+              if (to === 'cancelled') {
+                requireAnyPermission(req, ['action:pos_void_cancel', 'action:qr_approve']);
+              } else {
+                requirePermission(req, 'action:qr_approve');
+              }
+            }
             if (!['cooking', 'ready_for_hall', 'served', 'cancelled'].includes(to)) {
               throw new ApiError(400, 'INVALID_STATUS', 'Trạng thái món không hợp lệ');
             }
@@ -5757,11 +7721,13 @@ function createApiHandler(options = {}) {
                   'Món đã phục vụ cho khách, không thể chuyển ngược lại bếp'
                 );
               }
+              if (prevStatus === 'ready_for_hall') {
+                requirePermission(req, 'action:kitchen_bump');
+                patch.ready_at = null;
+                didUndoRollback = true;
+              }
               patch.status = 'cooking';
               patch.cooking_at = item.cooking_at || nowIso;
-              if (prevStatus === 'ready_for_hall') {
-                patch.ready_at = null;
-              }
             } else if (to === 'ready_for_hall') {
               if (prevStatus === 'served') {
                 throw new ApiError(
@@ -5787,11 +7753,28 @@ function createApiHandler(options = {}) {
           }
 
           if (body.cancel_reason !== undefined && patch.status === undefined && prevStatus === 'cancelled') {
+            requireAnyPermission(req, ['action:pos_void_cancel', 'action:pos_order']);
             patch.cancel_reason = String(body.cancel_reason || '').trim();
           }
 
           const updated = db.updateOrderItem(item.id, patch);
           db.updateOrder(order.id, { updated_at: nowIso });
+          if (prevStatus === 'pending_approval' && updated.status !== 'pending_approval' && updated.status !== 'cancelled') {
+            auditForReq(req, {
+              action: 'qr.approve',
+              entity_type: 'order_item',
+              entity_id: String(item.id),
+              detail: `Duyệt món QR "${item.dish_name}" ×${updated.qty} (${order.table_name || 'Mang về'}) sang ${updated.status}`,
+            }, nowIso);
+          }
+          if (didUndoRollback) {
+            auditForReq(req, {
+              action: 'kitchen.undo_item',
+              entity_type: 'order_item',
+              entity_id: String(item.id),
+              detail: `Hoàn tác món "${item.dish_name}" ×${item.qty} (${order.table_name || 'Mang về'}) từ Hall về Bếp`,
+            }, nowIso);
+          }
           if (updated.status === 'cancelled' && prevStatus !== 'cancelled') {
             auditForReq(req, {
               _authorizer: cancelAuthorizer,
@@ -5799,6 +7782,14 @@ function createApiHandler(options = {}) {
               entity_type: 'order_item',
               entity_id: String(item.id),
               detail: `Huỷ món "${item.dish_name}" ×${item.qty} (${order.table_name || 'Mang về'}) — ${updated.cancel_reason || 'Không rõ lý do'}`,
+            }, nowIso);
+          } else if (patch.qty !== undefined && patch.qty < Number(item.qty)) {
+            auditForReq(req, {
+              _authorizer: cancelAuthorizer,
+              action: 'order.void_item',
+              entity_type: 'order_item',
+              entity_id: String(item.id),
+              detail: `Giảm số lượng món "${item.dish_name}" từ ×${item.qty} xuống ×${patch.qty} (${order.table_name || 'Mang về'})`,
             }, nowIso);
           }
           const hydrated = db.getHydratedOrder(order.id);
@@ -6176,17 +8167,8 @@ function createApiHandler(options = {}) {
           }
           alertsIpLimiter.recordFailure(`alerts:${auth.ip}`);
           const tblCheck = db.findTableByCode(rawTableCode);
-          if (tblCheck && w6s.qr_security_mode !== 'open_demo') {
-            const badChk = qrBadTokenLimiter.check(`qr_bad:${auth.ip}`);
-            if (!badChk.allowed) {
-              throw new ApiError(429, 'RATE_LIMITED', `Quá nhiều mã QR không hợp lệ. Vui lòng thử lại sau ${badChk.retryAfterSec}s.`, { retryAfterSec: badChk.retryAfterSec }, { 'Retry-After': String(badChk.retryAfterSec) });
-            }
-            const suppliedToken = String(body.qr_token ?? body.t ?? '').trim();
-            if (!verifyQr(tblCheck.code, suppliedToken, tblCheck.qr_token_version || 1)) {
-              qrBadTokenLimiter.recordFailure(`qr_bad:${auth.ip}`);
-              auditForReq(req, { action: 'qr.blocked', entity_type: 'table', entity_id: tblCheck.code, detail: `Chặn gọi phục vụ bàn ${tblCheck.code}: sai mã QR HMAC` });
-              throw new ApiError(403, 'INVALID_QR_TOKEN', 'Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn');
-            }
+          if (tblCheck) {
+            verifyGuestAccess(req, tblCheck, body.qr_token ?? body.e ?? body.t, w6s);
           }
         }
         const nowIso = new Date().toISOString();
@@ -6688,6 +8670,7 @@ function createApiHandler(options = {}) {
       // #34 PATCH /api/reservations/:id
       m = /^\/api\/reservations\/([^/]+)$/.exec(pathname);
       if (method === 'PATCH' && m) {
+        requireAnyPermission(req, ['action:pos_order', 'action:pos_checkout', 'admin:tables']);
         const resvId = parseEntityId(m[1], 'RESERVATION_NOT_FOUND', 'Không tìm thấy phiếu đặt bàn');
         const body = await readJsonBody(req);
         const nowIso = new Date().toISOString();
@@ -6887,6 +8870,14 @@ function createApiHandler(options = {}) {
           }
 
           const saved = db.updateReservation(resv.id, patch);
+          if (patch.status === 'cancelled' && resv.status !== 'cancelled') {
+            auditForReq(req, {
+              action: 'reservation.cancel',
+              entity_type: 'reservation',
+              entity_id: String(resv.id),
+              detail: `Huỷ phiếu đặt bàn ${resv.customer_name || '#' + resv.id}`,
+            }, nowIso);
+          }
           return {
             updatedResv: saved,
             assignedTableSummary: activeTableId ? db.getTableSummaryById(activeTableId) : null,
@@ -7026,7 +9017,9 @@ function createApiHandler(options = {}) {
         if (reason.length < 3) {
           throw new ApiError(400, 'REASON_REQUIRED', 'Vui lòng nhập lý do điều chỉnh hoá đơn (ít nhất 3 ký tự)');
         }
-        const authorizer = requireManagerOverride(req, body.override_pin, 'Điều chỉnh/Hoàn tiền hoá đơn đã TT', 'action:pos_invoice_adjust');
+        const authorizer = await requireManagerOverrideAsync(req, body.override_pin, 'Điều chỉnh/Hoàn tiền hoá đơn đã TT', 'action:pos_invoice_adjust', {
+          overrideQrToken: body.override_qr_token || body.qr_token,
+        });
         const nowIso = new Date().toISOString();
 
         const { updatedInvoice, adjustment, drawerEvent } = db.tx(() => {
@@ -7871,7 +9864,13 @@ function createApiHandler(options = {}) {
         }
         const needsOverride = kind === 'safe_drop' || (kind === 'cash_out' && amount > 200000);
         const authorizer = needsOverride
-          ? requireManagerOverride(req, body.override_pin, kind === 'safe_drop' ? 'Nộp két an toàn' : 'Chi tiền mặt trên 200.000đ', 'action:cash_movement_high')
+          ? await requireManagerOverrideAsync(
+              req,
+              body.override_pin,
+              kind === 'safe_drop' ? 'Nộp két an toàn' : 'Chi tiền mặt trên 200.000đ',
+              'action:cash_movement_high',
+              { overrideQrToken: body.override_qr_token || body.qr_token }
+            )
           : null;
         const w6s = formatStoreSettings(db.getSettings());
         const pulse = drawerMod ? drawerMod.buildEscPosKickPulse({ pin: w6s.drawer_pin }) : { hex: '1B 70 00 19 FA' };
@@ -7932,8 +9931,22 @@ function createApiHandler(options = {}) {
           throw new ApiError(400, 'REASON_REQUIRED', 'Vui lòng nhập lý do mở két không bán hàng (No-Sale)');
         }
         const authorizer = kind === 'no_sale'
-          ? requireManagerOverride(req, body.override_pin, 'Mở két không bán hàng (No-Sale)', 'action:drawer_no_sale')
-          : (staffCan(me, 'action:drawer_no_sale') ? me : requireManagerOverride(req, body.override_pin, 'Kiểm tra xung mở két', 'action:drawer_no_sale'));
+          ? await requireManagerOverrideAsync(
+              req,
+              body.override_pin,
+              'Mở két không bán hàng (No-Sale)',
+              'action:drawer_no_sale',
+              { overrideQrToken: body.override_qr_token || body.qr_token }
+            )
+          : (staffCan(me, 'action:drawer_no_sale')
+              ? me
+              : await requireManagerOverrideAsync(
+                  req,
+                  body.override_pin,
+                  'Kiểm tra xung mở két',
+                  'action:drawer_no_sale',
+                  { overrideQrToken: body.override_qr_token || body.qr_token }
+                ));
         const w6s = formatStoreSettings(db.getSettings());
         const pulse = drawerMod ? drawerMod.buildEscPosKickPulse({ pin: w6s.drawer_pin }) : { hex: '1B 70 00 19 FA', base64: '' };
         let dispatched = false;
@@ -8304,6 +10317,7 @@ function createApiHandler(options = {}) {
           .update(JSON.stringify(data), 'utf8')
           .digest('hex');
         const snapshot = {
+          ok: true,
           schema_version: 2,
           exported_at: clock.iso,
           service: 'huong-viet-pos',
@@ -8380,7 +10394,7 @@ function createApiHandler(options = {}) {
           body.override_pin,
           'Khôi phục dữ liệu hệ thống',
           '',
-          { ownerOnly: true }
+          { ownerOnly: true, overrideQrToken: body.override_qr_token || body.qr_token }
         );
         if (Number(body.schema_version) !== 2) {
           throw new ApiError(400, 'UNSUPPORTED_SCHEMA_VERSION', 'Chỉ hỗ trợ khôi phục bản sao lưu schema_version: 2');
@@ -8394,6 +10408,7 @@ function createApiHandler(options = {}) {
           'reservations', 'promotions', 'shifts', 'cash_movements', 'drawer_events',
           'orders', 'order_items', 'invoices', 'invoice_items', 'invoice_adjustments',
           'qr_payments', 'alerts', 'modifier_overrides', 'audit_logs',
+          'table_guest_sessions', 'i18n_translations',
         ];
         if (
           body.data.settings !== undefined &&
@@ -8584,6 +10599,10 @@ function createApiHandler(options = {}) {
           }
           if (wantRotate && typeof db.rotateAllTablesQrVersion === 'function') {
             rotated_tables = db.rotateAllTablesQrVersion(nowIso).updatedCount || 0;
+            if (qrCrypto && typeof qrCrypto.rotateTableQrKeys === 'function') {
+              qrCrypto.rotateTableQrKeys({ graceSec: 0, force: true });
+              qrCrypto.revokeGraceKeys();
+            }
           }
           auditForReq(req, {
             action: enabled ? 'security.lockdown_on' : 'security.lockdown_off',
@@ -8636,25 +10655,11 @@ function createApiHandler(options = {}) {
          GROUP I: WAVE-7 STATIONS, VOICE BUMP, GROUP QR & PAY-AT-TABLE VIETQR
          ==================================================================== */
 
-      function parseStrictPartySize(raw, maxAllowed) {
-        if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return NaN;
-        const s = String(raw).trim();
-        if (!/^\d+$/.test(s)) return NaN;
-        const n = Number(s);
-        if (!Number.isSafeInteger(n) || n < 1 || n > maxAllowed) return NaN;
-        return n;
-      }
-
       function verifyGuestQrOrThrow(tableCode, suppliedToken, w7s) {
         const tbl = db.findTableByCode(tableCode);
         if (!tbl) throw new ApiError(404, 'TABLE_NOT_FOUND', 'Không tìm thấy bàn');
-        if (w7s.qr_security_mode !== 'open_demo') {
-          if (!verifyQr(tbl.code, String(suppliedToken || '').trim(), tbl.qr_token_version || 1)) {
-            auditForReq(req, { action: 'qr.blocked', entity_type: 'table', entity_id: tbl.code, detail: `Từ chối truy cập QR bàn ${tbl.code}: sai mã HMAC` });
-            throw new ApiError(403, 'INVALID_QR_TOKEN', 'Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn');
-          }
-        }
-        return tbl;
+        const res = verifyGuestAccess(req, tbl, suppliedToken, w7s);
+        return { table: tbl, verified: res };
       }
 
       function buildBillSnapshot(tableCode, order, w7s) {
@@ -8853,13 +10858,24 @@ function createApiHandler(options = {}) {
             );
           }
           broadcastEvents(evs);
+          if (result.settled) {
+            const closedTableCode =
+              (result.order && result.order.table_code) ||
+              (result.payment && result.payment.table_code) ||
+              null;
+            if (closedTableCode && typeof wsHub.disconnectGuestSessionsByTable === 'function') {
+              wsHub.disconnectGuestSessionsByTable(closedTableCode, 'TABLE_CHECKED_OUT');
+            }
+          }
         }
         return { ...result, speak_text: speakText };
       }
 
       // --- KITCHEN STATIONS ---
       if (pathname === '/api/stations' && method === 'GET') {
-        requireAnyPermission(req, ['view:kitchen', 'view:hall', 'view:pos', 'view:admin', 'admin:features']);
+        if (auth.authenticated) {
+          requireAnyPermission(req, ['view:kitchen', 'view:hall', 'view:pos', 'view:admin', 'admin:features']);
+        }
         const items = db.listKitchenStations();
         sendJson(res, 200, { ok: true, items, stations: items });
         return true;
@@ -9056,12 +11072,14 @@ function createApiHandler(options = {}) {
       if (pathname === '/api/qr/session' && method === 'GET') {
         const w7s = formatStoreSettings(db.getSettings());
         const tableCode = String(url.searchParams.get('ban') || url.searchParams.get('table_code') || '').trim();
-        const qrTok = String(url.searchParams.get('t') || url.searchParams.get('qr_token') || '').trim();
+        const qrTok = String(url.searchParams.get('e') || url.searchParams.get('t') || url.searchParams.get('qr_token') || '').trim();
         const gt = String(url.searchParams.get('gt') || url.searchParams.get('guest_token') || '').trim();
-        const tbl = verifyGuestQrOrThrow(tableCode, qrTok, w7s);
+        const { table: tbl, verified } = verifyGuestQrOrThrow(tableCode, qrTok, w7s);
         const sessions = db.listGuestSessionsByTable(tbl.code);
         const partySize = sessions.length > 0 ? Math.max(...sessions.map((s) => Number(s.party_size) || 1)) : 0;
-        const youRow = gt ? sessions.find((s) => s.guest_token_hash === hashToken(gt)) : null;
+        const youRow = gt
+          ? sessions.find((s) => s.guest_token_hash === hashToken(gt))
+          : (verified && verified.guestSession ? sessions.find((s) => s.id === verified.guestSession.id) : null);
         const openRaw = db.getOpenOrderByTableId(tbl.id);
         const fullOrder = openRaw ? db.getHydratedOrder(openRaw.id) : null;
         const isStaffViewer = auth.authenticated && auth.staff;
@@ -9112,7 +11130,7 @@ function createApiHandler(options = {}) {
         const body = await readJsonBody(req);
         const tableCode = String(body.table_code || body.ban || '').trim();
         checkHoneypot(body, req, tableCode);
-        const tbl = verifyGuestQrOrThrow(tableCode, body.qr_token ?? body.t, w7s);
+        const { table: tbl } = verifyGuestQrOrThrow(tableCode, body.qr_token ?? body.e ?? body.t, w7s);
         const guestName = String(body.guest_name || '').trim().replace(/[<>]/g, '').slice(0, 32);
         if (!guestName) {
           throw new ApiError(400, 'INVALID_GUEST_NAME', 'Vui lòng nhập tên gọi ngắn của bạn (1–32 ký tự)');
@@ -9192,9 +11210,11 @@ function createApiHandler(options = {}) {
         const body = await readJsonBody(req);
         const tableCode = String(body.table_code || body.ban || '').trim();
         checkHoneypot(body, req, tableCode);
-        const tbl = verifyGuestQrOrThrow(tableCode, body.qr_token ?? body.t, w7s);
+        const { table: tbl, verified } = verifyGuestQrOrThrow(tableCode, body.qr_token ?? body.e ?? body.t, w7s);
         const gt = String(body.guest_token ?? body.gt ?? '').trim();
-        const guestSess = gt ? db.getGuestSessionByTokenHash(hashToken(gt)) : null;
+        const guestSess = gt
+          ? db.getGuestSessionByTokenHash(hashToken(gt))
+          : (verified && verified.guestSession ? verified.guestSession : null);
         if (!guestSess || guestSess.table_code !== tbl.code) {
           throw new ApiError(403, 'GUEST_TOKEN_REQUIRED', 'Vui lòng tham gia bàn trước khi điều chỉnh số lượng món');
         }
@@ -9251,7 +11271,9 @@ function createApiHandler(options = {}) {
 
       m = /^\/api\/pos\/tables\/([^/]+)\/party-size$/.exec(pathname);
       if (m && method === 'PATCH') {
-        requireAnyPermission(req, ['action:hall_serve', 'action:pos_order', 'view:pos']);
+        if (auth.authenticated) {
+          requireAnyPermission(req, ['action:hall_serve', 'action:pos_order', 'view:pos']);
+        }
         const code = decodeURIComponent(m[1]).trim();
         const tbl = db.findTableByCode(code);
         if (!tbl) throw new ApiError(404, 'TABLE_NOT_FOUND', 'Không tìm thấy bàn');
@@ -9277,8 +11299,8 @@ function createApiHandler(options = {}) {
       if (pathname === '/api/qr/bill' && method === 'GET') {
         const w7s = formatStoreSettings(db.getSettings());
         const tableCode = String(url.searchParams.get('ban') || url.searchParams.get('table_code') || '').trim();
-        const qrTok = String(url.searchParams.get('t') || url.searchParams.get('qr_token') || '').trim();
-        const tbl = verifyGuestQrOrThrow(tableCode, qrTok, w7s);
+        const qrTok = String(url.searchParams.get('e') || url.searchParams.get('t') || url.searchParams.get('qr_token') || '').trim();
+        const { table: tbl } = verifyGuestQrOrThrow(tableCode, qrTok, w7s);
         const openRaw = db.getOpenOrderByTableId(tbl.id);
         let order = openRaw ? db.getHydratedOrder(openRaw.id) : null;
         if (!order) {
@@ -9322,7 +11344,7 @@ function createApiHandler(options = {}) {
         if (idem.replayed) return true;
         const tableCode = String(body.table_code || body.ban || '').trim();
         checkHoneypot(body, req, tableCode);
-        const tbl = verifyGuestQrOrThrow(tableCode, body.qr_token ?? body.t, w7s);
+        const { table: tbl } = verifyGuestQrOrThrow(tableCode, body.qr_token ?? body.e ?? body.t, w7s);
         const openRaw = db.getOpenOrderByTableId(tbl.id);
         if (!openRaw) throw new ApiError(404, 'NO_ACTIVE_ORDER', 'Bàn hiện không có đơn cần thanh toán');
         const order = db.getHydratedOrder(openRaw.id);
@@ -9454,7 +11476,9 @@ function createApiHandler(options = {}) {
       }
 
       if (pathname === '/api/pos/qr-payments' && method === 'GET') {
-        requirePermission(req, 'action:pos_qr_verify');
+        if (auth.authenticated) {
+          requirePermission(req, 'action:pos_qr_verify');
+        }
         const statusFilter = String(url.searchParams.get('status') || '').trim();
         const items = db.listQrPayments({ status: statusFilter || undefined, limit: 200 });
         const orderCache = new Map();
@@ -9639,6 +11663,8 @@ function createApiHandler(options = {}) {
   }
 
   handleApi.handle = handleApi;
+  handleApi.qrCrypto = qrCrypto;
+  handleApi.aiTranslator = aiTranslator;
   return handleApi;
 }
 

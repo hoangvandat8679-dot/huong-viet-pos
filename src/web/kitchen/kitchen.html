@@ -18,17 +18,17 @@
       <a href="/" class="hv-brand">HƯƠNG VIỆT</a>
       <span class="hv-role-tag">
         <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 13.8A4 4 0 0 1 7.4 6a5 5 0 0 1 9.2 0A4 4 0 0 1 18 13.8V19H6z"/><path d="M6 16h12"/></svg>
-        Bếp · KDS
+        <span data-i18n="kitchen.role_tag">Bếp · KDS</span>
       </span>
     </div>
 
     <nav class="hv-screen-nav" aria-label="Điều hướng hệ thống">
-      <a href="/">Trang khách</a>
-      <a href="/kitchen" aria-current="page">Màn hình Bếp</a>
-      <a href="/hall">Phục vụ Hall</a>
-      <a href="/pos">Thu ngân POS</a>
-      <a href="/admin">Quản trị</a>
-      <a href="/clock" class="hv-nav-utility">Chấm công</a>
+      <a href="/" data-i18n="nav.guest">Trang khách</a>
+      <a href="/kitchen" aria-current="page" data-i18n="nav.kitchen">Màn hình Bếp</a>
+      <a href="/hall" data-i18n="nav.hall">Phục vụ Hall</a>
+      <a href="/pos" data-i18n="nav.pos">Thu ngân POS</a>
+      <a href="/admin" data-i18n="nav.admin">Quản trị</a>
+      <a href="/clock" class="hv-nav-utility" data-i18n="nav.clock">Chấm công</a>
     </nav>
 
     <div class="hv-topbar-end">
@@ -59,29 +59,29 @@
         <div class="kds-stats" id="kds-stats">
           <div class="kds-stat is-pending">
             <span class="kds-stat-dot" aria-hidden="true"></span>
-            <span class="kds-stat-label">Chờ nấu</span>
+            <span class="kds-stat-label" data-i18n="kitchen.stat.pending">Chờ nấu</span>
             <strong class="kds-stat-val hv-num" id="stat-pending">0</strong>
           </div>
           <div class="kds-stat is-cooking">
             <span class="kds-stat-dot" aria-hidden="true"></span>
-            <span class="kds-stat-label">Đang nấu</span>
+            <span class="kds-stat-label" data-i18n="kitchen.stat.cooking">Đang nấu</span>
             <strong class="kds-stat-val hv-num" id="stat-cooking">0</strong>
           </div>
           <div class="kds-stat is-ready">
             <span class="kds-stat-dot" aria-hidden="true"></span>
-            <span class="kds-stat-label">Chờ Hall</span>
+            <span class="kds-stat-label" data-i18n="kitchen.stat.ready">Chờ Hall</span>
             <strong class="kds-stat-val hv-num" id="stat-ready">0</strong>
           </div>
         </div>
 
         <div class="hv-seg kds-view-seg" role="group" aria-label="Chế độ xem phiếu bếp">
-          <button type="button" id="view-ticket" class="is-active" data-view="ticket" aria-pressed="true">Theo phiếu</button>
-          <button type="button" id="view-dish" data-view="dish" aria-pressed="false">Gộp theo món</button>
+          <button type="button" id="view-ticket" class="is-active" data-view="ticket" aria-pressed="true" data-i18n="kitchen.view.ticket">Theo phiếu</button>
+          <button type="button" id="view-dish" data-view="dish" aria-pressed="false" data-i18n="kitchen.view.dish">Gộp theo món</button>
         </div>
 
         <label class="hv-search kds-search">
           <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
-          <input type="search" id="kds-search" name="kdsSearch" placeholder="Tìm bàn, tên món…" autocomplete="off" aria-label="Tìm phiếu bếp">
+          <input type="search" id="kds-search" name="kdsSearch" placeholder="Tìm bàn, tên món…" data-i18n-placeholder="kitchen.search_ph" autocomplete="off" aria-label="Tìm phiếu bếp">
         </label>
 
         <div class="hv-pager kds-pager" id="kds-pager" aria-label="Phân trang phiếu bếp">
@@ -125,8 +125,8 @@
         <div class="hv-empty-icon">
           <svg class="hv-mi hv-mi-lg" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
         </div>
-        <strong class="kds-empty-title">Bếp hiện đã ra hết tất cả phiếu món</strong>
-        <p>Đơn mới từ mã QR tại bàn hoặc máy Thu ngân POS sẽ hiển thị tức thì kèm âm báo.</p>
+        <strong class="kds-empty-title" data-i18n="kitchen.empty_title">Bếp hiện đã ra hết tất cả phiếu món</strong>
+        <p data-i18n="kitchen.empty_desc">Đơn mới từ mã QR tại bàn hoặc máy Thu ngân POS sẽ hiển thị tức thì kèm âm báo.</p>
       </div>
     </section>
 
@@ -145,7 +145,7 @@
   <!-- Toast-style KDS Bump Bar Shortcut Legend -->
   <dialog id="dlg-kds-shortcuts" class="hv-dialog hv-no-print" closedby="any" aria-labelledby="dlg-kds-sc-title">
     <div class="hv-dialog-head">
-      <h2 id="dlg-kds-sc-title">Phím tắt Bếp (Bump Bar)</h2>
+      <h2 id="dlg-kds-sc-title" data-i18n="kitchen.shortcuts_title">Phím tắt Bếp (Bump Bar)</h2>
       <button type="button" class="hv-round-btn" data-close-kds-dlg="dlg-kds-shortcuts" aria-label="Đóng">✕</button>
     </div>
     <div class="hv-dialog-body">
@@ -164,6 +164,9 @@
     </div>
   </dialog>
 
+  <script src="/shared/i18n-pack.js"></script>
+  <script src="/shared/i18n.js"></script>
+  <script src="/shared/qr-scanner.js"></script>
   <script src="/shared/voice.js"></script>
   <script src="/shared/client.js"></script>
   <script src="/kitchen.js"></script>

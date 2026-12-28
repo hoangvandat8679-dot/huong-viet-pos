@@ -18,17 +18,17 @@
       <a href="/" class="hv-brand">HƯƠNG VIỆT</a>
       <span class="hv-role-tag">
         <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17h18"/><path d="M5 17a7 7 0 0 1 14 0"/><circle cx="12" cy="8" r="1.4"/><line x1="2" y1="20" x2="22" y2="20"/></svg>
-        Phục vụ · Hall
+        <span data-i18n="hall.role_tag">Phục vụ · Hall</span>
       </span>
     </div>
 
     <nav class="hv-screen-nav" aria-label="Điều hướng hệ thống">
-      <a href="/">Trang khách</a>
-      <a href="/kitchen">Màn hình Bếp</a>
-      <a href="/hall" aria-current="page">Phục vụ Hall</a>
-      <a href="/pos">Thu ngân POS</a>
-      <a href="/admin">Quản trị</a>
-      <a href="/clock" class="hv-nav-utility">Chấm công</a>
+      <a href="/" data-i18n="nav.guest">Trang khách</a>
+      <a href="/kitchen" data-i18n="nav.kitchen">Màn hình Bếp</a>
+      <a href="/hall" aria-current="page" data-i18n="nav.hall">Phục vụ Hall</a>
+      <a href="/pos" data-i18n="nav.pos">Thu ngân POS</a>
+      <a href="/admin" data-i18n="nav.admin">Quản trị</a>
+      <a href="/clock" class="hv-nav-utility" data-i18n="nav.clock">Chấm công</a>
     </nav>
 
     <div class="hv-topbar-end">
@@ -64,24 +64,24 @@
         <div class="hall-stats">
           <div class="hall-stat is-ready">
             <span class="hall-stat-dot" aria-hidden="true"></span>
-            <span class="hall-stat-label">Chờ đáp</span>
+            <span class="hall-stat-label" data-i18n="hall.stat.ready">Chờ đáp</span>
             <strong class="hall-stat-val hv-num" id="hall-stat-ready">0</strong>
           </div>
           <div class="hall-stat is-alert">
             <span class="hall-stat-dot" aria-hidden="true"></span>
-            <span class="hall-stat-label">Chuông gọi</span>
+            <span class="hall-stat-label" data-i18n="hall.stat.alerts">Chuông gọi</span>
             <strong class="hall-stat-val hv-num" id="hall-stat-alerts">0</strong>
           </div>
           <div class="hall-stat is-served">
             <span class="hall-stat-dot" aria-hidden="true"></span>
-            <span class="hall-stat-label">Đã đáp</span>
+            <span class="hall-stat-label" data-i18n="hall.stat.served">Đã đáp</span>
             <strong class="hall-stat-val hv-num" id="hall-stat-served">0</strong>
           </div>
         </div>
 
         <label class="hv-search hall-search">
           <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
-          <input type="search" id="hall-search" name="hallSearch" placeholder="Tìm bàn, khu vực, tên món…" autocomplete="off" aria-label="Tìm món chờ đáp">
+          <input type="search" id="hall-search" name="hallSearch" placeholder="Tìm bàn, khu vực, tên món…" data-i18n-placeholder="hall.search_ph" autocomplete="off" aria-label="Tìm món chờ đáp">
         </label>
 
         <div class="hv-pager hall-pager" id="hall-pager" aria-label="Phân trang bàn chờ đáp">
@@ -107,8 +107,8 @@
         <div class="hv-empty-icon">
           <svg class="hv-mi hv-mi-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17h18"/><path d="M5 17a7 7 0 0 1 14 0"/><circle cx="12" cy="8" r="1.4"/></svg>
         </div>
-        <strong class="hall-empty-title">Chưa có món nào đang chờ bưng từ Bếp</strong>
-        <p>Khi Bếp nhấn chuyển món qua Hall, thông tin bàn, khu vực, ảnh món và ghi chú khách sẽ hiển thị tức thì tại đây.</p>
+        <strong class="hall-empty-title" data-i18n="hall.empty_title">Chưa có món nào đang chờ bưng từ Bếp</strong>
+        <p data-i18n="hall.empty_desc">Khi Bếp nhấn chuyển món qua Hall, thông tin bàn, khu vực, ảnh món và ghi chú khách sẽ hiển thị tức thì tại đây.</p>
       </div>
     </section>
 
@@ -123,6 +123,9 @@
     </section>
   </main>
 
+  <script src="/shared/i18n-pack.js"></script>
+  <script src="/shared/i18n.js"></script>
+  <script src="/shared/qr-scanner.js"></script>
   <script src="/shared/client.js"></script>
   <script src="/hall.js"></script>
 </body>

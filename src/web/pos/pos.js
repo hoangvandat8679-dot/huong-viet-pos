@@ -14,6 +14,106 @@
     }
   }
 
+  /* ---------------- M5 Deferred Ops Auth & Payment Takeover Helpers ---------------- */
+  function getCurrentStaff() {
+    if (!HV.auth) return null;
+    if (typeof HV.auth.current === 'function') return HV.auth.current();
+    if (typeof HV.auth.getStaff === 'function') return HV.auth.getStaff();
+    return null;
+  }
+
+  function staffHasAnyPerm(staff, permOrList) {
+    if (!staff) return false;
+    if (HV.auth && typeof HV.auth.isOwner === 'function' && HV.auth.isOwner(staff)) return true;
+    if (!permOrList) return true;
+    const list = Array.isArray(permOrList) ? permOrList : [permOrList];
+    return list.some((p) => HV.auth && typeof HV.auth.can === 'function' && HV.auth.can(p, staff));
+  }
+
+  function formatCashierLabel(staff) {
+    if (!staff) return '';
+    return `${staff.staff_code || 'NV'} · ${staff.name || ''}`.trim();
+  }
+
+  function renderTakeoverCashierBanners() {
+    const st = getCurrentStaff();
+    const labelText = st
+      ? `Thu ngân tiếp quản: ${formatCashierLabel(st)}`
+      : 'Thu ngân tiếp quản: Chưa đăng nhập';
+    const pairs = [
+      ['checkout-cashier-bar', 'checkout-cashier-label', 'btn-checkout-switch-cashier'],
+      ['split-cashier-bar', 'split-cashier-label', 'btn-split-switch-cashier'],
+      ['qrpay-cashier-bar', 'qrpay-cashier-label', 'btn-qrpay-switch-cashier'],
+    ];
+    for (const [barId, lblId, btnId] of pairs) {
+      const bar = document.getElementById(barId);
+      const lbl = document.getElementById(lblId);
+      const btn = document.getElementById(btnId);
+      if (bar) bar.classList.toggle('is-unauth', !st);
+      if (lbl) lbl.textContent = labelText;
+      if (btn) btn.textContent = st ? 'Đổi thu ngân' : 'Quét thẻ thu ngân';
+    }
+  }
+
+  async function ensurePosStepUp({
+    permission = null,
+    anyPermission = null,
+    isPaymentTakeover = false,
+    allowSwitch = false,
+    title = 'Xác thực nhân viên để tiếp tục',
+    subtitle = 'Quét thẻ QR nhân viên (RSA + AES-256) để thực hiện thao tác bảo mật.',
+  } = {}) {
+    const permSpec = anyPermission || permission;
+    const cur = getCurrentStaff();
+    if (!allowSwitch && cur && staffHasAnyPerm(cur, permSpec)) {
+      return cur;
+    }
+    if (!HV.auth || typeof HV.auth.requireStepUp !== 'function') {
+      HV.toast('Vui lòng đăng nhập nhân viên để thực hiện thao tác này.', 'warn');
+      return null;
+    }
+    const staff = await HV.auth.requireStepUp({
+      permission: typeof permission === 'string' ? permission : undefined,
+      anyPermission: Array.isArray(anyPermission) ? anyPermission : undefined,
+      isPaymentTakeover,
+      allowSwitch: allowSwitch || Boolean(cur),
+      title,
+      reason: subtitle,
+      subtitle,
+    });
+    if (!staff) return null;
+    renderTakeoverCashierBanners();
+    return staff;
+  }
+
+  async function handleSwitchCashier(mode) {
+    const isQr = mode === 'qrpay';
+    const perm = isQr ? 'action:pos_qr_verify' : 'action:pos_checkout';
+    const staff = await ensurePosStepUp({
+      permission: perm,
+      isPaymentTakeover: true,
+      allowSwitch: true,
+      title: 'Đổi thu ngân tiếp quản thanh toán',
+      subtitle: 'Quét thẻ QR của thu ngân mới để tiếp quản phiên thanh toán này.',
+    });
+    if (staff) {
+      renderTakeoverCashierBanners();
+      HV.toast(`Thu ngân ${formatCashierLabel(staff)} đã tiếp quản thanh toán.`, 'success');
+    }
+  }
+
+  function attachOverrideAuth(payload, ovAuth) {
+    if (!ovAuth) return payload;
+    if (typeof ovAuth === 'string') {
+      payload.override_pin = ovAuth;
+    } else if (typeof ovAuth === 'object') {
+      if (ovAuth.pin) payload.override_pin = ovAuth.pin;
+      if (ovAuth.qr_token) payload.override_qr_token = ovAuth.qr_token;
+      else if (ovAuth.override_qr_token) payload.override_qr_token = ovAuth.override_qr_token;
+    }
+    return payload;
+  }
+
   const state = {
     settings: {
       restaurant_name: 'NHÀ HÀNG HƯƠNG VIỆT',
@@ -482,7 +582,7 @@
           : '';
 
         return `
-          <button type="button" class="pos-table-card is-${esc(t.status)}${isSelected ? ' is-selected' : ''}" data-code="${esc(t.code)}" data-select-table="${esc(t.code)}">
+          <button type="button" class="pos-table-card is-${esc(t.status)}${isSelected ? ' is-selected' : ''}" data-table="${esc(t.code)}" data-code="${esc(t.code)}" data-select-table="${esc(t.code)}">
             <div class="pos-t-top">
               <span class="pos-t-code">${esc(customTitle)}</span>
               ${bellDot}
@@ -897,12 +997,24 @@
       setPosMobilePane('bill');
     }
 
+    const targetCode = String(code);
     try {
-      const sess = await HV.get(`/api/tables/${encodeURIComponent(code)}/session`);
-      if (sess && sess.order && sess.order.status === 'open') {
-        upsertOpenOrder(sess.order);
-      } else if (state.activeOrder && String(state.activeOrder.table_code) === String(code)) {
-        state.activeOrder = null;
+      if (getCurrentStaff()) {
+        const sess = await HV.get(`/api/tables/${encodeURIComponent(targetCode)}/session`);
+        if (sess && sess.order && sess.order.status === 'open') {
+          upsertOpenOrder(sess.order);
+        } else if (state.activeOrder && String(state.activeOrder.table_code) === targetCode) {
+          state.activeOrder = null;
+        }
+      } else {
+        const ordRes = await HV.get('/api/orders', { status: 'open' });
+        if (ordRes && Array.isArray(ordRes.orders)) {
+          state.openOrders = ordRes.orders;
+          for (const o of state.openOrders) {
+            if (orderNeedsQrApproval(o)) upsertPendingApproval(o);
+          }
+          reconcileActiveOrderFromState();
+        }
       }
       renderAll();
     } catch (_) {}
@@ -1041,7 +1153,7 @@
     let payload;
     if (state.activeOrder && state.activeOrder.status === 'open') {
       endpoint = `/api/orders/${state.activeOrder.id}/items`;
-      payload = { items: itemsPayload };
+      payload = { source: 'pos', items: itemsPayload };
     } else if (state.selection.kind === 'table') {
       payload = {
         table_code: state.selection.tableCode,
@@ -1161,6 +1273,12 @@
 
   async function openShiftModal() {
     if (!dom.dlgShift || !dom.shiftBody) return;
+    const staff = await ensurePosStepUp({
+      anyPermission: ['action:shift_open_close', 'admin:invoices', 'admin:reports'],
+      title: 'Xác thực xem ca thu ngân',
+      subtitle: 'Quét thẻ QR thu ngân hoặc quản lý để xem chi tiết ca và két tiền.',
+    });
+    if (!staff) return;
     dom.shiftBody.innerHTML = `<p class="hv-muted">Đang tải thông tin ca thu ngân…</p>`;
     openDialog(dom.dlgShift);
     try {
@@ -1281,7 +1399,13 @@
     }
   }
 
-  function openShiftOpenModal() {
+  async function openShiftOpenModal() {
+    const staff = await ensurePosStepUp({
+      permission: 'action:shift_open_close',
+      title: 'Xác thực mở ca thu ngân',
+      subtitle: 'Quét thẻ QR nhân viên có quyền mở/chốt ca thu ngân.',
+    });
+    if (!staff) return;
     closeDialog(dom.dlgShift);
     const dlg = document.getElementById('dlg-shift-open');
     if (!dlg) return;
@@ -1293,10 +1417,12 @@
   }
 
   async function submitShiftOpen() {
-    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:shift_open_close')) {
-      HV.toast('Tài khoản của bạn chưa được cấp quyền mở/đóng ca thu ngân.', 'warn');
-      return;
-    }
+    const staff = await ensurePosStepUp({
+      permission: 'action:shift_open_close',
+      title: 'Xác thực mở ca thu ngân',
+      subtitle: 'Quét thẻ QR nhân viên có quyền mở/chốt ca thu ngân.',
+    });
+    if (!staff) return;
     const label = (document.getElementById('shopen-label')?.value || '').trim() || 'Ca thu ngân';
     const note = (document.getElementById('shopen-note')?.value || '').trim();
     const { counts, total } = readDenomCounts('shopen-denom-grid');
@@ -1324,7 +1450,13 @@
     }
   }
 
-  function openCashMovementModal() {
+  async function openCashMovementModal() {
+    const staff = await ensurePosStepUp({
+      anyPermission: ['action:shift_open_close', 'action:cash_movement_high'],
+      title: 'Xác thực thu / chi két tiền',
+      subtitle: 'Quét thẻ QR nhân viên để thực hiện thu / chi hoặc nộp két.',
+    });
+    if (!staff) return;
     const dlg = document.getElementById('dlg-cash-movement');
     if (!dlg) return;
     state.cmovKind = 'cash_in';
@@ -1337,6 +1469,12 @@
   }
 
   async function submitCashMovement() {
+    const staff = await ensurePosStepUp({
+      anyPermission: ['action:shift_open_close', 'action:cash_movement_high'],
+      title: 'Xác thực thu / chi két tiền',
+      subtitle: 'Quét thẻ QR nhân viên để ghi nhận giao dịch két tiền.',
+    });
+    if (!staff) return;
     const kind = state.cmovKind || 'cash_in';
     const amount = Math.round(Number(document.getElementById('cmov-amount')?.value) || 0);
     const reason = (document.getElementById('cmov-reason')?.value || '').trim();
@@ -1350,15 +1488,14 @@
     }
     const needsOverride = kind === 'safe_drop' || (kind === 'cash_out' && amount > 200000);
     const overrideLabel = `${DRAWER_KIND_LABELS[kind] || kind}: ${HV.vnd(amount)} — ${reason}`;
-    let overridePin = null;
+    let overrideAuth = null;
     if (needsOverride) {
-      overridePin = await ensureOverrideIfNeeded(overrideLabel, null, 'action:cash_movement_high');
-      if (overridePin === false) return;
+      overrideAuth = await ensureOverrideIfNeeded(overrideLabel, null, 'action:cash_movement_high');
+      if (overrideAuth === false) return;
     }
 
-    const sendMov = async (pinToUse) => {
-      const payload = { kind, amount, reason };
-      if (pinToUse) payload.override_pin = pinToUse;
+    const sendMov = async (ovToUse) => {
+      const payload = attachOverrideAuth({ kind, amount, reason }, ovToUse);
       return HV.post('/api/admin/shifts/movement', payload);
     };
 
@@ -1366,12 +1503,12 @@
     if (btn) btn.disabled = true;
     try {
       try {
-        await sendMov(overridePin);
+        await sendMov(overrideAuth);
       } catch (err) {
-        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overridePin && HV.requestManagerOverride) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overrideAuth && HV.requestManagerOverride) {
           const ov = await HV.requestManagerOverride(overrideLabel);
           if (!ov || !ov.ok) return;
-          await sendMov(ov.pin);
+          await sendMov({ pin: ov.pin, qr_token: ov.qr_token || ov.override_qr_token });
         } else {
           throw err;
         }
@@ -1386,7 +1523,13 @@
     }
   }
 
-  function openNoSaleDrawerModal() {
+  async function openNoSaleDrawerModal() {
+    const staff = await ensurePosStepUp({
+      anyPermission: ['action:shift_open_close', 'action:drawer_no_sale'],
+      title: 'Xác thực mở két không bán hàng (F9)',
+      subtitle: 'Quét thẻ QR nhân viên trước khi mở két No-Sale.',
+    });
+    if (!staff) return;
     const dlg = document.getElementById('dlg-open-drawer');
     if (!dlg) return;
     document.getElementById('drw-reason').value = '';
@@ -1396,18 +1539,23 @@
   }
 
   async function submitNoSaleDrawer() {
+    const staff = await ensurePosStepUp({
+      anyPermission: ['action:shift_open_close', 'action:drawer_no_sale'],
+      title: 'Xác thực mở két không bán hàng (F9)',
+      subtitle: 'Quét thẻ QR nhân viên trước khi gửi lệnh mở két No-Sale.',
+    });
+    if (!staff) return;
     const reason = (document.getElementById('drw-reason')?.value || '').trim();
     if (reason.length < 2) {
       HV.toast('Vui lòng nhập lý do mở két (bắt buộc)', 'warn');
       return;
     }
     const overrideLabel = `Mở két không bán hàng (No-Sale) — ${reason}`;
-    const overridePin = await ensureOverrideIfNeeded(overrideLabel, null, 'action:drawer_no_sale');
-    if (overridePin === false) return;
+    const overrideAuth = await ensureOverrideIfNeeded(overrideLabel, null, 'action:drawer_no_sale');
+    if (overrideAuth === false) return;
 
-    const sendPulse = async (pinToUse) => {
-      const payload = { kind: 'no_sale', reason };
-      if (pinToUse) payload.override_pin = pinToUse;
+    const sendPulse = async (ovToUse) => {
+      const payload = attachOverrideAuth({ kind: 'no_sale', reason }, ovToUse);
       return HV.post('/api/admin/shifts/open-drawer', payload);
     };
 
@@ -1416,12 +1564,12 @@
     try {
       let res;
       try {
-        res = await sendPulse(overridePin);
+        res = await sendPulse(overrideAuth);
       } catch (err) {
-        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overridePin && HV.requestManagerOverride) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overrideAuth && HV.requestManagerOverride) {
           const ov = await HV.requestManagerOverride(overrideLabel);
           if (!ov || !ov.ok) return;
-          res = await sendPulse(ov.pin);
+          res = await sendPulse({ pin: ov.pin, qr_token: ov.qr_token || ov.override_qr_token });
         } else {
           throw err;
         }
@@ -1476,7 +1624,13 @@
     }
   }
 
-  function openShiftCloseModal() {
+  async function openShiftCloseModal() {
+    const staff = await ensurePosStepUp({
+      permission: 'action:shift_open_close',
+      title: 'Xác thực chốt ca thu ngân',
+      subtitle: 'Quét thẻ QR nhân viên có quyền chốt ca Z-Report.',
+    });
+    if (!staff) return;
     if (!state.currentShift) {
       HV.toast('Chưa có ca thu ngân nào đang mở', 'warn');
       return;
@@ -1525,10 +1679,12 @@
   }
 
   async function submitShiftClose() {
-    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:shift_open_close')) {
-      HV.toast('Tài khoản của bạn chưa được cấp quyền mở/đóng ca thu ngân.', 'warn');
-      return;
-    }
+    const staff = await ensurePosStepUp({
+      permission: 'action:shift_open_close',
+      title: 'Xác thực chốt ca thu ngân',
+      subtitle: 'Quét thẻ QR nhân viên có quyền mở/đóng ca thu ngân.',
+    });
+    if (!staff) return;
     const { counts } = readDenomCounts('shclose-denom-grid');
     const counted_cash = Math.max(0, Math.round(Number(document.getElementById('shclose-cash')?.value) || 0));
     const note = (document.getElementById('shclose-note')?.value || '').trim();
@@ -1571,7 +1727,7 @@
       if (state.activeOrder && state.activeOrder.status === 'open') {
         const res = await HV.post(
           `/api/orders/${state.activeOrder.id}/items`,
-          { items: [{ item_id: dishId, qty: 1, instant_serve: instant }] },
+          { source: 'pos', items: [{ item_id: dishId, qty: 1, instant_serve: instant }] },
           { headers: { 'Idempotency-Key': idemKey } }
         );
         if (res && res.order) upsertOpenOrder(res.order);
@@ -1624,11 +1780,36 @@
       openVoidModal(itemId);
       return;
     }
+    let overrideAuth = null;
+    const overrideReason = `Giảm số lượng món: ${line.dish_name} (${line.qty} → ${nextQty})`;
+    if (delta < 0) {
+      const staff = await ensurePosStepUp({
+        anyPermission: ['action:pos_void_cancel', 'action:pos_order'],
+        title: 'Xác thực giảm số lượng món',
+        subtitle: 'Giảm số lượng món trên đơn được ghi nhật ký kiểm toán — vui lòng quét thẻ QR nhân viên.',
+      });
+      if (!staff) return;
+      overrideAuth = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_void_cancel');
+      if (overrideAuth === false) return;
+    }
+    const sendDelta = async (ovToUse) => {
+      const payload = attachOverrideAuth({ qty: nextQty }, ovToUse);
+      return HV.patch(`/api/order-items/${encodeURIComponent(itemId)}`, payload);
+    };
     state.busyKeys.add(lockKey);
     try {
-      const res = await HV.patch(`/api/order-items/${encodeURIComponent(itemId)}`, {
-        qty: nextQty,
-      });
+      let res;
+      try {
+        res = await sendDelta(overrideAuth);
+      } catch (err) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overrideAuth && HV.requestManagerOverride) {
+          const ov = await HV.requestManagerOverride(overrideReason);
+          if (!ov || !ov.ok) return;
+          res = await sendDelta({ pin: ov.pin, qr_token: ov.qr_token || ov.override_qr_token });
+        } else {
+          throw err;
+        }
+      }
       if (res && res.order) upsertOpenOrder(res.order);
       renderAll();
     } catch (err) {
@@ -1638,18 +1819,26 @@
     }
   }
 
-  function openVoidModal(itemId) {
+  async function openVoidModal(itemId) {
     if (!state.activeOrder) return;
     const line = (state.activeOrder.items || []).find((i) => Number(i.id) === Number(itemId));
     if (!line) return;
+    const staff = await ensurePosStepUp({
+      anyPermission: ['action:pos_void_cancel', 'action:pos_order'],
+      title: 'Xác thực huỷ món',
+      subtitle: 'Huỷ món trên hoá đơn yêu cầu quét thẻ QR nhân viên để ghi nhật ký kiểm toán.',
+    });
+    if (!staff) return;
     state.voidTargetItem = line;
     dom.voidItemLabel.textContent = `Món: ${line.dish_name} (×${line.qty})`;
     dom.voidReason.value = '';
     openDialog(dom.dlgVoid);
   }
 
-  async function ensureOverrideIfNeeded(reason, explicitPin, permKey) {
-    if (explicitPin) return explicitPin;
+  async function ensureOverrideIfNeeded(reason, explicitAuth, permKey) {
+    if (explicitAuth) {
+      return typeof explicitAuth === 'string' ? { pin: explicitAuth } : explicitAuth;
+    }
     if (HV.auth && typeof HV.auth.isOwner === 'function' && HV.auth.isOwner()) return null;
     if (permKey && HV.auth && typeof HV.auth.can === 'function') {
       if (HV.auth.can(permKey)) return null;
@@ -1658,35 +1847,41 @@
     }
     if (!HV.requestManagerOverride) return null;
     const ov = await HV.requestManagerOverride(reason);
-    return ov && ov.ok ? ov.pin : false;
+    if (!ov || !ov.ok) return false;
+    return { pin: ov.pin || '', qr_token: ov.qr_token || ov.override_qr_token || '' };
   }
 
   async function submitVoidItem(e) {
     e.preventDefault();
     if (!state.voidTargetItem) return;
+    const staff = await ensurePosStepUp({
+      anyPermission: ['action:pos_void_cancel', 'action:pos_order'],
+      title: 'Xác thực huỷ món',
+      subtitle: 'Quét thẻ QR nhân viên trước khi huỷ món khỏi hoá đơn.',
+    });
+    if (!staff) return;
     const item = state.voidTargetItem;
     const itemId = item.id;
     const reason = dom.voidReason.value.trim() || 'Thu ngân huỷ món';
     const overrideReason = `Huỷ món: ${item.dish_name} (×${item.qty}) — ${reason}`;
 
-    let overridePin = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_void_cancel');
-    if (overridePin === false) return;
+    const overrideAuth = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_void_cancel');
+    if (overrideAuth === false) return;
 
-    const sendVoid = async (pinToUse) => {
-      const payload = { status: 'cancelled', cancel_reason: reason };
-      if (pinToUse) payload.override_pin = pinToUse;
+    const sendVoid = async (ovToUse) => {
+      const payload = attachOverrideAuth({ status: 'cancelled', cancel_reason: reason }, ovToUse);
       return HV.patch(`/api/order-items/${encodeURIComponent(itemId)}`, payload);
     };
 
     try {
       let res;
       try {
-        res = await sendVoid(overridePin);
+        res = await sendVoid(overrideAuth);
       } catch (err) {
-        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overridePin && HV.requestManagerOverride) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overrideAuth && HV.requestManagerOverride) {
           const ov = await HV.requestManagerOverride(overrideReason);
           if (!ov || !ov.ok) return;
-          res = await sendVoid(ov.pin);
+          res = await sendVoid({ pin: ov.pin, qr_token: ov.qr_token || ov.override_qr_token });
         } else {
           throw err;
         }
@@ -1703,7 +1898,7 @@
   }
 
   async function updatePricing() {
-    if (!state.activeOrder) return;
+    if (!state.activeOrder) return false;
     const discount_type = dom.discountType.value === 'percent' ? 'percent' : 'amount';
     const rawVal = Number(dom.discountValue.value);
     const discount_value =
@@ -1734,42 +1929,53 @@
       dom.vatRate.value = String(curTot.vat_rate || 0);
     };
 
-    let overridePin = null;
+    const staff = await ensurePosStepUp({
+      anyPermission: ['action:pos_order', 'action:pos_checkout', 'action:pos_void_cancel'],
+      title: 'Xác thực chỉnh giảm giá / thuế',
+      subtitle: 'Điều chỉnh giảm giá, phí dịch vụ hoặc VAT được ghi nhật ký kiểm toán — vui lòng quét thẻ QR nhân viên.',
+    });
+    if (!staff) {
+      revertInputs();
+      return false;
+    }
+
+    let overrideAuth = null;
     if (needsOverride) {
-      overridePin = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_discount_high');
-      if (overridePin === false) {
+      overrideAuth = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_discount_high');
+      if (overrideAuth === false) {
         revertInputs();
-        return;
+        return false;
       }
     }
 
-    const sendPricing = async (pinToUse) => {
-      const payload = { discount_type, discount_value, service_rate, vat_rate };
-      if (pinToUse) payload.override_pin = pinToUse;
+    const sendPricing = async (ovToUse) => {
+      const payload = attachOverrideAuth({ discount_type, discount_value, service_rate, vat_rate }, ovToUse);
       return HV.patch(`/api/orders/${state.activeOrder.id}/pricing`, payload);
     };
 
     try {
       let res;
       try {
-        res = await sendPricing(overridePin);
+        res = await sendPricing(overrideAuth);
       } catch (err) {
-        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overridePin && HV.requestManagerOverride) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overrideAuth && HV.requestManagerOverride) {
           const ov = await HV.requestManagerOverride(overrideReason);
           if (!ov || !ov.ok) {
             revertInputs();
-            return;
+            return false;
           }
-          res = await sendPricing(ov.pin);
+          res = await sendPricing({ pin: ov.pin, qr_token: ov.qr_token || ov.override_qr_token });
         } else {
           throw err;
         }
       }
       if (res && res.order) upsertOpenOrder(res.order);
       renderAll();
+      return true;
     } catch (err) {
       revertInputs();
       HV.toast(err.message || 'Không thể cập nhật giảm giá / thuế', 'error');
+      return false;
     }
   }
 
@@ -1875,15 +2081,20 @@
   async function submitCancelOrder(e) {
     e.preventDefault();
     if (!state.activeOrder || state.busyKeys.has('cancel-order')) return;
+    const staff = await ensurePosStepUp({
+      anyPermission: ['action:pos_void_cancel', 'action:pos_order', 'action:pos_checkout'],
+      title: 'Xác thực huỷ đơn hàng',
+      subtitle: 'Huỷ toàn bộ đơn hàng yêu cầu quét thẻ QR nhân viên và ghi nhật ký kiểm toán.',
+    });
+    if (!staff) return;
     const reason = dom.cancelOrderReason.value.trim() || 'Thu ngân huỷ đơn';
     const overrideReason = `Huỷ toàn bộ đơn ${state.activeOrder.order_code || ''} — ${reason}`;
 
-    const overridePin = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_void_cancel');
-    if (overridePin === false) return;
+    const overrideAuth = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_void_cancel');
+    if (overrideAuth === false) return;
 
-    const sendCancel = async (pinToUse) => {
-      const payload = { reason };
-      if (pinToUse) payload.override_pin = pinToUse;
+    const sendCancel = async (ovToUse) => {
+      const payload = attachOverrideAuth({ reason }, ovToUse);
       return HV.post(`/api/orders/${state.activeOrder.id}/cancel`, payload);
     };
 
@@ -1892,12 +2103,12 @@
     if (submitBtn) submitBtn.disabled = true;
     try {
       try {
-        await sendCancel(overridePin);
+        await sendCancel(overrideAuth);
       } catch (err) {
-        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overridePin && HV.requestManagerOverride) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overrideAuth && HV.requestManagerOverride) {
           const ov = await HV.requestManagerOverride(overrideReason);
           if (!ov || !ov.ok) return;
-          await sendCancel(ov.pin);
+          await sendCancel({ pin: ov.pin, qr_token: ov.qr_token || ov.override_qr_token });
         } else {
           throw err;
         }
@@ -1913,10 +2124,19 @@
     }
   }
 
-  function openSplitModal() {
+  async function openSplitModal() {
     if (!state.activeOrder) return;
     const activeItems = (state.activeOrder.items || []).filter((i) => i && i.status !== 'cancelled');
     if (activeItems.length === 0) return;
+
+    const staff = await ensurePosStepUp({
+      permission: 'action:pos_checkout',
+      isPaymentTakeover: true,
+      title: 'Đăng nhập tiếp quản tách hoá đơn',
+      subtitle: 'Quét thẻ QR thu ngân để tiếp quản thanh toán tách đơn cho khách.',
+    });
+    if (!staff) return;
+    renderTakeoverCashierBanners();
 
     state.splitMethod = 'cash';
     syncSplitMethodChips();
@@ -1977,6 +2197,13 @@
   async function submitSplitBill(e) {
     e.preventDefault();
     if (!state.activeOrder || state.busyKeys.has('split')) return;
+    const staff = await ensurePosStepUp({
+      permission: 'action:pos_checkout',
+      isPaymentTakeover: true,
+      title: 'Đăng nhập tiếp quản tách hoá đơn',
+      subtitle: 'Quét thẻ QR thu ngân để xác nhận thanh toán phần tách.',
+    });
+    if (!staff) return;
     const picked = [];
     for (const row of dom.splitTbody.querySelectorAll('tr[data-item-id]')) {
       const cb = row.querySelector('.split-cb');
@@ -2028,8 +2255,16 @@
     return order.items.some((i) => i && i.status !== 'cancelled' && i.status !== 'served');
   }
 
-  function openCheckoutModal() {
+  async function openCheckoutModal() {
     if (!state.activeOrder) return;
+    const staff = await ensurePosStepUp({
+      permission: 'action:pos_checkout',
+      isPaymentTakeover: true,
+      title: 'Đăng nhập tiếp quản thanh toán',
+      subtitle: 'Quét thẻ QR nhân viên thu ngân để tiếp quản và chốt hoá đơn cho khách.',
+    });
+    if (!staff) return;
+    renderTakeoverCashierBanners();
     clearPosIdemKey('checkout');
     const tot = getTotals(state.activeOrder);
     const hasUnserved = orderHasUnservedItems(state.activeOrder);
@@ -2090,6 +2325,13 @@
 
   async function executeCheckout(unservedAction = null, reconcileQrPayments = false) {
     if (!state.activeOrder || state.busy) return;
+    const staff = await ensurePosStepUp({
+      permission: 'action:pos_checkout',
+      isPaymentTakeover: true,
+      title: 'Đăng nhập tiếp quản thanh toán',
+      subtitle: 'Quét thẻ QR thu ngân để xác nhận chốt hoá đơn thanh toán.',
+    });
+    if (!staff) return;
     const orderToPay = state.activeOrder;
     const tot = getTotals(orderToPay);
 
@@ -2379,6 +2621,14 @@
   });
 
   async function openHistoryDialog() {
+    if (!getCurrentStaff()) {
+      const staff = await ensurePosStepUp({
+        anyPermission: ['admin:reports', 'admin:invoices', 'action:pos_checkout'],
+        title: 'Xác thực xem lịch sử hoá đơn',
+        subtitle: 'Quét thẻ QR thu ngân hoặc quản lý để xem và in lại hoá đơn trong ngày.',
+      });
+      if (!staff) return;
+    }
     openDialog(dom.dlgHistory);
     dom.historyList.innerHTML = '<div class="hv-empty">Đang tải danh sách hoá đơn…</div>';
     try {
@@ -2459,6 +2709,13 @@
   }
 
   async function openInvoiceAdjustModal(invId) {
+    const staff = await ensurePosStepUp({
+      anyPermission: ['action:pos_invoice_adjust', 'action:pos_checkout', 'admin:invoices'],
+      isPaymentTakeover: true,
+      title: 'Xác thực điều chỉnh / hoàn tiền hoá đơn',
+      subtitle: 'Điều chỉnh hoá đơn đã thu hoặc hoàn tiền yêu cầu quét thẻ QR nhân viên.',
+    });
+    if (!staff) return;
     const dlg = document.getElementById('dlg-invoice-adjust');
     if (!dlg) return;
     try {
@@ -2548,6 +2805,13 @@
   }
 
   async function submitInvoiceAdjust() {
+    const staff = await ensurePosStepUp({
+      anyPermission: ['action:pos_invoice_adjust', 'action:pos_checkout', 'admin:invoices'],
+      isPaymentTakeover: true,
+      title: 'Xác thực điều chỉnh / hoàn tiền hoá đơn',
+      subtitle: 'Quét thẻ QR nhân viên trước khi lập Credit Note / hoàn tiền.',
+    });
+    if (!staff) return;
     const inv = state.adjInvoice;
     if (!inv) return;
     const kind = state.adjMode || 'discount_adjust';
@@ -2574,12 +2838,11 @@
     }
 
     const overrideReason = `${ADJ_KIND_LABELS[kind] || kind} HĐ ${inv.invoice_code} — ${reason}`;
-    const overridePin = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_invoice_adjust');
-    if (overridePin === false) return;
+    const overrideAuth = await ensureOverrideIfNeeded(overrideReason, null, 'action:pos_invoice_adjust');
+    if (overrideAuth === false) return;
 
-    const sendAdj = async (pinToUse) => {
-      const payload = Object.assign({}, basePayload);
-      if (pinToUse) payload.override_pin = pinToUse;
+    const sendAdj = async (ovToUse) => {
+      const payload = attachOverrideAuth(Object.assign({}, basePayload), ovToUse);
       return HV.post(`/api/admin/invoices/${encodeURIComponent(inv.id)}/adjust`, payload);
     };
 
@@ -2588,12 +2851,12 @@
     try {
       let res;
       try {
-        res = await sendAdj(overridePin);
+        res = await sendAdj(overrideAuth);
       } catch (err) {
-        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overridePin && HV.requestManagerOverride) {
+        if (err && err.status === 403 && err.code === 'MANAGER_OVERRIDE_REQUIRED' && !overrideAuth && HV.requestManagerOverride) {
           const ov = await HV.requestManagerOverride(overrideReason);
           if (!ov || !ov.ok) return;
-          res = await sendAdj(ov.pin);
+          res = await sendAdj({ pin: ov.pin, qr_token: ov.qr_token || ov.override_qr_token });
         } else {
           throw err;
         }
@@ -2610,10 +2873,12 @@
   }
 
   async function handlePosQrApproval(orderId, action) {
-    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:qr_approve')) {
-      HV.toast('Tài khoản của bạn chưa được cấp quyền duyệt/từ chối đơn QR.', 'warn');
-      return;
-    }
+    const staff = await ensurePosStepUp({
+      permission: 'action:qr_approve',
+      title: action === 'approve' ? 'Xác thực duyệt đơn QR' : 'Xác thực từ chối đơn QR',
+      subtitle: 'Duyệt hoặc từ chối đơn QR yêu cầu quét thẻ QR nhân viên có quyền (action:qr_approve).',
+    });
+    if (!staff) return;
     const lockKey = `qrappr:${orderId}`;
     if (state.busyKeys.has(lockKey)) return;
     state.busyKeys.add(lockKey);
@@ -2727,7 +2992,13 @@
   document.getElementById('btn-move-table').addEventListener('click', openMoveModal);
   document.getElementById('btn-merge-table').addEventListener('click', openMergeModal);
   document.getElementById('btn-split-bill').addEventListener('click', openSplitModal);
-  document.getElementById('btn-cancel-order').addEventListener('click', () => {
+  document.getElementById('btn-cancel-order').addEventListener('click', async () => {
+    const staff = await ensurePosStepUp({
+      anyPermission: ['action:pos_void_cancel', 'action:pos_order', 'action:pos_checkout'],
+      title: 'Xác thực huỷ đơn hàng',
+      subtitle: 'Huỷ toàn bộ đơn hàng yêu cầu quét thẻ QR nhân viên và ghi nhật ký.',
+    });
+    if (!staff) return;
     dom.cancelOrderReason.value = '';
     openDialog(dom.dlgCancelOrder);
   });
@@ -2902,7 +3173,7 @@
     if (state.stagedItems[idx]) state.stagedItems[idx].note = inp.value;
   });
 
-  document.getElementById('pos-voucher-chips')?.addEventListener('click', (e) => {
+  document.getElementById('pos-voucher-chips')?.addEventListener('click', async (e) => {
     const chip = e.target.closest('[data-voucher-code]');
     if (!chip || !state.activeOrder) return;
     const code = chip.getAttribute('data-voucher-code');
@@ -2915,8 +3186,10 @@
     }
     dom.discountType.value = promo.type === 'percent' ? 'percent' : 'amount';
     dom.discountValue.value = String(Number(promo.value) || 0);
-    updatePricing();
-    HV.toast(`Đã áp dụng voucher ${promo.code}`, 'success');
+    const ok = await updatePricing();
+    if (ok) {
+      HV.toast(`Đã áp dụng voucher ${promo.code}`, 'success');
+    }
   });
 
   const posScopeRoot =
@@ -2924,6 +3197,12 @@
     document;
 
   posScopeRoot.addEventListener('click', async (e) => {
+    const switchCashierBtn = e.target.closest('[data-switch-cashier]');
+    if (switchCashierBtn) {
+      handleSwitchCashier(switchCashierBtn.getAttribute('data-switch-cashier'));
+      return;
+    }
+
     const closeBtn = e.target.closest('[data-close-dlg]');
     if (closeBtn) {
       closeDialog(document.getElementById(closeBtn.getAttribute('data-close-dlg')));
@@ -3038,6 +3317,12 @@
 
     const cancelRsv = e.target.closest('[data-modal-cancel-rsv]');
     if (cancelRsv) {
+      const staff = await ensurePosStepUp({
+        anyPermission: ['action:pos_order', 'action:hall_serve', 'view:pos'],
+        title: 'Xác thực huỷ phiếu đặt bàn',
+        subtitle: 'Huỷ đặt bàn yêu cầu quét thẻ QR nhân viên để lưu nhật ký.',
+      });
+      if (!staff) return;
       const id = cancelRsv.getAttribute('data-modal-cancel-rsv');
       try {
         await HV.patch(`/api/reservations/${encodeURIComponent(id)}`, { status: 'cancelled' });
@@ -3051,6 +3336,12 @@
 
     const reprintBtn = e.target.closest('[data-reprint-inv]');
     if (reprintBtn) {
+      const staff = await ensurePosStepUp({
+        anyPermission: ['action:pos_order', 'action:pos_checkout', 'action:pos_void_cancel'],
+        title: 'Xác thực xem / in lại hoá đơn',
+        subtitle: 'Quét thẻ QR nhân viên để xem và in lại hoá đơn.',
+      });
+      if (!staff) return;
       const id = reprintBtn.getAttribute('data-reprint-inv');
       try {
         const res = await HV.get(`/api/invoices/${encodeURIComponent(id)}`);
@@ -3265,15 +3556,20 @@
   async function openQrPaymentsModal() {
     const dlg = document.getElementById('dlg-qr-payments');
     if (!dlg) return;
+    renderTakeoverCashierBanners();
     openDialog(dlg);
     await loadQrPayments();
   }
 
   async function handleQrPaymentAction(id, action) {
-    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:pos_qr_verify')) {
-      HV.toast('Tài khoản của bạn chưa được cấp quyền xác nhận chuyển khoản QR.', 'warn');
-      return;
-    }
+    const staff = await ensurePosStepUp({
+      permission: 'action:pos_qr_verify',
+      isPaymentTakeover: true,
+      title: 'Đăng nhập tiếp quản xác nhận VietQR',
+      subtitle: 'Quét thẻ QR thu ngân để xác nhận hoặc từ chối giao dịch chuyển khoản tại bàn.',
+    });
+    if (!staff) return;
+    renderTakeoverCashierBanners();
     const lockKey = `qrpay:${id}`;
     if (state.busyKeys.has(lockKey)) return;
     state.busyKeys.add(lockKey);
@@ -3348,30 +3644,43 @@
     }
   });
 
-  /* ---------------- WebSocket Sync (Auth-Gated) ---------------- */
+  /* ---------------- WebSocket Sync (Deferred Auth) ---------------- */
   if (HV.notifications && typeof HV.notifications.mountAudioControls === 'function') {
     HV.notifications.mountAudioControls(dom.soundBtn, { sampleKind: 'payment' });
   }
   const onPosPermUpdated = () => {
     if (HV.auth && typeof HV.auth.applyNavVisibility === 'function') HV.auth.applyNavVisibility();
     const qrBtn = document.getElementById('btn-open-qr-payments');
+    const st = getCurrentStaff();
     if (qrBtn && HV.auth && typeof HV.auth.can === 'function') {
-      qrBtn.hidden = !HV.auth.can('action:pos_qr_verify') && !HV.auth.can('action:pos_checkout');
+      qrBtn.hidden = Boolean(st) && !HV.auth.can('action:pos_qr_verify') && !HV.auth.can('action:pos_checkout');
     }
+    renderTakeoverCashierBanners();
     renderAll();
   };
   window.addEventListener('hv:permissions-updated', onPosPermUpdated);
+  const unsubPosAuth = HV.auth && typeof HV.auth.onChange === 'function' ? HV.auth.onChange(onPosPermUpdated) : null;
   if (typeof window.__HV_REGISTER_DISPOSE__ === 'function') {
-    window.__HV_REGISTER_DISPOSE__(() => window.removeEventListener('hv:permissions-updated', onPosPermUpdated));
+    window.__HV_REGISTER_DISPOSE__(() => {
+      window.removeEventListener('hv:permissions-updated', onPosPermUpdated);
+      if (typeof unsubPosAuth === 'function') unsubPosAuth();
+    });
   }
   (async function bootPos() {
-    if (HV.auth && typeof HV.auth.requireRole === 'function') {
-      await HV.auth.requireRole(['cashier', 'manager'], { permission: 'view:pos' });
+    if (window.HVI18n && typeof window.HVI18n.init === 'function') {
+      await window.HVI18n.init({ screen: 'pos' }).catch(() => {});
+    }
+    if (HV.auth && typeof HV.auth.initDeferredOps === 'function') {
+      await HV.auth.initDeferredOps({ screen: 'pos' }).catch(() => null);
+    } else if (HV.auth && typeof HV.auth.me === 'function') {
+      await HV.auth.me(true).catch(() => null);
       if (typeof HV.auth.applyNavVisibility === 'function') HV.auth.applyNavVisibility();
     }
+    renderTakeoverCashierBanners();
     loadPosBootstrap();
 
     HV.connectWS({
+      screen: 'pos',
       onReconnect() {
         loadPosBootstrap();
       },
@@ -3530,13 +3839,35 @@
           }
         },
         'shifts:updated'() {
-          if (dom.dlgShift && dom.dlgShift.open) {
+          if (dom.dlgShift && dom.dlgShift.open && getCurrentStaff()) {
             openShiftModal();
           }
         },
         'invoices:updated'() {
-          if (dom.dlgHistory && dom.dlgHistory.open) {
+          if (dom.dlgHistory && dom.dlgHistory.open && getCurrentStaff()) {
             openHistoryDialog();
+          }
+        },
+        'settings:language_updated'(payload) {
+          if (window.HVI18n && typeof window.HVI18n.applyRemoteConfig === 'function') {
+            window.HVI18n.applyRemoteConfig((payload && payload.config) || payload || {})
+              .then(() => {
+                window.HVI18n.applyDom();
+                renderTakeoverCashierBanners();
+                renderAll();
+              })
+              .catch(() => {});
+          }
+        },
+        'i18n:updated'() {
+          if (window.HVI18n && typeof window.HVI18n.loadBundle === 'function') {
+            window.HVI18n.loadBundle(window.HVI18n.getLang(), { fetchRemote: true, force: true })
+              .then(() => {
+                window.HVI18n.applyDom();
+                renderTakeoverCashierBanners();
+                renderAll();
+              })
+              .catch(() => {});
           }
         },
         'settings:updated'(payload) {

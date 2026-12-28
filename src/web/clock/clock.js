@@ -16,6 +16,9 @@
   });
 
   const state = {
+    authMode: 'qr', // 'qr' | 'pin'
+    qrToken: '',
+    qrStagedTimer: null,
     pin: '',
     busy: false,
     lockUntil: 0,
@@ -30,6 +33,15 @@
     breakCount: document.getElementById('clock-break-count'),
     activeWrap: document.getElementById('clock-active-list-wrap'),
     activeList: document.getElementById('clock-active-list'),
+    modeBtns: Array.from(document.querySelectorAll('[data-clock-mode]')),
+    qrBox: document.getElementById('clock-qr-box'),
+    pinForm: document.getElementById('clock-pin-form'),
+    qrGuide: document.getElementById('clock-qr-guide'),
+    scanQrBtn: document.getElementById('clock-scan-qr-btn'),
+    qrInput: document.getElementById('clock-qr-input'),
+    qrStaged: document.getElementById('clock-qr-staged'),
+    qrStagedText: document.getElementById('clock-qr-staged-text'),
+    qrClearBtn: document.getElementById('clock-qr-clear'),
     codeInput: document.getElementById('clock-code'),
     pinDots: document.getElementById('clock-pin-dots'),
     noteInput: document.getElementById('clock-note'),
@@ -42,6 +54,73 @@
     rcpDone: document.getElementById('clock-rcp-done'),
     rcpCloseX: document.getElementById('clock-rcp-close-x'),
   };
+
+  function extractQrToken(scanned) {
+    if (!scanned) return '';
+    const raw = typeof scanned === 'string' ? scanned : (scanned.token || scanned.raw || '');
+    return String(raw).replace(/^\uFEFF/, '').replace(/^[ \r\n\t]+/, '').replace(/[\r\n\t]+$/, '');
+  }
+
+  function clearStagedQr() {
+    state.qrToken = '';
+    if (state.qrStagedTimer) {
+      clearTimeout(state.qrStagedTimer);
+      state.qrStagedTimer = null;
+    }
+    if (dom.qrStaged) dom.qrStaged.hidden = true;
+  }
+
+  function stageQrToken(raw) {
+    const tok = extractQrToken(raw);
+    if (!tok) {
+      clearStagedQr();
+      return '';
+    }
+    state.qrToken = tok;
+    if (dom.qrInput) dom.qrInput.value = tok;
+    if (dom.qrStagedText) {
+      dom.qrStagedText.textContent = 'Đã quét thẻ QR — chọn Vào ca / Nghỉ / Tan ca ngay';
+    }
+    if (dom.qrStaged) dom.qrStaged.hidden = false;
+    if (state.qrStagedTimer) clearTimeout(state.qrStagedTimer);
+    state.qrStagedTimer = setTimeout(() => {
+      clearStagedQr();
+      if (dom.qrInput) dom.qrInput.value = '';
+    }, 60000);
+    setMsg('');
+    return tok;
+  }
+
+  function setAuthMode(mode) {
+    state.authMode = mode === 'pin' ? 'pin' : 'qr';
+    const isQr = state.authMode === 'qr';
+    dom.modeBtns.forEach((b) => {
+      const on = b.getAttribute('data-clock-mode') === state.authMode;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-selected', String(on));
+      b.setAttribute('aria-pressed', String(on));
+    });
+    if (dom.qrBox) dom.qrBox.hidden = !isQr;
+    if (dom.qrGuide) dom.qrGuide.hidden = !isQr;
+    if (dom.pinForm) dom.pinForm.hidden = isQr;
+    if (dom.keypad) dom.keypad.hidden = isQr;
+    setMsg('');
+  }
+
+  async function openClockQrScanner(promptTitle) {
+    if (!window.HVQrScanner || typeof window.HVQrScanner.open !== 'function') {
+      setMsg('Trình quét camera chưa sẵn sàng — hãy dán mã thẻ QR vào ô bên trái hoặc dùng Mã NV + PIN.', 'warn');
+      if (dom.qrInput) dom.qrInput.focus();
+      return null;
+    }
+    const scanned = await window.HVQrScanner.open({
+      purpose: 'employee',
+      title: promptTitle || 'Quét thẻ nhân viên chấm công',
+      subtitle: 'Đưa thẻ QR nhân viên (RSA + AES-256) vào khung quét hoặc quét bằng đầu đọc USB',
+    });
+    const tok = extractQrToken(scanned);
+    return tok || null;
+  }
 
   function syncOffset(serverTimeIso) {
     if (!serverTimeIso) return;
@@ -108,6 +187,7 @@
   function setControlsDisabled(disabled) {
     document.querySelectorAll('[data-punch]').forEach((b) => { b.disabled = disabled; });
     dom.keypad?.querySelectorAll('button').forEach((b) => { b.disabled = disabled; });
+    if (dom.scanQrBtn) dom.scanQrBtn.disabled = disabled;
   }
 
   function stopLockTimer() {
@@ -279,13 +359,56 @@
     } else {
       dom.dlgReceipt.removeAttribute('open');
     }
-    try { dom.codeInput.focus(); } catch (_) {}
+    try {
+      if (state.authMode === 'pin' && dom.codeInput) dom.codeInput.focus();
+    } catch (_) {}
   }
 
   async function doPunch(action) {
     if (state.busy || Date.now() < state.lockUntil) return;
+    const note = String(dom.noteInput?.value || '').trim();
+
+    if (state.authMode === 'qr') {
+      let qrTok = state.qrToken || extractQrToken(dom.qrInput ? dom.qrInput.value : '');
+      if (!qrTok) {
+        qrTok = await openClockQrScanner(`Quét thẻ QR để ${ACTION_META[action]?.verb || 'chấm công'}`);
+        if (!qrTok) return;
+      }
+
+      state.busy = true;
+      setControlsDisabled(true);
+      setMsg('Đang xác thực thẻ QR chấm công…', 'info');
+
+      try {
+        const payload = { qr_token: qrTok, action };
+        if (note) payload.note = note;
+        const res = await HV.post('/api/clock/punch', payload, { skipAuthIntercept: true });
+        if (res && res.serverTime) syncOffset(res.serverTime);
+
+        clearStagedQr();
+        if (dom.qrInput) dom.qrInput.value = '';
+        if (dom.noteInput) dom.noteInput.value = '';
+        setMsg('');
+        HV.playChime('ready');
+        showReceipt(action, res);
+        loadStatus();
+      } catch (err) {
+        clearStagedQr();
+        if (dom.qrInput) dom.qrInput.value = '';
+        if (err && (err.status === 423 || err.status === 429)) {
+          const retrySec = Number(err.data && (err.data.retryAfterSec || err.data.retry_after_sec)) || 60;
+          startLockCountdown(retrySec);
+        } else {
+          setMsg((err && err.message) || 'Thẻ QR không hợp lệ hoặc không thể chấm công', 'error');
+        }
+      } finally {
+        state.busy = false;
+        if (Date.now() >= state.lockUntil) setControlsDisabled(false);
+      }
+      return;
+    }
+
     const code = String(dom.codeInput.value || '').trim().toUpperCase();
-    const note = String(dom.noteInput.value || '').trim();
     if (!code) {
       setMsg('Vui lòng nhập mã nhân viên (VD: NV02).', 'error');
       dom.codeInput.focus();
@@ -304,7 +427,7 @@
     try {
       const payload = { staff_code: code, pin: state.pin, action };
       if (note) payload.note = note;
-      const res = await HV.post('/api/clock/punch', payload);
+      const res = await HV.post('/api/clock/punch', payload, { skipAuthIntercept: true });
       if (res && res.serverTime) syncOffset(res.serverTime);
 
       state.pin = '';
@@ -334,6 +457,33 @@
   }
 
   /* ---------------- Event Wiring ---------------- */
+  dom.modeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setAuthMode(btn.getAttribute('data-clock-mode'));
+    });
+  });
+
+  dom.scanQrBtn?.addEventListener('click', async () => {
+    if (state.busy || Date.now() < state.lockUntil) return;
+    const tok = await openClockQrScanner('Quét thẻ QR Nhân viên chấm công');
+    if (tok) {
+      stageQrToken(tok);
+    }
+  });
+
+  dom.qrClearBtn?.addEventListener('click', () => {
+    clearStagedQr();
+    if (dom.qrInput) dom.qrInput.value = '';
+  });
+
+  dom.qrInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const tok = stageQrToken(dom.qrInput.value);
+      if (tok) setMsg('Đã nhận mã thẻ QR — chọn Vào ca / Nghỉ / Tan ca bên phải.', 'info');
+    }
+  });
+
   dom.keypad?.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-key]');
     if (!btn || state.busy || Date.now() < state.lockUntil) return;
@@ -363,6 +513,9 @@
   dom.rcpCloseX?.addEventListener('click', closeReceipt);
 
   const onKeydown = (e) => {
+    if (HV.auth && typeof HV.auth.isAuthModalOpen === 'function' && HV.auth.isAuthModalOpen()) {
+      return;
+    }
     if (dom.dlgReceipt.open) {
       if (e.key === 'Escape' || e.key === 'Enter') {
         e.preventDefault();
@@ -370,6 +523,7 @@
       }
       return;
     }
+    if (state.authMode !== 'pin') return;
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -390,15 +544,26 @@
   document.addEventListener('keydown', onKeydown);
 
   /* ---------------- Boot ---------------- */
+  setAuthMode('qr');
   renderClockTick();
   HV.startTicker(renderClockTick, 1000);
   HV.auth.me(true).then(() => loadStatus());
   loadDemoHints();
 
+  HV.connectWS({
+    screen: 'clock',
+    autoBadge: false,
+    onReconnect: loadStatus,
+    handlers: {
+      'attendance:updated': loadStatus,
+    },
+  });
+
   const statusPoll = setInterval(loadStatus, 30000);
   if (typeof window.__HV_REGISTER_DISPOSE__ === 'function') {
     window.__HV_REGISTER_DISPOSE__(() => {
       stopLockTimer();
+      clearStagedQr();
       clearInterval(statusPoll);
       document.removeEventListener('keydown', onKeydown);
     });

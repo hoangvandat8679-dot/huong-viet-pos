@@ -17,7 +17,113 @@
   let reAuthInFlight = false;
   let outboxFlushing = false;
 
-  const AUTH_EXEMPT_401_RE = /^\/api\/(auth\/login|auth\/me|auth\/verify-override|auth\/logout|auth\/demo-hints|clock\/punch)(\?|$)/i;
+  const AUTH_EXEMPT_401_RE = /^\/api\/(auth\/login|auth\/login-qr|auth\/me|auth\/verify-override|auth\/logout|auth\/demo-hints|clock\/punch)(\?|$)/i;
+  const DEFERRED_OPS_SCREENS = new Set(['clock', 'kitchen', 'hall', 'pos']);
+
+  function getCurrentScreen() {
+    if (typeof document !== 'undefined' && document.body) {
+      const attr = String(document.body.getAttribute('data-hv-screen') || '').trim().toLowerCase();
+      if (attr) return attr;
+    }
+    const p = String((global.location && global.location.pathname) || '').toLowerCase();
+    if (p.startsWith('/clock') || p.startsWith('/cham-cong')) return 'clock';
+    if (p.startsWith('/kitchen') || p.startsWith('/bep')) return 'kitchen';
+    if (p.startsWith('/hall')) return 'hall';
+    if (p.startsWith('/pos') || p.startsWith('/thanh-toan')) return 'pos';
+    if (p.startsWith('/admin') || p.startsWith('/quan-tri')) return 'admin';
+    if (p.startsWith('/order')) return 'order';
+    return 'storefront';
+  }
+
+  function isDeferredOpsScreen() {
+    return DEFERRED_OPS_SCREENS.has(getCurrentScreen());
+  }
+
+  function t(key, vars, fallback) {
+    try {
+      if (global.HVI18n && typeof global.HVI18n.t === 'function') {
+        return global.HVI18n.t(key, vars, fallback);
+      }
+    } catch (_) {}
+    if (typeof fallback === 'string' && fallback) {
+      if (!vars || typeof vars !== 'object') return fallback;
+      return fallback.replace(/\{([A-Za-z0-9_.-]+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m));
+    }
+    return String(key || '');
+  }
+
+  function extractQrToken(scanned) {
+    if (!scanned) return '';
+    const raw = typeof scanned === 'string' ? scanned : (scanned.token || scanned.raw || '');
+    // Preserve trailing Base45 ASCII space (0x20); only strip BOM, leading spaces/newlines, and trailing CR/LF/TAB
+    return String(raw).replace(/^\uFEFF/, '').replace(/^[ \r\n\t]+/, '').replace(/[\r\n\t]+$/, '');
+  }
+
+  let opsI18nInited = false;
+  function initOpsI18n() {
+    if (opsI18nInited || typeof document === 'undefined') return;
+    const screen = getCurrentScreen();
+    if (screen === 'storefront' || screen === 'order') return;
+    if (!global.HVI18n || typeof global.HVI18n.init !== 'function') return;
+    opsI18nInited = true;
+    Promise.resolve(global.HVI18n.init({ screen }))
+      .then(() => {
+        try {
+          if (typeof global.HVI18n.applyDom === 'function') global.HVI18n.applyDom();
+          if (typeof renderIdentityPill === 'function') renderIdentityPill();
+        } catch (_) {}
+      })
+      .catch(() => {});
+  }
+
+  async function handleLanguageConfigUpdated(payload) {
+    try {
+      const cfg = (payload && payload.config) || payload || {};
+      if (global.HVI18n && typeof global.HVI18n.applyRemoteConfig === 'function') {
+        await global.HVI18n.applyRemoteConfig(cfg);
+        if (typeof global.HVI18n.applyDom === 'function') global.HVI18n.applyDom();
+      }
+      if (typeof renderIdentityPill === 'function') renderIdentityPill();
+    } catch (_) {}
+    if (typeof global.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      global.dispatchEvent(new CustomEvent('hv:language-updated', { detail: payload || {} }));
+    }
+  }
+
+  async function handleI18nCatalogUpdated(payload) {
+    try {
+      if (global.HVI18n && typeof global.HVI18n.loadBundle === 'function') {
+        const lang = typeof global.HVI18n.getLang === 'function' ? global.HVI18n.getLang() : 'vi';
+        await global.HVI18n.loadBundle(lang, { fetchRemote: true, forceRefresh: true, force: true });
+        if (typeof global.HVI18n.applyDom === 'function') global.HVI18n.applyDom();
+      }
+      if (typeof renderIdentityPill === 'function') renderIdentityPill();
+    } catch (_) {}
+    if (typeof global.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      global.dispatchEvent(new CustomEvent('hv:i18n-updated', { detail: payload || {} }));
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initOpsI18n, { once: true });
+    } else {
+      setTimeout(initOpsI18n, 0);
+    }
+    const onLangChangedEvt = () => {
+      try {
+        if (typeof renderIdentityPill === 'function') renderIdentityPill();
+      } catch (_) {}
+    };
+    if (typeof global.addEventListener === 'function') {
+      global.addEventListener('hv:lang-change', onLangChangedEvt);
+      if (typeof global.__HV_REGISTER_DISPOSE__ === 'function') {
+        global.__HV_REGISTER_DISPOSE__(() => {
+          global.removeEventListener('hv:lang-change', onLangChangedEvt);
+        });
+      }
+    }
+  }
 
   function withJitter(ms) {
     const base = Math.min(BACKOFF_MAX_MS, Math.max(250, Number(ms) || 500));
@@ -518,7 +624,11 @@
   function connectWS(options = {}) {
     const proto = global.location && global.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const host = (global.location && global.location.host) || 'localhost:8080';
-    const url = options.url || `${proto}//${host}/ws`;
+    const screenParam = String(options.screen || getCurrentScreen() || '').trim().toLowerCase();
+    let url = options.url || `${proto}//${host}/ws`;
+    if (!options.url && screenParam && DEFERRED_OPS_SCREENS.has(screenParam)) {
+      url += `?screen=${encodeURIComponent(screenParam)}`;
+    }
 
     const listeners = new Map();
     let ws = null;
@@ -666,17 +776,26 @@
         if (envelope.type === 'session:revoked' && typeof handleSessionRevoked === 'function') {
           handleSessionRevoked(envelope.payload || {});
         }
+        if (envelope.type === 'settings:language_updated' && typeof handleLanguageConfigUpdated === 'function') {
+          handleLanguageConfigUpdated(envelope.payload || {});
+        }
+        if (envelope.type === 'i18n:updated' && typeof handleI18nCatalogUpdated === 'function') {
+          handleI18nCatalogUpdated(envelope.payload || {});
+        }
       };
 
       ws.onerror = () => {
         // Handled cleanly in onclose without polluting console.error
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         ws = null;
         if (manuallyClosed) {
           setStatus('offline');
           return;
+        }
+        if (ev && ev.code === 4401 && currentStaff) {
+          handleSessionRevoked({ reason: 'ws_4401' });
         }
         scheduleReconnect();
       };
@@ -1985,8 +2104,28 @@
   function handleAuthExpired(err) {
     if (reAuthInFlight) return;
     if (typeof document === 'undefined' || !document.body) return;
-    const screen = document.body.getAttribute('data-hv-screen') || '';
-    if (screen === 'storefront' || screen === 'clock') return;
+    const screen = getCurrentScreen();
+    if (screen === 'storefront' || screen === 'order') return;
+    if (isDeferredOpsScreen()) {
+      // Deferred ops screens NEVER open a blocking upfront login gate on background 401s.
+      // Only clear stale staff identity when server explicitly signals SESSION_INVALID.
+      if (err && err.code === 'SESSION_INVALID') {
+        const hadStaff = Boolean(currentStaff);
+        currentStaff = null;
+        staffPillMenuOpen = false;
+        emitAuthChange();
+        if (hadStaff) {
+          toast('Phiên đăng nhập đã hết hạn — tiếp tục chế độ vận hành chung.', 'warn', 4500);
+        }
+        if (typeof global.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          global.dispatchEvent(new CustomEvent('hv:auth-expired', { detail: { error: err } }));
+        }
+        if (activeWsHandle && typeof activeWsHandle.reconnect === 'function') {
+          try { activeWsHandle.reconnect(); } catch (_) {}
+        }
+      }
+      return;
+    }
     if (isAuthModalOpen()) return;
     reAuthInFlight = true;
     try {
@@ -2032,10 +2171,15 @@
     if (typeof document === 'undefined') return false;
     const gate = document.getElementById('hv-auth-gate');
     if (gate && !gate.hidden) return true;
+    const su = document.getElementById('dlg-hv-stepup');
+    if (su && su.open) return true;
     const ov = document.getElementById('dlg-hv-override');
     if (ov && ov.open) return true;
     const cp = document.getElementById('dlg-hv-change-pin');
     if (cp && cp.open) return true;
+    if (global.HVQrScanner && typeof global.HVQrScanner.isOpen === 'function' && global.HVQrScanner.isOpen()) {
+      return true;
+    }
     return false;
   }
 
@@ -2059,30 +2203,70 @@
     return currentStaff;
   }
 
+  async function initDeferredOps(opts = {}) {
+    lastRequiredRoles = null;
+    lastRequiredOpts = null;
+    const staff = await me(true);
+    applyNavVisibility();
+    renderIdentityPill();
+    return staff;
+  }
+
   async function login(staff_code, pin) {
     const code = String(staff_code || '').trim().toUpperCase();
-    const res = await post('/api/auth/login', {
-      staff_code: code,
-      pin: String(pin || '').trim(),
-    });
+    const res = await post(
+      '/api/auth/login',
+      {
+        staff_code: code,
+        pin: String(pin || '').trim(),
+      },
+      { skipAuthIntercept: true }
+    );
     if (res && res.staff) {
       currentStaff = res.staff;
       emitAuthChange();
+      if (activeWsHandle && typeof activeWsHandle.reconnect === 'function') {
+        try { activeWsHandle.reconnect(); } catch (_) {}
+      }
+    }
+    return res && res.staff ? res.staff : null;
+  }
+
+  async function loginQr(qrToken) {
+    const token = extractQrToken(qrToken);
+    if (!token) {
+      throw new HVApiError('Vui lòng quét hoặc nhập mã thẻ QR nhân viên hợp lệ.', {
+        status: 400,
+        code: 'INVALID_QR_TOKEN',
+      });
+    }
+    const res = await post('/api/auth/login-qr', { qr_token: token }, { skipAuthIntercept: true });
+    if (res && res.staff) {
+      currentStaff = res.staff;
+      emitAuthChange();
+      if (activeWsHandle && typeof activeWsHandle.reconnect === 'function') {
+        try { activeWsHandle.reconnect(); } catch (_) {}
+      }
     }
     return res && res.staff ? res.staff : null;
   }
 
   async function logout(opts = {}) {
     try {
-      await post('/api/auth/logout', {});
+      await post('/api/auth/logout', {}, { skipAuthIntercept: true });
     } catch (_) {}
     currentStaff = null;
     staffPillMenuOpen = false;
     emitAuthChange();
+    if (activeWsHandle && typeof activeWsHandle.reconnect === 'function' && isDeferredOpsScreen()) {
+      try { activeWsHandle.reconnect(); } catch (_) {}
+    }
     if (opts.reprompt !== false && lastRequiredRoles) {
       await requireRole(lastRequiredRoles, lastRequiredOpts || {});
     } else if (opts.reload) {
       try { global.location.reload(); } catch (_) {}
+    } else if (isDeferredOpsScreen() && opts.silent !== true) {
+      toast('Đã đăng xuất — tiếp tục chế độ vận hành chung.', 'info', 3000);
     }
   }
 
@@ -2114,6 +2298,31 @@
 
     let wrap = document.getElementById('hv-staff-wrap');
     if (!currentStaff) {
+      if (isDeferredOpsScreen()) {
+        if (!wrap) {
+          wrap = document.createElement('div');
+          wrap.id = 'hv-staff-wrap';
+          wrap.className = 'hv-staff-wrap';
+          topbarEnd.appendChild(wrap);
+        }
+        wrap.innerHTML = `
+          <button type="button" id="hv-topbar-scan-badge-btn" class="hv-btn hv-btn-sm hv-btn-outline hv-scan-badge-btn" title="Quét thẻ QR nhân viên để đăng nhập">
+            ${morphIcon('qr', { size: 14 })}
+            <span>${escapeHtml(t('auth.topbar_scan_badge', null, 'Quét thẻ NV'))}</span>
+          </button>
+        `;
+        wrap.querySelector('#hv-topbar-scan-badge-btn')?.addEventListener('click', () => {
+          requireStepUp({
+            title: t('auth.login_title', null, 'Đăng nhập bằng thẻ QR nhân viên'),
+            reason: t(
+              'auth.stepup_desc',
+              null,
+              'Quét thẻ nhân viên (RSA + AES-256) để mở tính năng bảo mật và lưu nhật ký thao tác.'
+            ),
+          });
+        });
+        return;
+      }
       if (wrap) wrap.remove();
       return;
     }
@@ -2158,6 +2367,10 @@
           </div>
         </div>
         ${needsPinChange ? '<div class="hv-staff-menu-warn">Bạn đang dùng mã PIN mặc định. Hãy đổi mã PIN ngay để bảo mật.</div>' : ''}
+        <button type="button" class="hv-staff-menu-item" data-hv-auth-act="switch-badge" role="menuitem">
+          ${morphIcon('qr', { size: 15 })}
+          <span>${escapeHtml(t('auth.switch_account', null, 'Đổi tài khoản (Quét thẻ)'))}</span>
+        </button>
         ${showClockItem ? `<a href="/clock" class="hv-staff-menu-item" role="menuitem">
           ${morphIcon('clock', { size: 15 })}
           <span>Chấm công</span>
@@ -2183,13 +2396,21 @@
         btn.setAttribute('aria-expanded', String(staffPillMenuOpen));
       });
     }
+    wrap.querySelector('[data-hv-auth-act="switch-badge"]')?.addEventListener('click', () => {
+      closeStaffMenu();
+      requireStepUp({
+        allowSwitch: true,
+        title: 'Đổi nhân viên bằng thẻ QR',
+        reason: 'Quét thẻ QR nhân viên mới để chuyển tài khoản làm việc.',
+      });
+    });
     wrap.querySelector('[data-hv-auth-act="change-pin"]')?.addEventListener('click', () => {
       closeStaffMenu();
       openChangePinModal();
     });
     wrap.querySelector('[data-hv-auth-act="logout"]')?.addEventListener('click', () => {
       closeStaffMenu();
-      logout({ reprompt: true });
+      logout({ reprompt: Boolean(lastRequiredRoles) });
     });
   }
 
@@ -2317,7 +2538,7 @@
       gate.setAttribute('aria-modal', 'true');
       gate.setAttribute('aria-labelledby', 'hv-login-title');
 
-      const screenKey = document.body?.getAttribute('data-hv-screen') || '';
+      const screenKey = getCurrentScreen();
       const screenLabel = SCREEN_TITLES[screenKey] || 'Hệ thống Hương Việt';
       const neededText = (allowedRoles || []).map(roleLabel).filter((v, i, a) => a.indexOf(v) === i).join(' / ');
 
@@ -2325,38 +2546,71 @@
       let busy = false;
       let lockTimer = null;
       let lockUntil = 0;
+      let activeTab = 'qr';
 
       gate.innerHTML = `
-        <div class="hv-auth-card">
+        <div class="hv-auth-card hv-auth-card-dual">
           <div class="hv-auth-head">
             <span class="hv-auth-logo">${morphIcon('lock', { size: 13 })} Hương Việt · Bảo mật</span>
             <h1 id="hv-login-title" class="hv-auth-title">${escapeHtml(screenLabel)}</h1>
-            <p class="hv-auth-subtitle">Nhập mã nhân viên &amp; mã PIN${neededText ? ` (Quyền: <strong>${escapeHtml(neededText)}</strong>)` : ''}</p>
+            <p class="hv-auth-subtitle">Quét thẻ QR Nhân viên (RSA + AES-256) hoặc nhập mã NV &amp; mã PIN dự phòng${neededText ? ` (Quyền: <strong>${escapeHtml(neededText)}</strong>)` : ''}</p>
           </div>
 
-          <div class="hv-auth-field">
-            <label class="hv-label" for="hv-login-code">Mã nhân viên</label>
-            <input type="text" id="hv-login-code" class="hv-input hv-auth-code-input" placeholder="VD: NV01" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <div class="hv-auth-tabs" role="tablist" aria-label="Phương thức đăng nhập">
+            <button type="button" class="hv-auth-tab is-active" data-auth-tab="qr" role="tab" aria-selected="true">
+              ${morphIcon('qr', { size: 14 })}
+              <span>Thẻ QR Nhân viên</span>
+            </button>
+            <button type="button" class="hv-auth-tab" data-auth-tab="pin" role="tab" aria-selected="false">
+              ${morphIcon('key', { size: 14 })}
+              <span>Mã NV + PIN (Dự phòng)</span>
+            </button>
           </div>
 
-          <div class="hv-auth-field">
-            <span class="hv-label">Mã PIN cá nhân</span>
-            <div id="hv-login-dots" class="hv-pin-display is-focused" aria-label="Đã nhập 0 chữ số">${renderPinDotsHtml(0, 6)}</div>
-          </div>
-
-          <div id="hv-login-msg" class="hv-auth-msg is-error" hidden></div>
-
-          ${buildKeypadHtml('login')}
-
-          <button type="button" id="hv-login-submit" class="hv-btn hv-btn-primary hv-auth-submit">
-            Đăng nhập
-          </button>
-
-          <div id="hv-demo-box" class="hv-demo-box" hidden>
-            <div class="hv-demo-label">
-              <span>Tài khoản Demo — đổi PIN ngay khi chạy thật</span>
+          <div class="hv-auth-dual-grid">
+            <div id="hv-login-qr-pane" class="hv-auth-pane is-active" data-auth-pane="qr">
+              <div class="hv-qr-login-box">
+                <div class="hv-qr-badge-hero">${morphIcon('qr', { size: 32 })}</div>
+                <strong class="hv-qr-login-title">Đăng nhập bằng thẻ QR nhân viên</strong>
+                <p class="hv-qr-login-desc">Quét thẻ nhân viên mã hoá RSA + AES-256 bằng camera, tải ảnh QR hoặc đầu đọc USB.</p>
+                <button type="button" id="hv-login-qr-scan-btn" class="hv-btn hv-btn-qr hv-auth-submit">
+                  ${morphIcon('qr', { size: 16 })}
+                  <span>Quét thẻ QR Nhân viên</span>
+                </button>
+                <div class="hv-qr-input-row">
+                  <input type="text" id="hv-login-qr-input" class="hv-input" autocomplete="off" spellcheck="false" placeholder="Hoặc quét USB / dán mã HV1:...">
+                  <button type="button" id="hv-login-qr-submit" class="hv-btn hv-btn-outline">Xác nhận</button>
+                </div>
+                <div id="hv-login-qr-msg" class="hv-auth-msg is-error" hidden></div>
+              </div>
             </div>
-            <div id="hv-demo-chips" class="hv-demo-chips"></div>
+
+            <div id="hv-login-pin-pane" class="hv-auth-pane" data-auth-pane="pin">
+              <div class="hv-auth-field">
+                <label class="hv-label" for="hv-login-code">Mã nhân viên (Dự phòng PIN)</label>
+                <input type="text" id="hv-login-code" class="hv-input hv-auth-code-input" placeholder="VD: NV01" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false">
+              </div>
+
+              <div class="hv-auth-field">
+                <span class="hv-label">Mã PIN cá nhân</span>
+                <div id="hv-login-dots" class="hv-pin-display is-focused" aria-label="Đã nhập 0 chữ số">${renderPinDotsHtml(0, 6)}</div>
+              </div>
+
+              <div id="hv-login-msg" class="hv-auth-msg is-error" hidden></div>
+
+              ${buildKeypadHtml('login')}
+
+              <button type="button" id="hv-login-submit" class="hv-btn hv-btn-primary hv-auth-submit">
+                Đăng nhập
+              </button>
+
+              <div id="hv-demo-box" class="hv-demo-box" hidden>
+                <div class="hv-demo-label">
+                  <span>Tài khoản Demo — đổi PIN ngay khi chạy thật</span>
+                </div>
+                <div id="hv-demo-chips" class="hv-demo-chips"></div>
+              </div>
+            </div>
           </div>
 
           <div class="hv-auth-foot-links">
@@ -2376,6 +2630,30 @@
       const keypadEl = gate.querySelector('[data-hv-keypad="login"]');
       const demoBox = gate.querySelector('#hv-demo-box');
       const demoChips = gate.querySelector('#hv-demo-chips');
+      const qrScanBtn = gate.querySelector('#hv-login-qr-scan-btn');
+      const qrInputEl = gate.querySelector('#hv-login-qr-input');
+      const qrSubmitBtn = gate.querySelector('#hv-login-qr-submit');
+      const qrMsgEl = gate.querySelector('#hv-login-qr-msg');
+      const tabBtns = Array.from(gate.querySelectorAll('[data-auth-tab]'));
+      const panes = Array.from(gate.querySelectorAll('[data-auth-pane]'));
+
+      const setAuthTab = (tab) => {
+        activeTab = tab === 'pin' ? 'pin' : 'qr';
+        tabBtns.forEach((b) => {
+          const on = b.getAttribute('data-auth-tab') === activeTab;
+          b.classList.toggle('is-active', on);
+          b.setAttribute('aria-selected', String(on));
+        });
+        panes.forEach((p) => {
+          p.classList.toggle('is-active', p.getAttribute('data-auth-pane') === activeTab);
+        });
+        if (activeTab === 'pin') {
+          try { codeEl.focus(); } catch (_) {}
+        } else {
+          try { qrInputEl.focus(); } catch (_) {}
+        }
+      };
+      tabBtns.forEach((b) => b.addEventListener('click', () => setAuthTab(b.getAttribute('data-auth-tab'))));
 
       const updateDots = (shake = false) => {
         dotsEl.innerHTML = renderPinDotsHtml(pin.length, 6);
@@ -2399,8 +2677,21 @@
         msgEl.hidden = false;
       };
 
+      const setQrMsg = (text, kind = 'error') => {
+        if (!text) {
+          qrMsgEl.hidden = true;
+          qrMsgEl.textContent = '';
+          return;
+        }
+        qrMsgEl.className = `hv-auth-msg is-${kind}`;
+        qrMsgEl.textContent = text;
+        qrMsgEl.hidden = false;
+      };
+
       const setControlsDisabled = (disabled) => {
         submitBtn.disabled = disabled;
+        if (qrScanBtn) qrScanBtn.disabled = disabled;
+        if (qrSubmitBtn) qrSubmitBtn.disabled = disabled;
         for (const btn of keypadEl.querySelectorAll('button')) {
           btn.disabled = disabled;
         }
@@ -2424,9 +2715,12 @@
             stopLockCountdown();
             setControlsDisabled(false);
             setMsg('Bạn có thể thử đăng nhập lại.', 'info');
+            setQrMsg('Bạn có thể thử quét lại.', 'info');
             return;
           }
-          setMsg(`Tài khoản tạm khoá do nhập sai nhiều lần. Thử lại sau ${left}s.`, 'warn');
+          const txt = `Tài khoản tạm khoá do nhập sai nhiều lần. Thử lại sau ${left}s.`;
+          setMsg(txt, 'warn');
+          setQrMsg(txt, 'warn');
         };
         tick();
         lockTimer = setInterval(tick, 1000);
@@ -2439,6 +2733,64 @@
         setMsg('');
         updateDots(false);
       };
+
+      const doQrLogin = async (rawToken) => {
+        if (busy || Date.now() < lockUntil) return;
+        const tok = extractQrToken(rawToken);
+        if (!tok) {
+          setQrMsg('Vui lòng quét hoặc dán mã thẻ QR nhân viên (HV1:...).', 'error');
+          return;
+        }
+        busy = true;
+        setControlsDisabled(true);
+        setQrMsg('');
+        try {
+          const staff = await loginQr(tok);
+          if (!staff) throw new HVApiError('Không nhận được thông tin tài khoản');
+          if (!isStaffAuthorizedForGate(staff, allowedRoles, opts)) {
+            removeAuthGate();
+            resolve(showRoleDeniedGate(staff, allowedRoles, opts));
+            return;
+          }
+          removeAuthGate();
+          resolve(staff);
+        } catch (err) {
+          if (err && (err.status === 423 || err.status === 429)) {
+            const retrySec = Number(err.data && (err.data.retryAfterSec || err.data.retry_after_sec)) || 60;
+            startLockCountdown(retrySec);
+          } else {
+            setQrMsg((err && err.message) || 'Thẻ QR nhân viên không hợp lệ hoặc đã bị thu hồi.', 'error');
+          }
+        } finally {
+          busy = false;
+          if (Date.now() >= lockUntil) setControlsDisabled(false);
+        }
+      };
+
+      if (qrScanBtn) {
+        qrScanBtn.addEventListener('click', () => {
+          if (busy || Date.now() < lockUntil) return;
+          if (!global.HVQrScanner || typeof global.HVQrScanner.open !== 'function') {
+            setQrMsg('Trình quét camera chưa sẵn sàng — hãy dán mã thẻ QR vào ô bên dưới.', 'warn');
+            if (qrInputEl) qrInputEl.focus();
+            return;
+          }
+          global.HVQrScanner.open({
+            purpose: 'employee',
+            title: screenLabel,
+            subtitle: 'Quét thẻ nhân viên mã hoá RSA + AES-256',
+            onScan: async (scanned) => {
+              const tok = extractQrToken(scanned);
+              if (qrInputEl) qrInputEl.value = tok;
+              await doQrLogin(tok);
+            },
+          });
+        });
+      }
+
+      if (qrSubmitBtn) {
+        qrSubmitBtn.addEventListener('click', () => doQrLogin(qrInputEl ? qrInputEl.value : ''));
+      }
 
       const doSubmit = async () => {
         if (busy || Date.now() < lockUntil) return;
@@ -2512,13 +2864,21 @@
 
       const onKeydown = (e) => {
         if (!gate.isConnected) return;
+        if (global.HVQrScanner && typeof global.HVQrScanner.isOpen === 'function' && global.HVQrScanner.isOpen()) {
+          return;
+        }
         const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
         if (e.key === 'Enter') {
+          if (e.target === qrInputEl) {
+            e.preventDefault();
+            doQrLogin(qrInputEl.value);
+            return;
+          }
           e.preventDefault();
           doSubmit();
           return;
         }
-        if (tag === 'input' && e.target === codeEl) return;
+        if (tag === 'input' && (e.target === codeEl || e.target === qrInputEl)) return;
         if (e.metaKey || e.ctrlKey || e.altKey) return;
         if (/^\d$/.test(e.key)) {
           e.preventDefault();
@@ -2540,7 +2900,7 @@
       };
 
       // Fetch optional demo hints (only when backend exposes unchanged demo PINs)
-      get('/api/auth/demo-hints')
+      get('/api/auth/demo-hints', undefined, { skipAuthIntercept: true })
         .then((res) => {
           if (!gate.isConnected) return;
           if (!res || !res.enabled || !Array.isArray(res.accounts) || !res.accounts.length) return;
@@ -2595,6 +2955,425 @@
     }
     applyNavVisibility();
     return staff;
+  }
+
+  /* ---------------- Deferred Ops Step-Up Employee QR Auth (#dlg-hv-stepup) ---------------- */
+  async function requireStepUp(opts = {}) {
+    const {
+      reason = '',
+      subtitle = '',
+      title = '',
+      permission = '',
+      anyPermission = null,
+      roles = null,
+      allowSwitch = false,
+      isPaymentTakeover = false,
+      allowPinFallback = true,
+    } = opts || {};
+
+    const permList = [];
+    if (typeof permission === 'string' && permission.trim()) permList.push(permission.trim());
+    if (Array.isArray(anyPermission)) {
+      for (const p of anyPermission) {
+        if (typeof p === 'string' && p.trim() && !permList.includes(p.trim())) {
+          permList.push(p.trim());
+        }
+      }
+    }
+
+    const rolesList = Array.isArray(roles)
+      ? roles.map((r) => String(r || '').trim()).filter(Boolean)
+      : [];
+
+    const meetsRequirement = (staff) => {
+      if (!staff) return false;
+      if (isOwner(staff)) return true;
+      if (permList.length > 0 && !permList.some((p) => can(p, staff))) return false;
+      if (rolesList.length > 0 && !hasRole(staff.role, rolesList)) return false;
+      return true;
+    };
+
+    if (!allowSwitch) {
+      const cur = currentStaff || (await me(true));
+      if (cur && meetsRequirement(cur)) {
+        return cur;
+      }
+    }
+
+    if (typeof document === 'undefined' || !document.body) {
+      return null;
+    }
+
+    return new Promise((resolve) => {
+      const existing = document.getElementById('dlg-hv-stepup');
+      if (existing) {
+        try { if (existing.open && typeof existing.close === 'function') existing.close(); } catch (_) {}
+        existing.remove();
+      }
+
+      const dlg = document.createElement('dialog');
+      dlg.id = 'dlg-hv-stepup';
+      dlg.className = 'hv-dialog hv-auth-dialog hv-stepup-dialog hv-no-print';
+      dlg.setAttribute('aria-labelledby', 'dlg-hv-su-title');
+
+      const effectiveTitle =
+        title ||
+        (isPaymentTakeover
+          ? t('auth.payment_takeover_title', null, 'Đăng nhập tiếp quản thanh toán')
+          : t('auth.stepup_title', null, 'Xác thực thẻ QR nhân viên'));
+      const effectiveReason =
+        reason ||
+        subtitle ||
+        (isPaymentTakeover
+          ? 'Quét thẻ QR thu ngân (RSA + AES-256) để tiếp quản và chốt thanh toán cho khách.'
+          : 'Quét thẻ QR nhân viên (RSA + AES-256) để thực hiện thao tác bảo mật và ghi nhật ký.');
+
+      const mismatchNotice =
+        currentStaff && !allowSwitch && !meetsRequirement(currentStaff)
+          ? `<div class="hv-auth-msg is-warn" style="margin-top:8px;">Tài khoản hiện tại (<strong>${escapeHtml(currentStaff.staff_code)}</strong>) chưa có quyền yêu cầu — vui lòng quét thẻ nhân viên có quyền.</div>`
+          : '';
+
+      let activeTab = 'qr';
+      let pin = '';
+      let busy = false;
+      let resolved = false;
+
+      dlg.innerHTML = `
+        <div class="hv-dialog-head">
+          <h2 id="dlg-hv-su-title">${escapeHtml(effectiveTitle)}</h2>
+          <button type="button" class="hv-round-btn" data-su-cancel="1" aria-label="Đóng">✕</button>
+        </div>
+        <div class="hv-dialog-body">
+          <div class="hv-override-reason hv-stepup-reason${isPaymentTakeover ? ' is-takeover' : ''}">
+            ${morphIcon(isPaymentTakeover ? 'shield' : 'qr', { size: 15 })}
+            <span>${escapeHtml(effectiveReason)}</span>
+          </div>
+          ${mismatchNotice}
+          ${
+            allowPinFallback !== false
+              ? `<div class="hv-auth-tabs" role="tablist" aria-label="Phương thức xác thực">
+                  <button type="button" class="hv-auth-tab is-active" data-su-tab="qr" role="tab" aria-selected="true">${morphIcon('qr', { size: 14 })}<span>Thẻ QR Nhân viên</span></button>
+                  <button type="button" class="hv-auth-tab" data-su-tab="pin" role="tab" aria-selected="false">${morphIcon('key', { size: 14 })}<span>Mã NV + PIN (Dự phòng)</span></button>
+                </div>`
+              : ''
+          }
+          <div id="hv-su-qr-panel" class="hv-stepup-panel">
+            <button type="button" id="hv-su-qr-btn" class="hv-btn hv-btn-qr hv-auth-submit">
+              ${morphIcon('qr', { size: 16 })}
+              <span>Quét thẻ QR Nhân viên (RSA + AES-256)</span>
+            </button>
+            <div class="hv-qr-input-row">
+              <input type="text" id="hv-su-qr-input" class="hv-input" autocomplete="off" spellcheck="false" placeholder="Hoặc quét USB / dán mã HV1:...">
+              <button type="button" id="hv-su-qr-submit" class="hv-btn hv-btn-outline">Xác nhận thẻ QR</button>
+            </div>
+          </div>
+          ${
+            allowPinFallback !== false
+              ? `<div id="hv-su-pin-panel" class="hv-stepup-panel" hidden>
+                  <div class="hv-auth-field">
+                    <label class="hv-label" for="hv-su-code">Mã nhân viên</label>
+                    <input type="text" id="hv-su-code" class="hv-input hv-auth-code-input" placeholder="VD: NV01" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false">
+                  </div>
+                  <div class="hv-auth-field">
+                    <span class="hv-label">Mã PIN cá nhân</span>
+                    <div id="hv-su-dots" class="hv-pin-display is-focused" aria-label="Đã nhập 0 chữ số">${renderPinDotsHtml(0, 6)}</div>
+                  </div>
+                  ${buildKeypadHtml('stepup')}
+                  <button type="button" id="hv-su-pin-submit" class="hv-btn hv-btn-primary hv-auth-submit">Đăng nhập</button>
+                </div>`
+              : ''
+          }
+          <div id="hv-su-msg" class="hv-auth-msg is-error" hidden></div>
+        </div>
+        <div class="hv-dialog-foot">
+          <button type="button" class="hv-btn hv-btn-outline" data-su-cancel="1">Huỷ bỏ</button>
+        </div>
+      `;
+
+      document.body.appendChild(dlg);
+
+      const qrPanel = dlg.querySelector('#hv-su-qr-panel');
+      const pinPanel = dlg.querySelector('#hv-su-pin-panel');
+      const qrBtn = dlg.querySelector('#hv-su-qr-btn');
+      const qrInput = dlg.querySelector('#hv-su-qr-input');
+      const qrSubmit = dlg.querySelector('#hv-su-qr-submit');
+      const codeEl = dlg.querySelector('#hv-su-code');
+      const dotsEl = dlg.querySelector('#hv-su-dots');
+      const keypadEl = dlg.querySelector('[data-hv-keypad="stepup"]');
+      const pinSubmit = dlg.querySelector('#hv-su-pin-submit');
+      const msgEl = dlg.querySelector('#hv-su-msg');
+      const tabBtns = Array.from(dlg.querySelectorAll('[data-su-tab]'));
+
+      const setSuMsg = (text, kind = 'error') => {
+        if (!text) {
+          msgEl.hidden = true;
+          msgEl.textContent = '';
+          return;
+        }
+        msgEl.className = `hv-auth-msg is-${kind}`;
+        msgEl.textContent = text;
+        msgEl.hidden = false;
+      };
+
+      const updateDots = (shake = false) => {
+        if (!dotsEl) return;
+        dotsEl.innerHTML = renderPinDotsHtml(pin.length, 6);
+        dotsEl.setAttribute('aria-label', `Đã nhập ${pin.length} chữ số`);
+        if (shake) {
+          dotsEl.classList.remove('is-error');
+          void dotsEl.offsetWidth;
+          dotsEl.classList.add('is-error');
+          setTimeout(() => dotsEl.classList.remove('is-error'), 420);
+        }
+      };
+
+      const prevStaff = currentStaff;
+      let prevSessionCleared = false;
+
+      const finish = (staff) => {
+        if (resolved) return;
+        resolved = true;
+        document.removeEventListener('keydown', onSuKeydown, true);
+        if (typeof dlg.close === 'function' && dlg.open) dlg.close();
+        dlg.remove();
+        if (!staff && prevSessionCleared) {
+          currentStaff = null;
+          staffPillMenuOpen = false;
+          emitAuthChange();
+          if (activeWsHandle && typeof activeWsHandle.reconnect === 'function' && isDeferredOpsScreen()) {
+            try { activeWsHandle.reconnect(); } catch (_) {}
+          }
+        }
+        resolve(staff || null);
+      };
+
+      const handleAuthenticatedStaff = async (staff) => {
+        if (!staff) {
+          setSuMsg('Không nhận được thông tin nhân viên từ máy chủ.');
+          return false;
+        }
+        if (!meetsRequirement(staff)) {
+          // Do NOT mutate currentStaff, emitAuthChange(), or reconnect WS!
+          // Purge the unauthorized session cookie silently so /api/auth/me never stays logged in as unauthorized staff.
+          await post('/api/auth/logout', {}, { skipAuthIntercept: true }).catch(() => {});
+          if (prevStaff) {
+            prevSessionCleared = true;
+          }
+          const reqDesc = permList.length ? permList.join(' / ') : (rolesList.length ? rolesList.join(' / ') : '');
+          setSuMsg(
+            `403 — Tài khoản ${staff.staff_code} (${roleLabel(staff.role)}) chưa được cấp quyền ${reqDesc || 'yêu cầu'}. Vui lòng quét thẻ nhân viên có quyền.`,
+            'error'
+          );
+          return false;
+        }
+        currentStaff = staff;
+        prevSessionCleared = false;
+        emitAuthChange();
+        if (activeWsHandle && typeof activeWsHandle.reconnect === 'function') {
+          try { activeWsHandle.reconnect(); } catch (_) {}
+        }
+        toast(
+          isPaymentTakeover
+            ? `Thu ngân ${staff.staff_code} · ${staff.name} đã tiếp quản thanh toán`
+            : `Đã xác thực: ${staff.staff_code} · ${staff.name}`,
+          'success'
+        );
+        finish(staff);
+        return true;
+      };
+
+      const submitQr = async (rawToken) => {
+        if (busy) return;
+        const tok = extractQrToken(rawToken);
+        if (!tok) {
+          setSuMsg('Vui lòng quét thẻ QR hoặc dán mã HV1:... hợp lệ.');
+          return;
+        }
+        busy = true;
+        setSuMsg('');
+        if (qrBtn) qrBtn.disabled = true;
+        if (qrSubmit) qrSubmit.disabled = true;
+        try {
+          const payload = {
+            qr_token: tok,
+            ...(permList.length ? { required_permissions: permList } : {}),
+            ...(rolesList.length ? { required_roles: rolesList } : {}),
+          };
+          const res = await post('/api/auth/login-qr', payload, { skipAuthIntercept: true });
+          const staff = res && res.staff ? res.staff : null;
+          await handleAuthenticatedStaff(staff);
+        } catch (err) {
+          setSuMsg((err && err.message) || 'Thẻ QR nhân viên không hợp lệ hoặc đã bị thu hồi.');
+        } finally {
+          busy = false;
+          if (qrBtn) qrBtn.disabled = false;
+          if (qrSubmit) qrSubmit.disabled = false;
+        }
+      };
+
+      const submitPin = async () => {
+        if (busy || !codeEl) return;
+        const code = String(codeEl.value || '').trim().toUpperCase();
+        if (!code) {
+          setSuMsg('Vui lòng nhập mã nhân viên (VD: NV01).');
+          codeEl.focus();
+          return;
+        }
+        if (pin.length < 4) {
+          setSuMsg('Vui lòng nhập mã PIN từ 4 đến 8 chữ số.');
+          updateDots(true);
+          return;
+        }
+        busy = true;
+        setSuMsg('');
+        if (pinSubmit) {
+          pinSubmit.disabled = true;
+          pinSubmit.textContent = 'Đang xác thực…';
+        }
+        try {
+          const payload = {
+            staff_code: code,
+            pin: String(pin || '').trim(),
+            ...(permList.length ? { required_permissions: permList } : {}),
+            ...(rolesList.length ? { required_roles: rolesList } : {}),
+          };
+          const res = await post('/api/auth/login', payload, { skipAuthIntercept: true });
+          const staff = res && res.staff ? res.staff : null;
+          const ok = await handleAuthenticatedStaff(staff);
+          if (!ok) {
+            pin = '';
+            updateDots(true);
+          }
+        } catch (err) {
+          pin = '';
+          updateDots(true);
+          setSuMsg((err && err.message) || 'Sai mã nhân viên hoặc mã PIN.');
+        } finally {
+          busy = false;
+          if (pinSubmit) {
+            pinSubmit.disabled = false;
+            pinSubmit.textContent = 'Đăng nhập';
+          }
+        }
+      };
+
+      tabBtns.forEach((b) => {
+        b.addEventListener('click', () => {
+          activeTab = b.getAttribute('data-su-tab') === 'pin' ? 'pin' : 'qr';
+          tabBtns.forEach((tb) => {
+            const on = tb.getAttribute('data-su-tab') === activeTab;
+            tb.classList.toggle('is-active', on);
+            tb.setAttribute('aria-selected', String(on));
+          });
+          if (qrPanel) qrPanel.hidden = activeTab !== 'qr';
+          if (pinPanel) pinPanel.hidden = activeTab !== 'pin';
+          setSuMsg('');
+          if (activeTab === 'pin' && codeEl) codeEl.focus();
+          else if (qrInput) qrInput.focus();
+        });
+      });
+
+      if (qrBtn) {
+        qrBtn.addEventListener('click', () => {
+          if (busy) return;
+          if (!global.HVQrScanner || typeof global.HVQrScanner.open !== 'function') {
+            setSuMsg('Trình quét camera chưa sẵn sàng — hãy dán mã thẻ QR vào ô bên dưới.', 'warn');
+            if (qrInput) qrInput.focus();
+            return;
+          }
+          global.HVQrScanner.open({
+            purpose: 'employee',
+            title: effectiveTitle,
+            subtitle: effectiveReason,
+            onScan: async (scanned) => {
+              const tok = extractQrToken(scanned);
+              if (qrInput) qrInput.value = tok;
+              await submitQr(tok);
+            },
+          });
+        });
+      }
+
+      if (qrSubmit) {
+        qrSubmit.addEventListener('click', () => submitQr(qrInput ? qrInput.value : ''));
+      }
+
+      if (keypadEl) {
+        keypadEl.addEventListener('click', (e) => {
+          const btn = e.target.closest('button[data-key]');
+          if (!btn || busy) return;
+          const k = btn.getAttribute('data-key');
+          if (k === 'clear') {
+            pin = '';
+            setSuMsg('');
+            updateDots(false);
+          } else if (k === 'back') {
+            pin = pin.slice(0, -1);
+            updateDots(false);
+          } else if (/^\d$/.test(k) && pin.length < 8) {
+            pin += k;
+            setSuMsg('');
+            updateDots(false);
+          }
+        });
+      }
+
+      if (pinSubmit) pinSubmit.addEventListener('click', submitPin);
+
+      const onSuKeydown = (e) => {
+        if (!dlg.isConnected) return;
+        if (global.HVQrScanner && typeof global.HVQrScanner.isOpen === 'function' && global.HVQrScanner.isOpen()) {
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          finish(null);
+          return;
+        }
+        if (e.key === 'Enter') {
+          if (activeTab === 'qr' && e.target === qrInput) {
+            e.preventDefault();
+            e.stopPropagation();
+            submitQr(qrInput.value);
+            return;
+          }
+          if (activeTab === 'pin') {
+            e.preventDefault();
+            e.stopPropagation();
+            submitPin();
+            return;
+          }
+        }
+        if (activeTab !== 'pin') return;
+        if (e.target === codeEl || e.target === qrInput) return;
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if (/^\d$/.test(e.key)) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (pin.length < 8) {
+            pin += e.key;
+            setSuMsg('');
+            updateDots(false);
+          }
+        } else if (e.key === 'Backspace') {
+          e.preventDefault();
+          e.stopPropagation();
+          pin = pin.slice(0, -1);
+          updateDots(false);
+        }
+      };
+
+      dlg.querySelectorAll('[data-su-cancel]').forEach((b) => b.addEventListener('click', () => finish(null)));
+      dlg.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        finish(null);
+      });
+      document.addEventListener('keydown', onSuKeydown, true);
+
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', '');
+    });
   }
 
   /* ---------------- Change PIN Dialog (#dlg-hv-change-pin) ---------------- */
@@ -2717,7 +3496,7 @@
     return submitChangePin(current_pin, new_pin);
   }
 
-  /* ---------------- Manager Override PIN Dialog (#dlg-hv-override) ---------------- */
+  /* ---------------- Manager Override QR + PIN Dialog (#dlg-hv-override) ---------------- */
   function requestManagerOverride(reason = 'Thao tác yêu cầu quyền Quản lý') {
     return new Promise((resolve) => {
       if (typeof document === 'undefined' || !document.body) {
@@ -2732,6 +3511,7 @@
       dlg.className = 'hv-dialog hv-auth-dialog hv-no-print';
       dlg.setAttribute('aria-labelledby', 'dlg-hv-ov-title');
 
+      let activeTab = 'qr';
       let pin = '';
       let busy = false;
       let resolved = false;
@@ -2746,12 +3526,31 @@
             ${morphIcon('shieldAlert', { size: 15 })}
             <strong>Yêu cầu duyệt:</strong> ${escapeHtml(reason)}
           </div>
-          <p class="hv-muted" style="font-size:0.78rem;text-align:center;">
-            Nhờ Quản lý nhập mã PIN để phê duyệt thao tác này. Hệ thống sẽ ghi nhận cả nhân viên thực hiện và người duyệt.
-          </p>
-          <div id="hv-ov-dots" class="hv-pin-display is-focused" aria-label="Đã nhập 0 chữ số">${renderPinDotsHtml(0, 6)}</div>
+          <div class="hv-auth-tabs" role="tablist" aria-label="Phương thức phê duyệt Quản lý">
+            <button type="button" class="hv-auth-tab is-active" data-ov-tab="qr" role="tab" aria-selected="true">${morphIcon('qr', { size: 14 })}<span>Quét thẻ QR Quản lý</span></button>
+            <button type="button" class="hv-auth-tab" data-ov-tab="pin" role="tab" aria-selected="false">${morphIcon('key', { size: 14 })}<span>Mã PIN Quản lý</span></button>
+          </div>
+          <div id="hv-ov-qr-panel" class="hv-stepup-panel">
+            <p class="hv-muted" style="font-size:0.78rem;text-align:center;">
+              Nhờ Quản lý hoặc Chủ quán quét thẻ QR nhân viên (RSA + AES-256) để phê duyệt thao tác này.
+            </p>
+            <button type="button" id="hv-ov-qr-scan" class="hv-btn hv-btn-qr hv-auth-submit">
+              ${morphIcon('qr', { size: 16 })}
+              <span>Quét thẻ QR Quản lý phê duyệt</span>
+            </button>
+            <div class="hv-qr-input-row">
+              <input type="text" id="hv-ov-qr-input" class="hv-input" autocomplete="off" spellcheck="false" placeholder="Hoặc quét USB / dán mã thẻ Quản lý HV1:...">
+              <button type="button" id="hv-ov-qr-confirm" class="hv-btn hv-btn-outline">Phê duyệt bằng thẻ QR</button>
+            </div>
+          </div>
+          <div id="hv-ov-pin-panel" class="hv-stepup-panel" hidden>
+            <p class="hv-muted" style="font-size:0.78rem;text-align:center;">
+              Nhờ Quản lý nhập mã PIN để phê duyệt thao tác này. Hệ thống sẽ ghi nhận cả nhân viên thực hiện và người duyệt.
+            </p>
+            <div id="hv-ov-dots" class="hv-pin-display is-focused" aria-label="Đã nhập 0 chữ số">${renderPinDotsHtml(0, 6)}</div>
+            ${buildKeypadHtml('override')}
+          </div>
           <div id="hv-ov-msg" class="hv-auth-msg is-error" hidden></div>
-          ${buildKeypadHtml('override')}
         </div>
         <div class="hv-dialog-foot">
           <button type="button" class="hv-btn hv-btn-outline" data-ov-cancel="1">Huỷ bỏ</button>
@@ -2761,10 +3560,16 @@
 
       document.body.appendChild(dlg);
 
+      const qrPanel = dlg.querySelector('#hv-ov-qr-panel');
+      const pinPanel = dlg.querySelector('#hv-ov-pin-panel');
+      const qrScanBtn = dlg.querySelector('#hv-ov-qr-scan');
+      const qrInput = dlg.querySelector('#hv-ov-qr-input');
+      const qrConfirmBtn = dlg.querySelector('#hv-ov-qr-confirm');
       const dotsEl = dlg.querySelector('#hv-ov-dots');
       const msgEl = dlg.querySelector('#hv-ov-msg');
       const confirmBtn = dlg.querySelector('#hv-ov-confirm');
       const keypadEl = dlg.querySelector('[data-hv-keypad="override"]');
+      const tabBtns = Array.from(dlg.querySelectorAll('[data-ov-tab]'));
 
       const updateDots = (shake = false) => {
         dotsEl.innerHTML = renderPinDotsHtml(pin.length, 6);
@@ -2786,7 +3591,39 @@
         resolve(val);
       };
 
-      const doVerify = async () => {
+      const doVerifyQr = async (rawToken) => {
+        if (busy) return;
+        const tok = extractQrToken(rawToken);
+        if (!tok) {
+          msgEl.textContent = 'Vui lòng quét hoặc dán mã thẻ QR Quản lý hợp lệ.';
+          msgEl.hidden = false;
+          return;
+        }
+        busy = true;
+        confirmBtn.disabled = true;
+        if (qrScanBtn) qrScanBtn.disabled = true;
+        if (qrConfirmBtn) qrConfirmBtn.disabled = true;
+        msgEl.hidden = true;
+        try {
+          const res = await post('/api/auth/verify-override', { qr_token: tok }, { skipAuthIntercept: true });
+          if (res && res.ok && res.manager) {
+            toast(`Đã phê duyệt bởi Quản lý ${res.manager.name || res.manager.staff_code}`, 'success');
+            finish({ ok: true, qr_token: tok, override_qr_token: tok, manager: res.manager });
+            return;
+          }
+          throw new HVApiError('Thẻ QR không có quyền Quản lý phê duyệt');
+        } catch (err) {
+          msgEl.textContent = (err && err.message) || 'Thẻ QR Quản lý không hợp lệ hoặc không đủ quyền';
+          msgEl.hidden = false;
+        } finally {
+          busy = false;
+          confirmBtn.disabled = false;
+          if (qrScanBtn) qrScanBtn.disabled = false;
+          if (qrConfirmBtn) qrConfirmBtn.disabled = false;
+        }
+      };
+
+      const doVerifyPin = async () => {
         if (busy) return;
         if (pin.length < 4) {
           msgEl.textContent = 'Vui lòng nhập mã PIN Quản lý (4–8 số).';
@@ -2799,7 +3636,7 @@
         confirmBtn.textContent = 'Đang kiểm tra…';
         msgEl.hidden = true;
         try {
-          const res = await post('/api/auth/verify-override', { pin });
+          const res = await post('/api/auth/verify-override', { pin }, { skipAuthIntercept: true });
           if (res && res.ok && res.manager) {
             toast(`Đã phê duyệt bởi Quản lý ${res.manager.name || res.manager.staff_code}`, 'success');
             finish({ ok: true, pin, manager: res.manager });
@@ -2818,8 +3655,57 @@
         }
       };
 
+      const doVerifyActive = () => {
+        if (activeTab === 'qr') {
+          return doVerifyQr(qrInput ? qrInput.value : '');
+        }
+        return doVerifyPin();
+      };
+
+      tabBtns.forEach((b) => {
+        b.addEventListener('click', () => {
+          activeTab = b.getAttribute('data-ov-tab') === 'pin' ? 'pin' : 'qr';
+          tabBtns.forEach((tb) => {
+            const on = tb.getAttribute('data-ov-tab') === activeTab;
+            tb.classList.toggle('is-active', on);
+            tb.setAttribute('aria-selected', String(on));
+          });
+          if (qrPanel) qrPanel.hidden = activeTab !== 'qr';
+          if (pinPanel) pinPanel.hidden = activeTab !== 'pin';
+          msgEl.hidden = true;
+        });
+      });
+
+      if (qrScanBtn) {
+        qrScanBtn.addEventListener('click', () => {
+          if (busy) return;
+          if (!global.HVQrScanner || typeof global.HVQrScanner.open !== 'function') {
+            msgEl.textContent = 'Trình quét camera chưa sẵn sàng — hãy dán mã thẻ QR Quản lý hoặc chuyển sang tab PIN.';
+            msgEl.hidden = false;
+            return;
+          }
+          global.HVQrScanner.open({
+            purpose: 'employee',
+            title: 'Quét thẻ QR Quản lý phê duyệt',
+            subtitle: reason,
+            onScan: async (scanned) => {
+              const tok = extractQrToken(scanned);
+              if (qrInput) qrInput.value = tok;
+              await doVerifyQr(tok);
+            },
+          });
+        });
+      }
+
+      if (qrConfirmBtn) {
+        qrConfirmBtn.addEventListener('click', () => doVerifyQr(qrInput ? qrInput.value : ''));
+      }
+
       const onOvKeydown = (e) => {
         if (!dlg.isConnected) return;
+        if (global.HVQrScanner && typeof global.HVQrScanner.isOpen === 'function' && global.HVQrScanner.isOpen()) {
+          return;
+        }
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
@@ -2827,11 +3713,20 @@
           return;
         }
         if (e.key === 'Enter') {
-          e.preventDefault();
-          e.stopPropagation();
-          doVerify();
-          return;
+          if (activeTab === 'qr' && e.target === qrInput) {
+            e.preventDefault();
+            e.stopPropagation();
+            doVerifyQr(qrInput.value);
+            return;
+          }
+          if (activeTab === 'pin') {
+            e.preventDefault();
+            e.stopPropagation();
+            doVerifyPin();
+            return;
+          }
         }
+        if (activeTab !== 'pin' || e.target === qrInput) return;
         if (e.metaKey || e.ctrlKey || e.altKey) return;
         if (/^\d$/.test(e.key)) {
           e.preventDefault();
@@ -2868,7 +3763,7 @@
       });
 
       dlg.querySelectorAll('[data-ov-cancel]').forEach((b) => b.addEventListener('click', () => finish(null)));
-      confirmBtn.addEventListener('click', doVerify);
+      confirmBtn.addEventListener('click', doVerifyActive);
       dlg.addEventListener('cancel', (e) => {
         e.preventDefault();
         finish(null);
@@ -2890,13 +3785,19 @@
     applyNavVisibility,
     hasRole,
     getStaff,
+    current: getStaff,
     me,
+    initDeferredOps,
+    isDeferredOpsScreen,
+    getCurrentScreen,
     login,
+    loginQr,
     logout,
     changePin,
     openChangePinModal,
     requestManagerOverride,
     requireRole,
+    requireStepUp,
     renderIdentityPill,
     isAuthModalOpen,
     onChange: onAuthChange,
@@ -2910,6 +3811,7 @@
     ALLERGEN_META,
     ROLE_LABELS,
     auth,
+    t,
     requestManagerOverride,
     api,
     get,

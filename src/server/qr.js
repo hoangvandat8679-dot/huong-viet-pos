@@ -1,7 +1,8 @@
 /* ==========================================================================
    Hương Việt — ISO/IEC 18004 QR Code Matrix & Crisp Vector SVG Engine
    Zero external dependencies · Universal CommonJS (Node) + Browser (window.HVQR)
-   Supports 8-bit Byte Mode (UTF-8), Versions 1–10, ECC Levels L / M / Q / H
+   Supports 8-bit Byte Mode (UTF-8) & Alphanumeric Mode (0010), Versions 1–20,
+   ECC Levels L / M / Q / H, plus RFC 9285 Base45 helpers
    ========================================================================== */
 (function (root, factory) {
   'use strict';
@@ -24,10 +25,22 @@
   function () {
     'use strict';
 
-    // ISO/IEC 18004 Total Codewords for Versions 1..10 (1-indexed)
-    const TOTAL_CODEWORDS = [0, 26, 44, 70, 100, 134, 172, 196, 242, 292, 346];
+    const MAX_VERSION = 20;
 
-    // ISO/IEC 18004 Annex E Table E.1 Alignment Pattern Center Coordinates (Versions 1..10)
+    // ISO/IEC 18004 Alphanumeric & RFC 9285 Base45 45-character alphabet
+    const ALPHANUM_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
+    const ALPHANUM_MAP = new Int8Array(128).fill(-1);
+    for (let i = 0; i < ALPHANUM_CHARS.length; i++) {
+      ALPHANUM_MAP[ALPHANUM_CHARS.charCodeAt(i)] = i;
+    }
+
+    // ISO/IEC 18004 Total Codewords for Versions 1..20 (1-indexed)
+    const TOTAL_CODEWORDS = [
+      0, 26, 44, 70, 100, 134, 172, 196, 242, 292, 346,
+      404, 466, 532, 581, 655, 733, 815, 901, 991, 1085,
+    ];
+
+    // ISO/IEC 18004 Annex E Table E.1 Alignment Pattern Center Coordinates (Versions 1..20)
     const ALIGNMENT_COORDS = [
       [],
       [],
@@ -40,14 +53,40 @@
       [6, 24, 42],
       [6, 26, 46],
       [6, 28, 50],
+      [6, 30, 54],
+      [6, 32, 58],
+      [6, 34, 62],
+      [6, 26, 46, 66],
+      [6, 26, 48, 70],
+      [6, 26, 50, 74],
+      [6, 30, 54, 78],
+      [6, 30, 56, 82],
+      [6, 30, 58, 86],
+      [6, 34, 62, 90],
     ];
 
-    // ISO/IEC 18004 Table 9: [eccCodewordsPerBlock, totalBlocks] for Versions 1..10
+    // ISO/IEC 18004 Table 9: [eccCodewordsPerBlock, totalBlocks] for Versions 1..20
     const ECC_TABLE = {
-      L: [null, [7, 1], [10, 1], [15, 1], [20, 1], [26, 1], [18, 2], [20, 2], [24, 2], [30, 2], [18, 4]],
-      M: [null, [10, 1], [16, 1], [26, 1], [18, 2], [24, 2], [16, 4], [18, 4], [22, 4], [22, 5], [26, 5]],
-      Q: [null, [13, 1], [22, 1], [18, 2], [26, 2], [18, 4], [24, 4], [18, 6], [22, 6], [20, 8], [24, 8]],
-      H: [null, [17, 1], [28, 1], [22, 2], [16, 4], [22, 4], [28, 4], [26, 5], [26, 6], [24, 8], [28, 8]],
+      L: [
+        null,
+        [7, 1], [10, 1], [15, 1], [20, 1], [26, 1], [18, 2], [20, 2], [24, 2], [30, 2], [18, 4],
+        [20, 4], [24, 4], [26, 4], [30, 4], [22, 6], [24, 6], [28, 6], [30, 6], [28, 7], [28, 8],
+      ],
+      M: [
+        null,
+        [10, 1], [16, 1], [26, 1], [18, 2], [24, 2], [16, 4], [18, 4], [22, 4], [22, 5], [26, 5],
+        [30, 5], [22, 8], [22, 9], [24, 9], [24, 10], [28, 10], [28, 11], [26, 13], [26, 14], [26, 16],
+      ],
+      Q: [
+        null,
+        [13, 1], [22, 1], [18, 2], [26, 2], [18, 4], [24, 4], [18, 6], [22, 6], [20, 8], [24, 8],
+        [28, 8], [26, 10], [24, 12], [20, 16], [30, 12], [24, 17], [28, 16], [28, 18], [26, 21], [30, 20],
+      ],
+      H: [
+        null,
+        [17, 1], [28, 1], [22, 2], [16, 4], [22, 4], [28, 4], [26, 5], [26, 6], [24, 8], [28, 8],
+        [24, 11], [28, 11], [22, 16], [24, 16], [24, 18], [30, 16], [28, 19], [28, 21], [26, 25], [28, 25],
+      ],
     };
 
     // Format Information 2-bit ECC Level Indicators (ISO/IEC 18004 Table 12)
@@ -140,9 +179,93 @@
       return new Uint8Array(out);
     }
 
+    function isAlphanumeric(str) {
+      if (typeof str !== 'string' || str.length === 0) return false;
+      for (let i = 0; i < str.length; i++) {
+        const c = str.charCodeAt(i);
+        if (c >= 128 || ALPHANUM_MAP[c] < 0) return false;
+      }
+      return true;
+    }
+
+    function base45Encode(bytes) {
+      const input = bytes instanceof Uint8Array ? bytes : typeof bytes === 'string' ? utf8Encode(bytes) : new Uint8Array(bytes);
+      const out = [];
+      for (let i = 0; i < input.length; i += 2) {
+        if (i + 1 < input.length) {
+          const v = (input[i] << 8) | input[i + 1];
+          const c = v % 45;
+          const d = ((v - c) / 45) % 45;
+          const e = Math.floor(v / 2025);
+          out.push(ALPHANUM_CHARS[c], ALPHANUM_CHARS[d], ALPHANUM_CHARS[e]);
+        } else {
+          const v = input[i];
+          const c = v % 45;
+          const d = (v - c) / 45;
+          out.push(ALPHANUM_CHARS[c], ALPHANUM_CHARS[d]);
+        }
+      }
+      return out.join('');
+    }
+
+    function base45Decode(str) {
+      if (typeof str !== 'string' || str.length % 3 === 1) {
+        const err = new RangeError('Chuỗi Base45 không hợp lệ');
+        err.code = 'INVALID_BASE45';
+        throw err;
+      }
+      const len = str.length;
+      if (len === 0) return new Uint8Array(0);
+      const out = new Uint8Array(Math.floor(len / 3) * 2 + (len % 3 === 2 ? 1 : 0));
+      let pos = 0;
+      for (let i = 0; i < len; ) {
+        if (len - i >= 3) {
+          const c0 = str.charCodeAt(i);
+          const c1 = str.charCodeAt(i + 1);
+          const c2 = str.charCodeAt(i + 2);
+          const d0 = c0 < 128 ? ALPHANUM_MAP[c0] : -1;
+          const d1 = c1 < 128 ? ALPHANUM_MAP[c1] : -1;
+          const d2 = c2 < 128 ? ALPHANUM_MAP[c2] : -1;
+          if (d0 < 0 || d1 < 0 || d2 < 0) {
+            const err = new RangeError('Ký tự Base45 không hợp lệ');
+            err.code = 'INVALID_BASE45';
+            throw err;
+          }
+          const v = d0 + d1 * 45 + d2 * 2025;
+          if (v > 65535) {
+            const err = new RangeError('Giá trị cụm Base45 vượt quá 65535');
+            err.code = 'INVALID_BASE45';
+            throw err;
+          }
+          out[pos++] = (v >>> 8) & 0xff;
+          out[pos++] = v & 0xff;
+          i += 3;
+        } else {
+          const c0 = str.charCodeAt(i);
+          const c1 = str.charCodeAt(i + 1);
+          const d0 = c0 < 128 ? ALPHANUM_MAP[c0] : -1;
+          const d1 = c1 < 128 ? ALPHANUM_MAP[c1] : -1;
+          if (d0 < 0 || d1 < 0) {
+            const err = new RangeError('Ký tự Base45 không hợp lệ');
+            err.code = 'INVALID_BASE45';
+            throw err;
+          }
+          const v = d0 + d1 * 45;
+          if (v > 255) {
+            const err = new RangeError('Giá trị cặp Base45 vượt quá 255');
+            err.code = 'INVALID_BASE45';
+            throw err;
+          }
+          out[pos++] = v & 0xff;
+          i += 2;
+        }
+      }
+      return out;
+    }
+
     function getVersionSpec(version, ecc) {
       const level = String(ecc || 'M').toUpperCase();
-      if (!ECC_TABLE[level] || !Number.isInteger(version) || version < 1 || version > 10) {
+      if (!ECC_TABLE[level] || !Number.isInteger(version) || version < 1 || version > MAX_VERSION) {
         throw new RangeError(`Thông số QR không hợp lệ: Version=${version}, ECC=${ecc}`);
       }
       const pair = ECC_TABLE[level][version];
@@ -156,6 +279,9 @@
       const g2DataCw = g1DataCw + 1;
       const ccBits = version <= 9 ? 8 : 16;
       const maxBytes = Math.floor((totalDataCw * 8 - 4 - ccBits) / 8);
+      const alphanumCcBits = version <= 9 ? 9 : 11;
+      const availAnBits = totalDataCw * 8 - 4 - alphanumCcBits;
+      const maxAlphanum = Math.floor(availAnBits / 11) * 2 + (availAnBits % 11 >= 6 ? 1 : 0);
       return {
         version,
         ecc: level,
@@ -170,53 +296,44 @@
         g2DataCw,
         ccBits,
         maxBytes,
+        alphanumCcBits,
+        maxAlphanum,
       };
     }
 
-    function selectVersion(byteLength, ecc, minVersion, maxVersion) {
+    function selectVersion(payloadLength, ecc, minVersion, maxVersion, mode) {
+      const useAlpha = mode === 'alphanumeric';
       const lo = Math.max(1, minVersion ? Math.floor(Number(minVersion)) : 1);
-      const hi = Math.min(10, maxVersion ? Math.floor(Number(maxVersion)) : 10);
-      if (lo > hi || lo > 10 || hi < 1) {
-        const err = new RangeError('Giới hạn Version QR không hợp lệ (hỗ trợ 1..10)');
+      const hi = Math.min(MAX_VERSION, maxVersion ? Math.floor(Number(maxVersion)) : MAX_VERSION);
+      if (lo > hi || lo > MAX_VERSION || hi < 1) {
+        const err = new RangeError(`Giới hạn Version QR không hợp lệ (hỗ trợ 1..${MAX_VERSION})`);
         err.code = 'QR_INVALID_VERSION';
         throw err;
       }
       for (let v = lo; v <= hi; v++) {
         const spec = getVersionSpec(v, ecc);
-        if (byteLength <= spec.maxBytes) return spec;
+        const cap = useAlpha ? spec.maxAlphanum : spec.maxBytes;
+        if (payloadLength <= cap) return spec;
       }
-      const maxCap = getVersionSpec(hi, ecc).maxBytes;
+      const maxSpec = getVersionSpec(hi, ecc);
+      const maxCap = useAlpha ? maxSpec.maxAlphanum : maxSpec.maxBytes;
+      const unit = useAlpha ? 'ký tự Alphanumeric' : 'byte UTF-8';
       const err = new RangeError(
-        `Nội dung mã QR (${byteLength} byte UTF-8) vượt quá dung lượng tối đa Version ${hi} mức ${ecc} (${maxCap} byte)`
+        `Nội dung mã QR (${payloadLength} ${unit}) vượt quá dung lượng tối đa Version ${hi} mức ${ecc} (${maxCap} ${unit})`
       );
       err.code = 'QR_PAYLOAD_TOO_LARGE';
       throw err;
     }
 
-    function buildDataCodewords(utf8Bytes, spec) {
-      const bits = [];
-      function pushBits(val, width) {
-        for (let i = width - 1; i >= 0; i--) {
-          bits.push((val >>> i) & 1);
-        }
-      }
-
-      // 1. Mode indicator: 8-bit Byte mode = 0100 (4 bits)
-      pushBits(0b0100, 4);
-      // 2. Character count indicator: 8 bits (V1-9) or 16 bits (V10)
-      pushBits(utf8Bytes.length, spec.ccBits);
-      // 3. UTF-8 payload octets
-      for (let i = 0; i < utf8Bytes.length; i++) {
-        pushBits(utf8Bytes[i], 8);
-      }
-
+    function finalizeDataCodewords(bits, spec) {
       const capacityBits = spec.totalDataCw * 8;
       // 4. Terminator (up to 4 zero bits)
       const termLen = Math.min(4, capacityBits - bits.length);
-      pushBits(0, termLen);
+      for (let i = 0; i < termLen; i++) bits.push(0);
       // 5. Byte-boundary zero padding
-      if (bits.length % 8 !== 0) {
-        pushBits(0, 8 - (bits.length % 8));
+      const remBits = bits.length % 8;
+      if (remBits !== 0) {
+        for (let i = 0; i < 8 - remBits; i++) bits.push(0);
       }
 
       const dataCw = new Uint8Array(spec.totalDataCw);
@@ -234,6 +351,52 @@
         dataCw[i] = toggle === 0 ? 0xec : 0x11;
       }
       return dataCw;
+    }
+
+    function buildDataCodewords(utf8Bytes, spec) {
+      const bits = [];
+      function pushBits(val, width) {
+        for (let i = width - 1; i >= 0; i--) {
+          bits.push((val >>> i) & 1);
+        }
+      }
+
+      // 1. Mode indicator: 8-bit Byte mode = 0100 (4 bits)
+      pushBits(0b0100, 4);
+      // 2. Character count indicator: 8 bits (V1-9) or 16 bits (V10-20)
+      pushBits(utf8Bytes.length, spec.ccBits);
+      // 3. UTF-8 payload octets
+      for (let i = 0; i < utf8Bytes.length; i++) {
+        pushBits(utf8Bytes[i], 8);
+      }
+
+      return finalizeDataCodewords(bits, spec);
+    }
+
+    function buildAlphanumericCodewords(str, spec) {
+      const bits = [];
+      function pushBits(val, width) {
+        for (let i = width - 1; i >= 0; i--) {
+          bits.push((val >>> i) & 1);
+        }
+      }
+
+      // 1. Mode indicator: Alphanumeric mode = 0010 (4 bits)
+      pushBits(0b0010, 4);
+      // 2. Character count indicator: 9 bits (V1-9) or 11 bits (V10-20)
+      pushBits(str.length, spec.alphanumCcBits);
+      // 3. 11-bit pairs + optional trailing 6-bit char
+      for (let i = 0; i < str.length; i += 2) {
+        const v1 = ALPHANUM_MAP[str.charCodeAt(i)];
+        if (i + 1 < str.length) {
+          const v2 = ALPHANUM_MAP[str.charCodeAt(i + 1)];
+          pushBits(v1 * 45 + v2, 11);
+        } else {
+          pushBits(v1, 6);
+        }
+      }
+
+      return finalizeDataCodewords(bits, spec);
     }
 
     function interleaveBlocks(dataCw, spec) {
@@ -350,7 +513,7 @@
       placeFinder(0, N - 7);
       placeFinder(N - 7, 0);
 
-      // 2. Alignment Patterns (V2..V10, skipping 3 finder corners)
+      // 2. Alignment Patterns (V2..V20, skipping 3 finder corners)
       const coords = ALIGNMENT_COORDS[spec.version];
       const k = coords.length;
       for (let ri = 0; ri < k; ri++) {
@@ -386,7 +549,7 @@
       // 5. Reserve 30 Format Info cells
       writeFormatModules(grid, isFunc, N, 0);
 
-      // 6. Version Information (V7..V10): two 6x3 blocks
+      // 6. Version Information (V7..V20): two 6x3 blocks
       if (spec.version >= 7) {
         const vBits = computeVersionBits(spec.version);
         for (let i = 0; i < 18; i++) {
@@ -532,11 +695,37 @@
         throw err;
       }
 
+      const rawMode = opts.mode !== undefined ? String(opts.mode).trim().toLowerCase() : 'auto';
+      let actualMode;
+      if (rawMode === 'auto' || rawMode === '') {
+        actualMode = isAlphanumeric(str) ? 'alphanumeric' : 'byte';
+      } else if (rawMode === 'byte') {
+        actualMode = 'byte';
+      } else if (rawMode === 'alphanumeric' || rawMode === 'alphanum') {
+        if (!isAlphanumeric(str)) {
+          const err = new RangeError('Nội dung chứa ký tự ngoài bảng Alphanumeric ISO/IEC 18004');
+          err.code = 'QR_INVALID_MODE_DATA';
+          throw err;
+        }
+        actualMode = 'alphanumeric';
+      } else {
+        const err = new Error(`Chế độ mã hóa QR không hợp lệ: "${opts.mode}" (chỉ hỗ trợ auto, byte, alphanumeric)`);
+        err.code = 'QR_INVALID_MODE';
+        throw err;
+      }
+
       const minV = opts.version ? Number(opts.version) : opts.minVersion;
       const maxV = opts.version ? Number(opts.version) : opts.maxVersion;
-      const utf8Bytes = utf8Encode(str);
-      const spec = selectVersion(utf8Bytes.length, ecc, minV, maxV);
-      const dataCw = buildDataCodewords(utf8Bytes, spec);
+      let spec;
+      let dataCw;
+      if (actualMode === 'alphanumeric') {
+        spec = selectVersion(str.length, ecc, minV, maxV, 'alphanumeric');
+        dataCw = buildAlphanumericCodewords(str, spec);
+      } else {
+        const utf8Bytes = utf8Encode(str);
+        spec = selectVersion(utf8Bytes.length, ecc, minV, maxV, 'byte');
+        dataCw = buildDataCodewords(utf8Bytes, spec);
+      }
       const allCw = interleaveBlocks(dataCw, spec);
 
       const tpl = buildFunctionTemplate(spec);
@@ -582,6 +771,7 @@
         version: spec.version,
         ecc: spec.ecc,
         mask: bestMask,
+        mode: actualMode,
         size: N,
         modules,
       };
@@ -649,6 +839,11 @@
     }
 
     return {
+      MAX_VERSION,
+      ALPHANUM_CHARS,
+      isAlphanumeric,
+      base45Encode,
+      base45Decode,
       encode,
       encodeQR: encode,
       toSVG,

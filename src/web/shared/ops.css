@@ -33,6 +33,7 @@
   /* Calm Deep Jade-Teal Primary Work Accent */
   --hv-primary: #0f766e;
   --hv-primary-hover: #0d9488;
+  --hv-primary-dark: #115e59;
   --hv-primary-ink: #ffffff;
   --hv-primary-soft: #f0fdfa;
   --hv-primary-soft-2: #ccfbf1;
@@ -67,9 +68,9 @@
   --hv-danger-border: #fecaca;
   --hv-danger-text: #b91c1c;
 
-  /* Font Stacks */
-  --hv-slab: "Alfa Slab One", "Be Vietnam Pro", Georgia, serif;
-  --hv-sans: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* Font Stacks (with OS-native zero-CDN CJK fallbacks) */
+  --hv-slab: "Alfa Slab One", "Be Vietnam Pro", "PingFang SC", "Hiragino Sans", "Apple SD Gothic Neo", "Microsoft YaHei", "Yu Gothic", "Malgun Gothic", "Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK KR", Georgia, serif;
+  --hv-sans: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Apple SD Gothic Neo", "Microsoft YaHei", "Yu Gothic", "Meiryo", "Malgun Gothic", "Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK KR", sans-serif;
   --hv-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 
   /* Geometry, Radii, Shadows & Motion */
@@ -89,6 +90,18 @@
   --hv-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
   --hv-shadow-md: 0 8px 24px -8px rgba(15, 23, 42, 0.12), 0 2px 6px -2px rgba(15, 23, 42, 0.06);
   --hv-shadow-lg: 0 20px 44px -12px rgba(15, 23, 42, 0.2), 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+}
+
+html[data-hv-lang="zh"] body.hv-app {
+  --hv-sans: "Be Vietnam Pro", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+}
+
+html[data-hv-lang="ja"] body.hv-app {
+  --hv-sans: "Be Vietnam Pro", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif;
+}
+
+html[data-hv-lang="ko"] body.hv-app {
+  --hv-sans: "Be Vietnam Pro", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", system-ui, sans-serif;
 }
 
 *, *::before, *::after {
@@ -2397,10 +2410,177 @@ dialog.hv-auth-dialog {
 
 @media print {
   #hv-net-banner,
-  .hv-net-banner {
+  .hv-net-banner,
+  #dlg-hv-stepup,
+  #hv-qr-scanner-dialog,
+  .hv-scan-badge-btn {
     display: none !important;
   }
 }
+
+/* ==========================================================================
+   M5 Deferred Ops Topbar Scan CTA, Dual-Pane QR+PIN Gate & Step-Up Modal
+   ========================================================================== */
+.hv-scan-badge-btn {
+  background: var(--hv-primary-soft);
+  border-color: var(--hv-border-teal);
+  color: var(--hv-primary);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.hv-scan-badge-btn:hover {
+  background: #ccfbf1;
+  border-color: var(--hv-primary);
+  color: var(--hv-primary-dark);
+}
+
+.hv-btn-qr {
+  background: linear-gradient(135deg, var(--hv-primary) 0%, var(--hv-primary-dark) 100%);
+  border: 1px solid var(--hv-primary-dark);
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(15, 118, 110, 0.22);
+}
+
+.hv-btn-qr:hover:not(:disabled) {
+  background: linear-gradient(135deg, var(--hv-primary-hover) 0%, var(--hv-primary-dark) 100%);
+  transform: translateY(-1px);
+}
+
+.hv-auth-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #e2e8f0;
+  border: 1px solid #cbd5e1;
+  margin-bottom: 12px;
+}
+
+.hv-auth-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--hv-muted);
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.hv-auth-tab.is-active {
+  background: #ffffff;
+  color: var(--hv-primary);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+}
+
+.hv-auth-card.hv-auth-card-dual {
+  width: min(780px, 96vw);
+  max-width: 780px;
+}
+
+.hv-auth-dual-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.hv-auth-pane {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (min-width: 720px) {
+  .hv-auth-card-dual .hv-auth-tabs {
+    display: none;
+  }
+}
+
+@media (max-width: 719px) {
+  .hv-auth-card.hv-auth-card-dual {
+    width: min(440px, 95vw);
+  }
+  .hv-auth-dual-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hv-auth-pane:not(.is-active) {
+    display: none;
+  }
+}
+
+.hv-qr-login-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 11px;
+  padding: 18px 14px;
+  border-radius: 12px;
+  background: #f0fdfa;
+  border: 1.5px dashed var(--hv-border-teal);
+}
+
+.hv-qr-badge-hero {
+  width: 58px;
+  height: 58px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  background: #ffffff;
+  border: 1px solid var(--hv-border-teal);
+  color: var(--hv-primary);
+  box-shadow: var(--hv-shadow-xs);
+}
+
+.hv-qr-login-title {
+  font-size: 0.94rem;
+  color: var(--hv-ink);
+}
+
+.hv-qr-login-desc {
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--hv-muted);
+}
+
+.hv-qr-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.hv-qr-input-row .hv-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--hv-mono);
+  font-size: 0.78rem;
+}
+
+dialog.hv-stepup-dialog {
+  width: min(460px, 94vw);
+}
+
+.hv-stepup-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hv-stepup-reason.is-takeover {
+  background: var(--hv-primary-soft);
+  border-color: var(--hv-border-teal);
+  color: var(--hv-primary-dark);
+}
+
 
 
 

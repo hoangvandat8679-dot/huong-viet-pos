@@ -10,11 +10,14 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const qrCrypto = require('./qr-crypto');
 
 const SESSION_COOKIE_NAME = 'hv_session';
+const GUEST_SESSION_COOKIE_NAME = 'hv_guest_session';
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_OPTIONS = Object.freeze({ N: 16384, r: 8, p: 1 });
 const DEFAULT_SESSION_MAX_AGE_SEC = 12 * 60 * 60; // 12 hours
+const DEFAULT_GUEST_SESSION_MAX_AGE_SEC = qrCrypto.GUEST_SESSION_TTL_SEC; // 3 hours (10800s)
 const HEX_RE = /^[0-9a-f]+$/i;
 const PIN_RE = /^\d{4,8}$/;
 const FORMULA_TRIGGER_RE = /^(?:\s*[=+\-@]|[\t\r\n])/;
@@ -254,6 +257,46 @@ function buildClearSessionCookie({ isSecure = false } = {}) {
 }
 
 /**
+ * Builds the Set-Cookie header value for an authenticated 3-hour guest table QR session.
+ */
+function buildGuestSessionCookie(
+  token,
+  { maxAgeSec = DEFAULT_GUEST_SESSION_MAX_AGE_SEC, isSecure = false } = {}
+) {
+  const safeToken = String(token || '').replace(/[;\r\n\s]/g, '');
+  const safeMaxAge = Math.max(0, Math.floor(Number(maxAgeSec) || 0));
+  const parts = [
+    `${GUEST_SESSION_COOKIE_NAME}=${safeToken}`,
+    'Path=/',
+    `Max-Age=${safeMaxAge}`,
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (isSecure) {
+    parts.push('Secure');
+  }
+  return parts.join('; ');
+}
+
+/**
+ * Builds the Set-Cookie header value that clears the guest table session cookie.
+ */
+function buildClearGuestSessionCookie({ isSecure = false } = {}) {
+  const parts = [
+    `${GUEST_SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (isSecure) {
+    parts.push('Secure');
+  }
+  return parts.join('; ');
+}
+
+/**
  * Determines whether the incoming request arrived over HTTPS.
  * Trusts X-Forwarded-Proto only when TRUST_PROXY=1.
  */
@@ -467,13 +510,15 @@ function getSecurityHeaders({
   isPrivatePage = false,
   isHttps = false,
   allowMicrophone = false,
+  allowCamera = false,
 } = {}) {
+  const camPolicy = allowCamera ? 'camera=(self)' : 'camera=()';
   const micPolicy = allowMicrophone ? 'microphone=(self)' : 'microphone=()';
   const headers = {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'SAMEORIGIN',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
-    'Permissions-Policy': `camera=(), ${micPolicy}, geolocation=()`,
+    'Permissions-Policy': `${camPolicy}, ${micPolicy}, geolocation=()`,
     'Content-Security-Policy': CONTENT_SECURITY_POLICY,
   };
   if (isPrivatePage || isApi) {
@@ -948,6 +993,8 @@ function verifyTableQrToken(tableCode, token, version = 1) {
 
 module.exports = {
   SESSION_COOKIE_NAME,
+  GUEST_SESSION_COOKIE_NAME,
+  DEFAULT_GUEST_SESSION_MAX_AGE_SEC,
   CONTENT_SECURITY_POLICY,
   PERMISSIONS_CATALOG,
   ALL_PERMISSION_KEYS,
@@ -965,6 +1012,8 @@ module.exports = {
   parseCookies,
   buildSessionCookie,
   buildClearSessionCookie,
+  buildGuestSessionCookie,
+  buildClearGuestSessionCookie,
   isRequestHttps,
   getClientIp,
   createRateLimiter,
@@ -982,4 +1031,6 @@ module.exports = {
   getQrSecretSource,
   signTableQrToken,
   verifyTableQrToken,
+  qrCrypto,
+  createQrCryptoManager: qrCrypto.createQrCryptoManager,
 };

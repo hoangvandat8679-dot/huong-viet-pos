@@ -975,6 +975,7 @@
             <button type="button" role="tab" id="subtab-staff-live" class="adm-subtab" data-staff-subtab="live" aria-selected="false" aria-controls="staff-pane-live">Đang trong ca (Live)</button>
             <button type="button" role="tab" id="subtab-staff-attendance" class="adm-subtab" data-staff-subtab="attendance" aria-selected="false" aria-controls="staff-pane-attendance">Bảng Chấm công &amp; Giờ làm</button>
             <button type="button" role="tab" id="subtab-staff-perms" class="adm-subtab adm-subtab-owner" data-staff-subtab="perms" aria-selected="false" aria-controls="staff-pane-perms" hidden>Phân quyền (Chủ quán)</button>
+            <button type="button" role="tab" id="subtab-staff-qr-cards" class="adm-subtab adm-subtab-owner" data-staff-subtab="qr-cards" data-subtab="staff-qr-cards" data-owner-badge-studio="1" aria-selected="false" aria-controls="staff-pane-qr-cards" hidden>Thẻ QR nhân viên (Chủ quán)</button>
           </div>
 
           <!-- Sub-tab 1: Danh sách & Phân quyền -->
@@ -1120,6 +1121,55 @@
                 <tbody id="role-perms-tbody"></tbody>
               </table>
             </div>
+          </div>
+
+          <!-- Sub-tab 5: Xưởng Thẻ QR Nhân viên (Chỉ Chủ quán) -->
+          <div id="staff-pane-qr-cards" class="adm-subpane" hidden>
+            <div class="adm-net-head" style="margin-bottom:10px">
+              <div>
+                <h3 style="margin:0 0 2px;font-size:1rem;color:var(--hv-ink)">Xưởng Thẻ QR Nhân viên · RSA-2048 + AES-256-GCM</h3>
+                <span class="adm-muted-sm">Mỗi nhân viên có 1 thẻ QR mã hoá riêng biệt (<code>HV1:</code>) dùng để chấm công và mở tính năng bảo mật. Chỉ Chủ quán có quyền quản lý.</span>
+              </div>
+              <div class="adm-head-actions">
+                <button type="button" id="btn-badges-refresh" class="hv-btn hv-btn-sm hv-btn-outline">Làm mới</button>
+                <button type="button" id="btn-badges-issue-missing" class="hv-btn hv-btn-sm hv-btn-outline">Cấp thẻ cho NV chưa có</button>
+                <button type="button" id="btn-badges-print-all" class="hv-btn hv-btn-sm hv-btn-gold">In tất cả thẻ QR</button>
+              </div>
+            </div>
+
+            <div class="adm-callout-teal" style="margin-bottom:12px">
+              <strong>Thay đổi quyền có hiệu lực ngay — KHÔNG cần tạo lại mã QR thẻ nhân viên.</strong>
+              Mã QR không lưu danh sách quyền; máy chủ tra cứu quyền thực tế từ SQLite trên từng lần quét.
+            </div>
+
+            <div class="adm-menu-kpis">
+              <div class="adm-mini-stat">
+                <span>Tổng nhân sự</span>
+                <strong id="badges-kpi-total" class="hv-num">0</strong>
+              </div>
+              <div class="adm-mini-stat is-ok">
+                <span>Đã cấp thẻ hoạt động</span>
+                <strong id="badges-kpi-active" class="hv-num">0</strong>
+              </div>
+              <div class="adm-mini-stat">
+                <span>Chưa cấp / Đã thu hồi</span>
+                <strong id="badges-kpi-revoked" class="hv-num">0</strong>
+              </div>
+            </div>
+
+            <div class="adm-menu-filters">
+              <label class="hv-search adm-menu-search">
+                <svg class="hv-mi hv-mi-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+                <input type="search" id="badges-search" placeholder="Tìm mã NV, tên nhân viên…" autocomplete="off" aria-label="Tìm thẻ QR nhân viên">
+              </label>
+              <div class="hv-chips" id="badges-status-chips" role="group" aria-label="Lọc trạng thái thẻ QR">
+                <button type="button" class="hv-chip is-active" data-badge-filter="all" aria-pressed="true">Tất cả</button>
+                <button type="button" class="hv-chip" data-badge-filter="active" aria-pressed="false">Đang hoạt động</button>
+                <button type="button" class="hv-chip" data-badge-filter="missing" aria-pressed="false">Chưa cấp / Thu hồi</button>
+              </div>
+            </div>
+
+            <div id="staff-badges-grid" class="adm-badge-grid" aria-live="polite"></div>
           </div>
         </div>
       </section>
@@ -1403,6 +1453,10 @@
               </p>
             </div>
             <div class="adm-head-actions">
+              <span id="tables-rsa-status-pill" class="adm-status-pill st-info adm-rsa-pill">RSA+AES-256 · KID #—</span>
+              <button type="button" id="btn-tables-rotate-rsa" class="hv-btn hv-btn-outline">
+                Xoay khóa RSA
+              </button>
               <button type="button" id="btn-rotate-all-qr" class="hv-btn hv-btn-outline">
                 Xoay tất cả QR
               </button>
@@ -1608,12 +1662,16 @@
               </div>
 
               <div class="adm-subpanel">
-                <div class="adm-subpanel-head"><h3>Bảo mật Gọi món QR</h3></div>
+                <div class="adm-subpanel-head">
+                  <h3>Bảo mật Gọi món QR · RSA-2048 + AES-256-GCM</h3>
+                  <button type="button" id="btn-rotate-rsa-keys" class="hv-btn hv-btn-sm hv-btn-outline">Xoay khóa RSA ngay</button>
+                </div>
                 <div class="adm-form-row2">
                   <div class="adm-form-field">
                     <label for="set-qr-mode" class="hv-label">Chế độ bảo vệ mã QR bàn</label>
                     <select id="set-qr-mode" class="hv-select">
-                      <option value="signed">Bắt buộc QR ký HMAC (Khuyên dùng)</option>
+                      <option value="rsa_aes256">Mã hoá RSA + AES-256 tự xoay khóa (Khuyên dùng)</option>
+                      <option value="signed">Bắt buộc QR ký HMAC (Legacy)</option>
                       <option value="approval_queue">Hàng đợi duyệt đơn QR (Nhân viên duyệt)</option>
                       <option value="open_demo">Mở demo LAN (Không khuyên dùng thực tế)</option>
                     </select>
@@ -1625,13 +1683,177 @@
                 </div>
                 <div class="adm-form-row2">
                   <div class="adm-form-field">
+                    <label for="set-qr-rot-interval" class="hv-label">Chu kỳ tự xoay khóa RSA (giây · 60–3600)</label>
+                    <input type="number" id="set-qr-rot-interval" class="hv-input hv-num" min="60" max="3600" step="60" value="900">
+                  </div>
+                  <div class="adm-form-field">
+                    <label for="set-qr-rot-grace" class="hv-label">Thời gian chuyển tiếp khóa cũ (giây · 0–1800)</label>
+                    <input type="number" id="set-qr-rot-grace" class="hv-input hv-num" min="0" max="1800" step="30" value="180">
+                  </div>
+                </div>
+                <div class="adm-form-row2">
+                  <div class="adm-form-field">
+                    <label for="set-qr-guest-ttl" class="hv-label">Thời hạn phiên khách QR (giây · mặc định 10800 = 3 giờ)</label>
+                    <input type="number" id="set-qr-guest-ttl" class="hv-input hv-num" min="60" max="86400" step="300" value="10800">
+                  </div>
+                  <div class="adm-form-field">
                     <label for="set-qr-max-items" class="hv-label">Tối đa số dòng món / lượt gọi QR</label>
                     <input type="number" id="set-qr-max-items" class="hv-input hv-num" min="1" max="100" value="20">
                   </div>
+                </div>
+                <div class="adm-form-row2">
                   <div class="adm-form-field">
                     <label for="set-qr-max-qty" class="hv-label">Tối đa số lượng / mỗi món</label>
                     <input type="number" id="set-qr-max-qty" class="hv-input hv-num" min="1" max="50" value="10">
                   </div>
+                  <div class="adm-form-field">
+                    <span class="hv-label">Xoay khóa không gián đoạn</span>
+                    <div class="adm-inline-hint" style="margin:0">Khách đã quét bàn được giữ phiên 3 giờ liên tục; xoay khóa RSA chỉ thay khóa bàn mới.</div>
+                  </div>
+                </div>
+                <div id="qr-rsa-status-grid" class="adm-health-grid" style="margin-top:10px">
+                  <div class="adm-health-item"><span>Khóa đang dùng (Active KID)</span><strong id="qr-stat-active-kid" class="hv-num">—</strong></div>
+                  <div class="adm-health-item"><span>Khóa chuyển tiếp (Grace KIDs)</span><strong id="qr-stat-grace-kids" class="hv-num">—</strong></div>
+                  <div class="adm-health-item"><span>Khóa đã thu hồi</span><strong id="qr-stat-revoked-count" class="hv-num">0</strong></div>
+                  <div class="adm-health-item"><span>Xoay gần nhất / Tiếp theo</span><strong id="qr-stat-rot-times" class="hv-num">—</strong></div>
+                </div>
+              </div>
+
+              <!-- M5: System Language Settings & Local AI Translation Agent -->
+              <div class="adm-subpanel" id="settings-language-panel">
+                <div class="adm-subpanel-head">
+                  <h3>Ngôn ngữ Hệ thống &amp; Agent AI Dịch nội bộ (5 ngôn ngữ)</h3>
+                  <button type="button" id="btn-save-language" class="hv-btn hv-btn-sm hv-btn-gold">Lưu cài đặt ngôn ngữ</button>
+                </div>
+
+                <div class="adm-form-field" style="margin-bottom:10px">
+                  <label for="set-lang-global" class="hv-label">Ngôn ngữ mặc định toàn hệ thống</label>
+                  <select id="set-lang-global" name="lang_global" data-setting="lang_global" class="hv-select">
+                    <option value="vi">🇻🇳 Tiếng Việt (VI)</option>
+                    <option value="en">🇬🇧 English (EN)</option>
+                    <option value="zh">🇨🇳 简体中文 (ZH)</option>
+                    <option value="ja">🇯🇵 日本語 (JA)</option>
+                    <option value="ko">🇰🇷 한국어 (KO)</option>
+                  </select>
+                </div>
+
+                <div class="adm-lang-grid">
+                  <div class="adm-form-field">
+                    <label for="set-lang-storefront" class="hv-label">Trang chủ (/)</label>
+                    <select id="set-lang-storefront" name="lang_screen_storefront" data-lang-screen="storefront" class="hv-select">
+                      <option value="inherit">Theo ngôn ngữ chung (Mặc định)</option>
+                      <option value="vi">🇻🇳 Tiếng Việt (VI)</option>
+                      <option value="en">🇬🇧 English (EN)</option>
+                      <option value="zh">🇨🇳 简体中文 (ZH)</option>
+                      <option value="ja">🇯🇵 日本語 (JA)</option>
+                      <option value="ko">🇰🇷 한국어 (KO)</option>
+                    </select>
+                  </div>
+                  <div class="adm-form-field">
+                    <label for="set-lang-order" class="hv-label">Gọi món QR (/order)</label>
+                    <select id="set-lang-order" name="lang_screen_order" data-lang-screen="order" class="hv-select">
+                      <option value="inherit">Theo ngôn ngữ chung (Mặc định)</option>
+                      <option value="vi">🇻🇳 Tiếng Việt (VI)</option>
+                      <option value="en">🇬🇧 English (EN)</option>
+                      <option value="zh">🇨🇳 简体中文 (ZH)</option>
+                      <option value="ja">🇯🇵 日本語 (JA)</option>
+                      <option value="ko">🇰🇷 한국어 (KO)</option>
+                    </select>
+                  </div>
+                  <div class="adm-form-field">
+                    <label for="set-lang-clock" class="hv-label">Chấm công (/clock)</label>
+                    <select id="set-lang-clock" name="lang_screen_clock" data-lang-screen="clock" class="hv-select">
+                      <option value="inherit">Theo ngôn ngữ chung (Mặc định)</option>
+                      <option value="vi">🇻🇳 Tiếng Việt (VI)</option>
+                      <option value="en">🇬🇧 English (EN)</option>
+                      <option value="zh">🇨🇳 简体中文 (ZH)</option>
+                      <option value="ja">🇯🇵 日本語 (JA)</option>
+                      <option value="ko">🇰🇷 한국어 (KO)</option>
+                    </select>
+                  </div>
+                  <div class="adm-form-field">
+                    <label for="set-lang-kitchen" class="hv-label">Màn hình Bếp (/kitchen)</label>
+                    <select id="set-lang-kitchen" name="lang_screen_kitchen" data-lang-screen="kitchen" class="hv-select">
+                      <option value="inherit">Theo ngôn ngữ chung (Mặc định)</option>
+                      <option value="vi">🇻🇳 Tiếng Việt (VI)</option>
+                      <option value="en">🇬🇧 English (EN)</option>
+                      <option value="zh">🇨🇳 简体中文 (ZH)</option>
+                      <option value="ja">🇯🇵 日本語 (JA)</option>
+                      <option value="ko">🇰🇷 한국어 (KO)</option>
+                    </select>
+                  </div>
+                  <div class="adm-form-field">
+                    <label for="set-lang-hall" class="hv-label">Phục vụ Hall (/hall)</label>
+                    <select id="set-lang-hall" name="lang_screen_hall" data-lang-screen="hall" class="hv-select">
+                      <option value="inherit">Theo ngôn ngữ chung (Mặc định)</option>
+                      <option value="vi">🇻🇳 Tiếng Việt (VI)</option>
+                      <option value="en">🇬🇧 English (EN)</option>
+                      <option value="zh">🇨🇳 简体中文 (ZH)</option>
+                      <option value="ja">🇯🇵 日本語 (JA)</option>
+                      <option value="ko">🇰🇷 한국어 (KO)</option>
+                    </select>
+                  </div>
+                  <div class="adm-form-field">
+                    <label for="set-lang-pos" class="hv-label">Thu ngân POS (/pos)</label>
+                    <select id="set-lang-pos" name="lang_screen_pos" data-lang-screen="pos" class="hv-select">
+                      <option value="inherit">Theo ngôn ngữ chung (Mặc định)</option>
+                      <option value="vi">🇻🇳 Tiếng Việt (VI)</option>
+                      <option value="en">🇬🇧 English (EN)</option>
+                      <option value="zh">🇨🇳 简体中文 (ZH)</option>
+                      <option value="ja">🇯🇵 日本語 (JA)</option>
+                      <option value="ko">🇰🇷 한국어 (KO)</option>
+                    </select>
+                  </div>
+                  <div class="adm-form-field">
+                    <label for="set-lang-admin" class="hv-label">Quản trị (/admin)</label>
+                    <select id="set-lang-admin" name="lang_screen_admin" data-lang-screen="admin" class="hv-select">
+                      <option value="inherit">Theo ngôn ngữ chung (Mặc định)</option>
+                      <option value="vi">🇻🇳 Tiếng Việt (VI)</option>
+                      <option value="en">🇬🇧 English (EN)</option>
+                      <option value="zh">🇨🇳 简体中文 (ZH)</option>
+                      <option value="ja">🇯🇵 日本語 (JA)</option>
+                      <option value="ko">🇰🇷 한국어 (KO)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="adm-inline-hint" style="margin:10px 0">
+                  Khách trên Trang chủ (<code>/</code>) và Màn gọi món QR (<code>/order</code>) vẫn có thể tự do đổi ngôn ngữ (Việt · Anh · Trung · Nhật · Hàn) bất cứ lúc nào.
+                </div>
+
+                <div class="adm-ai-box">
+                  <div class="adm-subpanel-head" style="margin-bottom:8px">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                      <h4 style="margin:0;font-size:0.88rem;color:var(--hv-ink)">Agent AI Dịch thuật nội bộ (Local AI)</h4>
+                      <span id="ai-engine-badge" class="adm-status-pill st-ok">Đang kiểm tra…</span>
+                    </div>
+                    <button type="button" id="btn-ai-probe" class="hv-btn hv-btn-xs hv-btn-outline">Kiểm tra AI nội bộ</button>
+                  </div>
+
+                  <div class="adm-health-grid" style="margin-bottom:10px">
+                    <div class="adm-health-item"><span>Bộ máy đang dùng</span><strong id="ai-stat-engine">—</strong></div>
+                    <div class="adm-health-item"><span>Local LLM Loopback</span><strong id="ai-stat-llm">—</strong></div>
+                    <div class="adm-health-item"><span>Bản dịch đã cache (SQLite)</span><strong id="ai-stat-cache" class="hv-num">0</strong></div>
+                    <div class="adm-health-item"><span>Quyền riêng tư</span><strong id="ai-stat-privacy">100% Nội bộ · 0 Cloud/Google</strong></div>
+                  </div>
+
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+                    <button type="button" id="btn-i18n-translate-all" class="hv-btn hv-btn-sm hv-btn-gold">Dịch tự động toàn bộ thực đơn (AI nội bộ)</button>
+                    <span id="i18n-translate-all-result" class="adm-muted-sm"></span>
+                  </div>
+
+                  <div class="adm-ai-test-row">
+                    <input type="text" id="i18n-test-text" class="hv-input" placeholder="Thử dịch nội bộ — VD: Phở bò tái chín ít hành, không cay" autocomplete="off">
+                    <select id="i18n-test-tgt" class="hv-select" style="width:auto;min-width:128px" aria-label="Ngôn ngữ đích dịch thử">
+                      <option value="en">🇬🇧 English</option>
+                      <option value="zh">🇨🇳 简体中文</option>
+                      <option value="ja">🇯🇵 日本語</option>
+                      <option value="ko">🇰🇷 한국어</option>
+                      <option value="vi">🇻🇳 Tiếng Việt</option>
+                    </select>
+                    <button type="button" id="btn-i18n-test-run" class="hv-btn hv-btn-sm hv-btn-outline">Dịch thử</button>
+                  </div>
+                  <div id="i18n-test-result" class="adm-inline-hint" hidden></div>
                 </div>
               </div>
             </form>
@@ -2526,6 +2748,9 @@
       </div>
       <div class="adm-dialog-body">
         <input type="hidden" id="sperm-staff-id" value="">
+        <div id="sperm-qr-live-banner" class="adm-inline-hint" style="margin-bottom:8px">
+          Thay đổi quyền có hiệu lực ngay — KHÔNG cần tạo lại mã QR thẻ nhân viên.
+        </div>
         <div id="sperm-summary-strip" class="adm-callout-teal hv-num">Đang tính quyền…</div>
         <div id="sperm-groups-wrap" class="adm-sperm-groups"></div>
       </div>
@@ -2573,6 +2798,9 @@
   <section id="admin-print-area" class="adm-print-only" aria-label="Khu vực in ấn"></section>
 
   <script src="/shared/qr.js"></script>
+  <script src="/shared/i18n-pack.js"></script>
+  <script src="/shared/i18n.js"></script>
+  <script src="/shared/qr-scanner.js"></script>
   <script src="/shared/client.js"></script>
   <script src="/admin.js"></script>
 </body>

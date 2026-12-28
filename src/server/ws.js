@@ -22,35 +22,79 @@ const MAX_MESSAGE_BYTES = 2 * 1024 * 1024; // 2 MiB inbound fragmented-message l
 const DEFAULT_MAX_CLIENTS = 500;
 const DEFAULT_MAX_CLIENTS_PER_IP = 50;
 
-const STAFF_ONLY_PREFIXES = [
+const GUEST_EXPIRED_CLOSE_CODE = 4408;
+const GUEST_EXPIRED_CLOSE_REASON = 'Guest session expired (3h)';
+const DEFAULT_GUEST_SWEEP_MS = 10000;
+
+const STRICT_STAFF_ONLY_PREFIXES = [
   'audit:',
-  'staff:',
-  'attendance:',
   'security:',
-  'orders:',
-  'order:',
-  'alerts:',
-  'alert:',
-  'inventory:',
-  'recipe:',
-  'recipes:',
+  'staff:',
+  'permissions:',
+  'attendance:',
   'shift:',
   'shifts:',
   'invoice:',
   'invoices:',
+  'inventory:',
+  'recipe:',
+  'recipes:',
+  'session:',
+  'settings:',
+];
+
+const OPS_SCREEN_ALLOWED_PREFIXES = [
+  'orders:',
+  'order:',
+  'item:',
+  'alerts:',
+  'alert:',
+  'payment:',
   'reservation:',
   'reservations:',
-  'payment:',
   'group:',
-  'permissions:',
-  'item:',
-  'settings:',
-  'tables:',
-  'session:',
 ];
+
+const OPS_SCREEN_ALLOWED_EVENTS = new Set([
+  'tables:updated',
+  'stations:updated',
+  'settings:language_updated',
+  'i18n:updated',
+  'qr:approval_needed',
+]);
+
+const STAFF_ROLE_SET = new Set(['owner', 'manager', 'cashier', 'chef', 'kitchen', 'hall']);
+
+// All prefixes hidden from anonymous/guest clients by default
+const STAFF_ONLY_PREFIXES = [
+  ...STRICT_STAFF_ONLY_PREFIXES,
+  ...OPS_SCREEN_ALLOWED_PREFIXES,
+  'tables:',
+  'stations:',
+  'qr:',
+];
+
+function isStrictStaffOnlyEvent(type) {
+  const t = String(type || '');
+  if (t === 'settings:language_updated') return false;
+  for (let i = 0; i < STRICT_STAFF_ONLY_PREFIXES.length; i++) {
+    if (t.startsWith(STRICT_STAFF_ONLY_PREFIXES[i])) return true;
+  }
+  return false;
+}
+
+function isOpsAllowedEvent(type) {
+  const t = String(type || '');
+  if (OPS_SCREEN_ALLOWED_EVENTS.has(t)) return true;
+  for (let i = 0; i < OPS_SCREEN_ALLOWED_PREFIXES.length; i++) {
+    if (t.startsWith(OPS_SCREEN_ALLOWED_PREFIXES[i])) return true;
+  }
+  return false;
+}
 
 function isStaffOnlyEvent(type) {
   const t = String(type || '');
+  if (t === 'settings:language_updated') return false;
   for (let i = 0; i < STAFF_ONLY_PREFIXES.length; i++) {
     if (t.startsWith(STAFF_ONLY_PREFIXES[i])) return true;
   }
@@ -95,6 +139,26 @@ function isValidEchoCloseCode(code) {
   );
 }
 
+function parseExpiresAtMs(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (val instanceof Date) {
+    const ms = val.getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number(trimmed);
+      return Number.isFinite(n) ? n : null;
+    }
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  return null;
+}
+
 /**
  * Creates an RFC 6455 WebSocket broadcast hub and attaches to a Node http.Server.
  *
@@ -102,6 +166,7 @@ function isValidEchoCloseCode(code) {
  * @param {import('node:http').Server} [options.server]
  * @param {string} [options.path='/ws']
  * @param {number} [options.heartbeatMs=25000]
+ * @param {number} [options.guestSweepIntervalMs=10000]
  * @param {(client: object, msg: any) => void} [options.onMessage]
  * @param {(req: import('node:http').IncomingMessage) => object|null} [options.verifyUpgrade]
  */
@@ -109,12 +174,14 @@ function createWsHub({
   server,
   path: wsPath = '/ws',
   heartbeatMs = 25000,
+  guestSweepIntervalMs = DEFAULT_GUEST_SWEEP_MS,
   maxClients = Math.max(10, Number(process.env.WS_MAX_CLIENTS) || DEFAULT_MAX_CLIENTS),
   maxPerIp = Math.max(5, Number(process.env.WS_MAX_CLIENTS_PER_IP) || DEFAULT_MAX_CLIENTS_PER_IP),
   onMessage,
   verifyUpgrade,
 } = {}) {
   const clients = new Set();
+  const sweepIntervalMs = Math.max(20, Number(guestSweepIntervalMs) || DEFAULT_GUEST_SWEEP_MS);
   let nextClientId = 1;
   let attachedServer = null;
 
@@ -168,7 +235,52 @@ function createWsHub({
     if (killTimer.unref) killTimer.unref();
   }
 
+  function isGuestExpired(client, now = Date.now()) {
+    return Boolean(
+      client &&
+      !client.closed &&
+      !client.isStaff &&
+      typeof client.guestExpiresAt === 'number' &&
+      Number.isFinite(client.guestExpiresAt) &&
+      now >= client.guestExpiresAt
+    );
+  }
+
+  function expireGuestClient(
+    client,
+    reason = 'GUEST_SESSION_EXPIRED',
+    closeReason = GUEST_EXPIRED_CLOSE_REASON
+  ) {
+    if (!client || client.closed) return false;
+    send(client, 'session:guest_expired', {
+      table_code: client.guestTableCode || null,
+      reason: String(reason || 'GUEST_SESSION_EXPIRED'),
+    });
+    closeClient(client, GUEST_EXPIRED_CLOSE_CODE, closeReason);
+    return true;
+  }
+
+  function sweepExpiredGuests(now = Date.now()) {
+    let expired = 0;
+    for (const client of [...clients]) {
+      if (client.closed) {
+        clients.delete(client);
+        continue;
+      }
+      if (isGuestExpired(client, now)) {
+        if (expireGuestClient(client, 'GUEST_SESSION_EXPIRED', GUEST_EXPIRED_CLOSE_REASON)) {
+          expired++;
+        }
+      }
+    }
+    return expired;
+  }
+
   function dispatchCompleteMessage(client, opcode, payloadBuf) {
+    if (isGuestExpired(client)) {
+      expireGuestClient(client);
+      return;
+    }
     if (opcode !== OPCODE_TEXT) return;
     let parsed;
     try {
@@ -191,6 +303,10 @@ function createWsHub({
 
   function processIncomingChunk(client, chunk) {
     if (client.closed || !chunk || chunk.length === 0) return;
+    if (isGuestExpired(client)) {
+      expireGuestClient(client);
+      return;
+    }
 
     client.rx =
       client.rx.length === 0
@@ -259,6 +375,11 @@ function createWsHub({
           : Buffer.from(client.rx.subarray(totalFrameBytes));
 
       client.isAlive = true;
+
+      if (isGuestExpired(client)) {
+        expireGuestClient(client);
+        return;
+      }
 
       if (opcode === OPCODE_CLOSE) {
         if (payload.length === 1) {
@@ -409,6 +530,56 @@ function createWsHub({
         '\r\n'
     );
 
+    const hasGuestContext = Boolean(
+      auth &&
+      (
+        auth.guestSessionHash ||
+        auth.guest_session_hash ||
+        auth.guestTableCode ||
+        auth.guest_table_code ||
+        auth.guestExpiresAt != null ||
+        auth.guest_expires_at != null ||
+        auth.guestExpired === true
+      )
+    );
+    const isOpsScreenHint = Boolean(auth && auth.isOpsScreen === true);
+    const hasExplicitStaffIdentity = Boolean(
+      auth && (auth.staff_id != null || auth.staffId != null || auth.token_hash || auth.tokenHash)
+    );
+    const hasLegacyStaffIdentity =
+      !hasGuestContext &&
+      !isOpsScreenHint &&
+      (
+        hasExplicitStaffIdentity ||
+        Boolean(auth && auth.role && STAFF_ROLE_SET.has(String(auth.role).toLowerCase()))
+      );
+    const isStaff = Boolean(
+      auth && (typeof auth.isStaff === 'boolean' ? auth.isStaff : hasLegacyStaffIdentity)
+    );
+    const isOpsScreen = isOpsScreenHint;
+    const opsScreen = auth && auth.opsScreen ? String(auth.opsScreen) : null;
+    const rawStaffId = auth ? (auth.staff_id ?? auth.staffId ?? auth.id) : null;
+    const rawTokenHash = auth ? (auth.token_hash || auth.tokenHash || null) : null;
+
+    const guestSessionHash =
+      !isStaff && auth && (auth.guestSessionHash || auth.guest_session_hash)
+        ? String(auth.guestSessionHash || auth.guest_session_hash)
+        : null;
+    const guestTableCode =
+      !isStaff && auth && (auth.guestTableCode || auth.guest_table_code)
+        ? String(auth.guestTableCode || auth.guest_table_code).trim()
+        : null;
+    const guestExpiresAt =
+      !isStaff && auth
+        ? parseExpiresAtMs(auth.guestExpiresAt ?? auth.guest_expires_at)
+        : null;
+    const alreadyExpiredGuest =
+      !isStaff &&
+      Boolean(
+        (auth && auth.guestExpired === true) ||
+        (guestExpiresAt !== null && Date.now() >= guestExpiresAt)
+      );
+
     const client = {
       id: nextClientId++,
       socket,
@@ -420,11 +591,22 @@ function createWsHub({
       isAlive: true,
       closed: false,
       connectedAt: Date.now(),
-      isStaff: Boolean(auth),
-      role: auth && auth.role ? String(auth.role) : null,
-      staffId: auth && (auth.staff_id ?? auth.id) != null ? (auth.staff_id ?? auth.id) : null,
-      tokenHash: auth && auth.token_hash ? String(auth.token_hash) : null,
+      isStaff,
+      role: isStaff && auth && auth.role ? String(auth.role) : null,
+      staffId: isStaff && rawStaffId != null ? rawStaffId : null,
+      tokenHash: isStaff && rawTokenHash ? String(rawTokenHash) : null,
+      isOpsScreen,
+      opsScreen,
+      guestSessionHash,
+      guestTableCode,
+      guestExpiresAt,
     };
+
+    if (alreadyExpiredGuest) {
+      const reason = (auth && auth.guestExpiredReason) || 'GUEST_SESSION_EXPIRED';
+      expireGuestClient(client, reason, GUEST_EXPIRED_CLOSE_REASON);
+      return;
+    }
 
     clients.add(client);
 
@@ -465,6 +647,11 @@ function createWsHub({
   }, heartbeatMs);
   if (heartbeatInterval.unref) heartbeatInterval.unref();
 
+  const guestSweepInterval = setInterval(() => {
+    sweepExpiredGuests();
+  }, sweepIntervalMs);
+  if (guestSweepInterval.unref) guestSweepInterval.unref();
+
   function send(client, type, payload = {}) {
     const envelope = JSON.stringify({ type, payload, ts: Date.now() });
     const frame = encodeFrame(OPCODE_TEXT, Buffer.from(envelope, 'utf8'));
@@ -472,16 +659,54 @@ function createWsHub({
   }
 
   function broadcast(type, payload = {}, options = {}) {
-    const staffOnly =
-      options && typeof options.staffOnly === 'boolean'
-        ? options.staffOnly
-        : isStaffOnlyEvent(type);
-    const envelope = JSON.stringify({ type, payload, ts: Date.now() });
-    const frame = encodeFrame(OPCODE_TEXT, Buffer.from(envelope, 'utf8'));
+    const opts = options && typeof options === 'object' ? options : {};
+    const strictStaffOnly = opts.strictStaffOnly === true;
+    const staffOnly = strictStaffOnly
+      ? true
+      : typeof opts.staffOnly === 'boolean'
+      ? opts.staffOnly
+      : isStaffOnlyEvent(type);
+
+    // Fail-closed operational channel gate:
+    // - Public / explicit { staffOnly: false } events: delivered to all clients
+    // - Staff-only events: isOpsScreen receives ONLY if !strictStaffOnly && !isStrictStaffOnlyEvent(type) && isOpsAllowedEvent(type)
+    const allowOpsScreen =
+      !staffOnly || (!strictStaffOnly && !isStrictStaffOnlyEvent(type) && isOpsAllowedEvent(type));
+
+    const now = Date.now();
+    const hasPublicPayload = opts.publicPayload !== undefined;
+    const primaryFrame = encodeFrame(
+      OPCODE_TEXT,
+      Buffer.from(JSON.stringify({ type, payload, ts: now }), 'utf8')
+    );
+    const publicFrame = hasPublicPayload
+      ? encodeFrame(
+          OPCODE_TEXT,
+          Buffer.from(JSON.stringify({ type, payload: opts.publicPayload, ts: now }), 'utf8')
+        )
+      : null;
+
     let delivered = 0;
-    for (const client of clients) {
-      if (staffOnly && !client.isStaff) continue;
-      if (writeRaw(client, frame)) delivered++;
+    for (const client of [...clients]) {
+      if (client.closed) {
+        clients.delete(client);
+        continue;
+      }
+      if (isGuestExpired(client, now)) {
+        expireGuestClient(client);
+        continue;
+      }
+      if (hasPublicPayload) {
+        const canReceivePrimary =
+          client.isStaff ||
+          (client.isOpsScreen && opts.allowOpsPrimary === true && !strictStaffOnly && !isStrictStaffOnlyEvent(type));
+        if (writeRaw(client, canReceivePrimary ? primaryFrame : publicFrame)) delivered++;
+        continue;
+      }
+      if (staffOnly) {
+        if (!client.isStaff && !(client.isOpsScreen && allowOpsScreen)) continue;
+      }
+      if (writeRaw(client, primaryFrame)) delivered++;
     }
     return delivered;
   }
@@ -529,8 +754,40 @@ function createWsHub({
     return kicked;
   }
 
+  function disconnectGuestSessionByHash(sessionHash, reason = 'GUEST_SESSION_EXPIRED') {
+    if (!sessionHash) return 0;
+    const targetHash = String(sessionHash);
+    let kicked = 0;
+    for (const client of [...clients]) {
+      if (client.guestSessionHash && client.guestSessionHash === targetHash) {
+        if (expireGuestClient(client, reason, GUEST_EXPIRED_CLOSE_REASON)) {
+          kicked++;
+        }
+      }
+    }
+    return kicked;
+  }
+
+  function disconnectGuestSessionsByTable(tableCode, reason = 'GUEST_SESSION_EXPIRED') {
+    if (tableCode === null || tableCode === undefined || tableCode === '') return 0;
+    const targetTable = String(tableCode).trim().toUpperCase();
+    let kicked = 0;
+    for (const client of [...clients]) {
+      if (
+        client.guestTableCode &&
+        String(client.guestTableCode).trim().toUpperCase() === targetTable
+      ) {
+        if (expireGuestClient(client, reason, GUEST_EXPIRED_CLOSE_REASON)) {
+          kicked++;
+        }
+      }
+    }
+    return kicked;
+  }
+
   function close() {
     clearInterval(heartbeatInterval);
+    clearInterval(guestSweepInterval);
     if (attachedServer) {
       try {
         attachedServer.off('upgrade', handleUpgrade);
@@ -551,6 +808,9 @@ function createWsHub({
     disconnectByTokenHash,
     disconnectByStaffId,
     disconnectAllStaff,
+    disconnectGuestSessionByHash,
+    disconnectGuestSessionsByTable,
+    sweepExpiredGuests,
     clients,
     getClientCount: () => clients.size,
     close,
@@ -560,4 +820,12 @@ function createWsHub({
 module.exports = {
   createWsHub,
   encodeFrame,
+  GUEST_EXPIRED_CLOSE_CODE,
+  STAFF_ONLY_PREFIXES,
+  STRICT_STAFF_ONLY_PREFIXES,
+  OPS_SCREEN_ALLOWED_PREFIXES,
+  OPS_SCREEN_ALLOWED_EVENTS,
+  isStaffOnlyEvent,
+  isStrictStaffOnlyEvent,
+  isOpsAllowedEvent,
 };

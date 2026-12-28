@@ -2155,3 +2155,181 @@ dialog#dlg-staff-perms {
   .adm-tri-seg { width: 100%; }
   .adm-tri-btn { flex: 1 1 0; text-align: center; }
 }
+
+/* ==========================================================================
+   M5 Owner-Only Employee QR Card Studio, Language/Local AI & RSA Table QR
+   ========================================================================== */
+.adm-badge-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 14px;
+}
+
+.adm-badge-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px;
+  border-radius: 14px;
+  border: 1px solid var(--hv-line-strong);
+  background: #ffffff;
+}
+
+.adm-badge-card.is-revoked {
+  background: #fffafa;
+  border-color: var(--hv-danger-border);
+}
+
+.adm-badge-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.adm-badge-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.adm-badge-meta-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.74rem;
+  color: var(--hv-muted);
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--hv-line);
+}
+
+.adm-badge-svg-box {
+  display: grid;
+  place-items: center;
+  min-height: 204px;
+  padding: 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--hv-line);
+}
+
+.adm-badge-svg-box svg {
+  width: 192px;
+  height: 192px;
+  max-width: 100%;
+  display: block;
+}
+
+.adm-badge-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  padding: 22px 12px;
+  color: var(--hv-muted);
+  font-size: 0.8rem;
+}
+
+.adm-badge-foot-meta {
+  font-size: 0.72rem;
+  color: var(--hv-muted);
+  line-height: 1.4;
+}
+
+.adm-badge-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.adm-lang-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.adm-ai-box {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid var(--hv-line);
+}
+
+.adm-ai-test-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adm-ai-test-row .hv-input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.adm-rsa-pill {
+  white-space: nowrap;
+}
+
+@media print {
+  .print-badge-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .print-badge-grid.is-single {
+    grid-template-columns: 1fr;
+    max-width: 380px;
+    margin: 0 auto;
+  }
+  .print-badge-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    border: 2px solid #0f172a;
+    border-radius: 12px;
+    padding: 14px;
+    text-align: center;
+    background: #ffffff;
+    color: #000000;
+  }
+  .print-badge-brand {
+    font-size: 0.78rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    color: #0f766e;
+  }
+  .print-badge-name {
+    font-size: 1.05rem;
+    font-weight: 800;
+    margin-top: 4px;
+  }
+  .print-badge-role {
+    font-size: 0.78rem;
+    color: #334155;
+    margin-bottom: 8px;
+  }
+  .print-badge-svg {
+    display: grid;
+    place-items: center;
+    margin: 6px auto;
+  }
+  .print-badge-svg svg {
+    width: 190px;
+    height: 190px;
+  }
+  .print-badge-serial {
+    font-family: monospace;
+    font-size: 0.72rem;
+    margin-top: 6px;
+  }
+}
+

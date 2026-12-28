@@ -19,6 +19,7 @@ const security = require('./src/server/security');
 const network = require('./src/server/network');
 const drawer = require('./src/server/drawer');
 const voice = require('./src/server/voice');
+const { createLocalAiTranslator } = require('./src/server/ai-translator');
 
 const DEFAULT_ROOT = __dirname;
 
@@ -63,18 +64,66 @@ const NO_CACHE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.webman
 
 // Clean HTML screen routes: checked dynamically on disk per request (never cached at boot)
 const CLEAN_HTML_ROUTES = Object.freeze({
-  '/': { file: 'src/web/storefront/index.html', title: 'Hương Việt', role: 'Trang chủ & Đặt bàn', required: true },
-  '/order': { file: 'src/web/storefront/index.html', title: 'Gọi món tại bàn', role: 'QR Table Ordering', required: true },
-  '/kitchen': { file: 'src/web/kitchen/kitchen.html', title: 'Màn hình Bếp (Kitchen KDS)', role: 'Bếp · KDS', privatePage: true },
-  '/bep': { file: 'src/web/kitchen/kitchen.html', title: 'Màn hình Bếp (Kitchen KDS)', role: 'Bếp · KDS', privatePage: true },
-  '/hall': { file: 'src/web/hall/hall.html', title: 'Màn hình Phục vụ (Hall Runner)', role: 'Phục vụ · Hall', privatePage: true },
-  '/pos': { file: 'src/web/pos/pos.html', title: 'Màn hình Thu ngân & Thanh toán (POS)', role: 'Thu ngân · POS', privatePage: true },
-  '/thanh-toan': { file: 'src/web/pos/pos.html', title: 'Màn hình Thu ngân & Thanh toán (POS)', role: 'Thu ngân · POS', privatePage: true },
-  '/admin': { file: 'src/web/admin/admin.html', title: 'Trang Quản trị Hệ thống (Admin)', role: 'Quản trị · Admin', privatePage: true },
-  '/quan-tri': { file: 'src/web/admin/admin.html', title: 'Trang Quản trị Hệ thống (Admin)', role: 'Quản trị · Admin', privatePage: true },
-  '/clock': { file: 'src/web/clock/clock.html', title: 'Chấm công nhân viên', role: 'Chấm công · Clock', privatePage: true },
-  '/cham-cong': { file: 'src/web/clock/clock.html', title: 'Chấm công nhân viên', role: 'Chấm công · Clock', privatePage: true },
+  '/': { file: 'src/web/storefront/index.html', title: 'Hương Việt', role: 'Trang chủ & Đặt bàn', required: true, allowCamera: true },
+  '/order': { file: 'src/web/storefront/index.html', title: 'Gọi món tại bàn', role: 'QR Table Ordering', required: true, allowCamera: true },
+  '/kitchen': { file: 'src/web/kitchen/kitchen.html', title: 'Màn hình Bếp (Kitchen KDS)', role: 'Bếp · KDS', privatePage: true, allowCamera: true, allowMicrophone: true },
+  '/bep': { file: 'src/web/kitchen/kitchen.html', title: 'Màn hình Bếp (Kitchen KDS)', role: 'Bếp · KDS', privatePage: true, allowCamera: true, allowMicrophone: true },
+  '/hall': { file: 'src/web/hall/hall.html', title: 'Màn hình Phục vụ (Hall Runner)', role: 'Phục vụ · Hall', privatePage: true, allowCamera: true },
+  '/pos': { file: 'src/web/pos/pos.html', title: 'Màn hình Thu ngân & Thanh toán (POS)', role: 'Thu ngân · POS', privatePage: true, allowCamera: true },
+  '/thanh-toan': { file: 'src/web/pos/pos.html', title: 'Màn hình Thu ngân & Thanh toán (POS)', role: 'Thu ngân · POS', privatePage: true, allowCamera: true },
+  '/admin': { file: 'src/web/admin/admin.html', title: 'Trang Quản trị Hệ thống (Admin)', role: 'Quản trị · Admin', privatePage: true, allowCamera: true },
+  '/quan-tri': { file: 'src/web/admin/admin.html', title: 'Trang Quản trị Hệ thống (Admin)', role: 'Quản trị · Admin', privatePage: true, allowCamera: true },
+  '/clock': { file: 'src/web/clock/clock.html', title: 'Chấm công nhân viên', role: 'Chấm công · Clock', privatePage: true, allowCamera: true },
+  '/cham-cong': { file: 'src/web/clock/clock.html', title: 'Chấm công nhân viên', role: 'Chấm công · Clock', privatePage: true, allowCamera: true },
 });
+
+// Deferred-auth internal operational screen map for WS upgrade (strictly excludes /admin)
+const WS_OPS_SCREEN_MAP = Object.freeze({
+  kitchen: 'kitchen',
+  bep: 'kitchen',
+  hall: 'hall',
+  pos: 'pos',
+  'thanh-toan': 'pos',
+  clock: 'clock',
+  'cham-cong': 'clock',
+});
+
+function resolveOpsScreenFromReferer(req) {
+  const ref = req && req.headers && req.headers.referer;
+  if (typeof ref !== 'string') return null;
+  const trimmedRef = ref.trim();
+  if (!trimmedRef || /[\x00-\x20\x7f\\]/.test(trimmedRef)) return null;
+  const rawPathMatch = /^https?:\/\/[^/?#\\]+([^?#]*)/i.exec(trimmedRef);
+  if (!rawPathMatch) return null;
+  const rawPath = rawPathMatch[1];
+  if (!/^\/(?:kitchen|bep|hall|pos|thanh-toan|clock|cham-cong)\/?$/i.test(rawPath)) {
+    return null;
+  }
+  const expectedHost =
+    process.env.TRUST_PROXY === '1' && req.headers && req.headers['x-forwarded-host']
+      ? String(req.headers['x-forwarded-host']).split(',')[0].trim().toLowerCase()
+      : String((req.headers && req.headers.host) || '').trim().toLowerCase();
+  if (!expectedHost) return null;
+  try {
+    const u = new URL(trimmedRef);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (u.host.toLowerCase() !== expectedHost) return null;
+    const refPath = u.pathname.replace(/\/+$/, '').toLowerCase();
+    const seg = refPath.startsWith('/') ? refPath.slice(1) : refPath;
+    if (seg && Object.prototype.hasOwnProperty.call(WS_OPS_SCREEN_MAP, seg)) {
+      return WS_OPS_SCREEN_MAP[seg];
+    }
+  } catch (_) {}
+  return null;
+}
+
+function resolveDeferredOpsScreen(req, parsedUrl) {
+  const screenParam = parsedUrl ? String(parsedUrl.searchParams.get('screen') || '').trim().toLowerCase() : '';
+  if (screenParam && Object.prototype.hasOwnProperty.call(WS_OPS_SCREEN_MAP, screenParam)) {
+    return WS_OPS_SCREEN_MAP[screenParam];
+  }
+  return resolveOpsScreenFromReferer(req);
+}
 
 // Public URL -> internal source path mapping (preserves zero-regression URLs after src/ refactor)
 const CLEAN_ASSET_ROUTES = Object.freeze({
@@ -92,6 +141,8 @@ const CLEAN_ASSET_ROUTES = Object.freeze({
   '/clock.js': 'src/web/clock/clock.js',
   '/shared/ops.css': 'src/web/shared/ops.css',
   '/shared/client.js': 'src/web/shared/client.js',
+  '/shared/i18n.js': 'src/web/shared/i18n.js',
+  '/shared/qr-scanner.js': 'src/web/shared/qr-scanner.js',
 });
 
 // Universal Node + Browser UMD bundles exposed under /shared/*
@@ -99,6 +150,8 @@ const SHARED_SERVER_MODULES = Object.freeze({
   '/shared/qr.js': 'src/server/qr.js',
   '/shared/modifiers.js': 'src/server/modifiers.js',
   '/shared/voice.js': 'src/server/voice.js',
+  '/shared/i18n-pack.js': 'src/shared/i18n-pack.js',
+  '/shared/jsqr.js': 'tests/vendor/jsqr.js',
 });
 
 // Sensitive backend/internal paths inside rootDir that must NEVER be served statically
@@ -206,7 +259,7 @@ async function serveDiskFile(
   req,
   res,
   absPath,
-  { contentTypeOverride, forceNoCache = false, isPrivatePage = false, allowMicrophone = false } = {}
+  { contentTypeOverride, forceNoCache = false, isPrivatePage = false, allowMicrophone = false, allowCamera = false } = {}
 ) {
   let stat;
   try {
@@ -224,7 +277,7 @@ async function serveDiskFile(
   const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
   const isHttps = security.isRequestHttps(req);
 
-  security.applySecurityHeaders(res, { isApi: false, isPrivatePage, isHttps, allowMicrophone });
+  security.applySecurityHeaders(res, { isApi: false, isPrivatePage, isHttps, allowMicrophone, allowCamera });
 
   if (req.headers['if-none-match'] === etag) {
     res.writeHead(304, {
@@ -254,7 +307,7 @@ async function serveDiskFile(
   const stream = fs.createReadStream(absPath);
   stream.on('error', () => {
     if (!res.headersSent) {
-      sendPlainError(res, 500, 'Lỗi đọc tệp tin', {}, { isPrivatePage, isHttps });
+      sendPlainError(res, 500, 'Lỗi đọc tệp tin', {}, { isPrivatePage, isHttps, allowMicrophone, allowCamera });
     } else {
       res.destroy();
     }
@@ -339,27 +392,52 @@ function createAppServer(options = {}) {
     seedNow: options.seedNow,
   });
 
-  const verifyUpgrade = (req) => {
-    if (!db || typeof db.getSessionByTokenHash !== 'function') return null;
-    const cookies = security.parseCookies(req.headers && req.headers.cookie);
-    const rawToken = cookies[security.SESSION_COOKIE_NAME];
-    if (!rawToken) return null;
-    const tokenHash = security.hashToken(rawToken);
+  const qrKeyFilePath =
+    dbPath === ':memory:'
+      ? null
+      : options.qrKeyFilePath ||
+        process.env.HV_QR_KEY_FILE ||
+        path.join(path.dirname(dbPath), '.qr_keys.json');
+
+  const qrCrypto = security.createQrCryptoManager({
+    keyFilePath: qrKeyFilePath,
+    db,
+  });
+
+  const aiTranslator = createLocalAiTranslator({
+    db,
+    ...(options.aiUrl !== undefined ? { aiUrl: options.aiUrl } : {}),
+    ...(options.aiModel !== undefined ? { aiModel: options.aiModel } : {}),
+  });
+
+  const resolveGuestUpgradeAuth = (rawToken) => {
+    const clean = typeof rawToken === 'string' ? rawToken.trim() : '';
+    if (!clean || !db || typeof db.verifyGuestSession !== 'function') return null;
+    const tokenHash = security.hashToken(clean);
     if (!tokenHash) return null;
     try {
-      const session = db.getSessionByTokenHash(tokenHash);
-      if (!session) return null;
-      if (session.revoked_at) return null;
-      if (session.expires_at && Date.parse(session.expires_at) <= Date.now()) return null;
-      return {
-        staff_id: session.staff_id ?? session.id ?? null,
-        staff_code: session.staff_code || null,
-        role: session.role || null,
-        token_hash: tokenHash,
-      };
-    } catch (_) {
-      return null;
-    }
+      const ver = db.verifyGuestSession(tokenHash, { touch: false });
+      if (ver && ver.ok && ver.session) {
+        return {
+          isStaff: false,
+          guestSessionHash: tokenHash,
+          guestTableCode: ver.session.table_code || null,
+          guestExpiresAt: ver.session.expires_at,
+          guestExpired: false,
+        };
+      }
+      if (ver && ver.session && (ver.code === 'GUEST_SESSION_EXPIRED' || ver.code === 'GUEST_SESSION_REVOKED')) {
+        return {
+          isStaff: false,
+          guestSessionHash: tokenHash,
+          guestTableCode: ver.session.table_code || null,
+          guestExpiresAt: ver.session.expires_at || 0,
+          guestExpired: true,
+          guestExpiredReason: ver.code,
+        };
+      }
+    } catch (_) {}
+    return null;
   };
 
   const server = http.createServer();
@@ -372,7 +450,143 @@ function createAppServer(options = {}) {
     internalServer.requestTimeout = 30000;
     internalServer.keepAliveTimeout = 65000;
   }
-  const wsHub = createWsHub({ server, path: '/ws', heartbeatMs: 25000, verifyUpgrade });
+
+  const verifyUpgrade = (req) => {
+    const cookies = security.parseCookies(req.headers && req.headers.cookie);
+    let parsedUrl = null;
+    try {
+      parsedUrl = new URL(req.url || '/', `http://${(req.headers && req.headers.host) || 'localhost'}`);
+    } catch (_) {}
+
+    // 1. Authenticated staff session cookie (highest precedence)
+    const rawStaffToken = cookies[security.SESSION_COOKIE_NAME];
+    if (rawStaffToken && db && typeof db.getSessionByTokenHash === 'function') {
+      const tokenHash = security.hashToken(rawStaffToken);
+      if (tokenHash) {
+        try {
+          const session = db.getSessionByTokenHash(tokenHash);
+          if (
+            session &&
+            !session.revoked_at &&
+            (!session.expires_at || Date.parse(session.expires_at) > Date.now())
+          ) {
+            return {
+              isStaff: true,
+              staff_id: session.staff_id ?? (session.staff && session.staff.id) ?? session.id ?? null,
+              staff_code: (session.staff && (session.staff.staff_code || session.staff.code)) || session.staff_code || null,
+              role: (session.staff && session.staff.role) || session.role || null,
+              token_hash: tokenHash,
+            };
+          }
+        } catch (_) {}
+      }
+    }
+
+    // 2a. Explicit guest token (header or query param)
+    const headerGuestToken = req.headers && req.headers['x-hv-guest-session'];
+    const queryGuestToken = parsedUrl
+      ? parsedUrl.searchParams.get('guest_token') || parsedUrl.searchParams.get('guest_session') || ''
+      : '';
+    const explicitGuestToken = String(headerGuestToken || queryGuestToken || '').trim();
+    if (explicitGuestToken) {
+      return resolveGuestUpgradeAuth(explicitGuestToken);
+    }
+
+    const rawGuestCookie = cookies[security.GUEST_SESSION_COOKIE_NAME];
+    const refererOpsScreen = resolveOpsScreenFromReferer(req);
+
+    // 2b. Evaluate guest session cookie unconditionally so an expired/revoked guest session
+    //     can NEVER evade 4408 eviction via spoofed Referer or ?screen=pos (RTA-04)
+    if (rawGuestCookie) {
+      const guestAuth = resolveGuestUpgradeAuth(rawGuestCookie);
+      if (guestAuth && guestAuth.guestExpired) {
+        return guestAuth;
+      }
+      if (guestAuth && !refererOpsScreen) {
+        return guestAuth;
+      }
+    }
+
+    // 3. Deferred-auth internal operational screen (?screen=kitchen|hall|pos|clock or Referer; NEVER /admin, NEVER public split listener)
+    const listenerRole =
+      req._hvListenerRole ||
+      (splitEnabled
+        ? req.socket && req.socket.server === internalServer
+          ? 'internal'
+          : 'public'
+        : 'single');
+    const canAccessInternalOps =
+      listenerRole === 'internal' ||
+      (listenerRole === 'single' &&
+        (!hasExplicitCidrs || network.isIpInCidrs(security.getClientIp(req), internalAllowedCidrs)));
+    if (canAccessInternalOps) {
+      const opsScreen = resolveDeferredOpsScreen(req, parsedUrl);
+      if (opsScreen) {
+        return { isOpsScreen: true, opsScreen };
+      }
+    }
+
+    // 2c. Guest session cookie fallback (including public listener when spoofed Referer was supplied)
+    if (rawGuestCookie) {
+      return resolveGuestUpgradeAuth(rawGuestCookie);
+    }
+
+    return null;
+  };
+
+  const guestSweepIntervalMs =
+    Number(options.guestSweepIntervalMs) > 0
+      ? Number(options.guestSweepIntervalMs)
+      : Number(process.env.WS_GUEST_SWEEP_MS) > 0
+      ? Number(process.env.WS_GUEST_SWEEP_MS)
+      : 2000;
+
+  const wsHub = createWsHub({
+    server,
+    path: '/ws',
+    heartbeatMs: 25000,
+    guestSweepIntervalMs,
+    verifyUpgrade,
+  });
+
+  if (!options.disableQrAutoRotation) {
+    qrCrypto.startAutoRotation({
+      getIntervalSec: () => {
+        try {
+          return db.getSettings().qr_rotation_interval_sec;
+        } catch (_) {
+          return undefined;
+        }
+      },
+      getGraceSec: () => {
+        try {
+          return db.getSettings().qr_rotation_grace_sec;
+        } catch (_) {
+          return undefined;
+        }
+      },
+      onRotated: (result) => {
+        try {
+          const status = qrCrypto.getStatus();
+          wsHub.broadcast(
+            'qr:keys_rotated',
+            {
+              activeKid: result.activeKid,
+              previousKid: result.previousKid,
+              graceUntil: result.graceUntil,
+              rotatedAt: result.rotatedAt,
+              active_kid: result.activeKid,
+              previous_kid: result.previousKid,
+              grace_until: result.graceUntil,
+              rotated_at: result.rotatedAt,
+              status,
+            },
+            { staffOnly: true }
+          );
+        } catch (_) {}
+      },
+    });
+  }
 
   const getPort = () => {
     const addr = server.address();
@@ -395,6 +609,8 @@ function createAppServer(options = {}) {
     qr,
     xlsx,
     security,
+    qrCrypto,
+    aiTranslator,
     drawer,
     network,
     voice,
@@ -419,6 +635,10 @@ function createAppServer(options = {}) {
       }
 
       const rawUrl = req.url || '/';
+      if (/^\/[\/\\]/.test(rawUrl)) {
+        sendStealth404(res, isHttps);
+        return;
+      }
       const isRawApi = /^\/api(?:[/?#]|$)/.test(rawUrl);
       if (rawUrl.includes('..')) {
         // Check raw URL before URL() normalizes away encoded/unencoded '../' traversal probes
@@ -490,11 +710,16 @@ function createAppServer(options = {}) {
 
       // 1. Mount /api/* REST router (never falls through to static HTML)
       if (pathname === '/api' || pathname.startsWith('/api/')) {
+        req._listenerRole = listenerRole;
+        req._internalOpsAllowed =
+          listenerRole === 'internal' ||
+          (listenerRole === 'single' &&
+            (!hasExplicitCidrs || network.isIpInCidrs(security.getClientIp(req), internalAllowedCidrs)));
         security.applySecurityHeaders(res, { isApi: true, isHttps });
         if (req.method === 'OPTIONS') {
           res.writeHead(204, {
             'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type, Accept, Idempotency-Key',
+            'Access-Control-Allow-Headers': 'Content-Type, Accept, Idempotency-Key, X-HV-Guest-Session',
             'Cache-Control': 'no-store',
           });
           res.end();
@@ -600,23 +825,31 @@ function createAppServer(options = {}) {
       if (Object.prototype.hasOwnProperty.call(CLEAN_HTML_ROUTES, pathname)) {
         const routeDef = CLEAN_HTML_ROUTES[pathname];
         const isPrivatePage = Boolean(routeDef.privatePage);
-        const allowMicrophone = pathname === '/kitchen' || pathname === '/bep';
+        const allowMicrophone = Boolean(routeDef.allowMicrophone) && (pathname === '/kitchen' || pathname === '/bep');
+        const allowCamera = Boolean(routeDef.allowCamera);
         const htmlPath = path.join(rootDir, routeDef.file);
         const served = await serveDiskFile(req, res, htmlPath, {
           contentTypeOverride: 'text/html; charset=utf-8',
           forceNoCache: true,
           isPrivatePage,
           allowMicrophone,
+          allowCamera,
         });
         if (served) return;
 
         if (routeDef.required) {
-          sendPlainError(res, 404, `Không tìm thấy ${routeDef.file}`, {}, { isPrivatePage, isHttps, allowMicrophone });
+          sendPlainError(
+            res,
+            404,
+            `Không tìm thấy ${routeDef.file}`,
+            {},
+            { isPrivatePage, isHttps, allowMicrophone, allowCamera }
+          );
           return;
         }
 
         const fallbackBuf = Buffer.from(renderFallbackHtml(routeDef), 'utf8');
-        security.applySecurityHeaders(res, { isApi: false, isPrivatePage, isHttps, allowMicrophone });
+        security.applySecurityHeaders(res, { isApi: false, isPrivatePage, isHttps, allowMicrophone, allowCamera });
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Content-Length': fallbackBuf.length,
@@ -741,11 +974,12 @@ function createAppServer(options = {}) {
     handleHttpRequest(req, res, splitEnabled ? 'public' : 'single');
   });
 
+  let onInternalUpgrade = null;
   if (internalServer) {
     internalServer.on('request', (req, res) => {
       handleHttpRequest(req, res, 'internal');
     });
-    internalServer.on('upgrade', (req, socket, head) => {
+    onInternalUpgrade = (req, socket, head) => {
       socket.on('error', () => {});
       const clientIp = security.getClientIp(req);
       if (!network.isIpInCidrs(clientIp, internalAllowedCidrs)) {
@@ -758,8 +992,10 @@ function createAppServer(options = {}) {
         socket.destroy();
         return;
       }
+      req._hvListenerRole = 'internal';
       wsHub.handleUpgrade(req, socket, head);
-    });
+    };
+    internalServer.on('upgrade', onInternalUpgrade);
   }
 
   let closed = false;
@@ -786,19 +1022,31 @@ function createAppServer(options = {}) {
         resolve();
         return;
       }
+      let settled = false;
+      let forceTimer = null;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (forceTimer) {
+          clearTimeout(forceTimer);
+          forceTimer = null;
+        }
+        resolve();
+      };
       if (typeof srv.closeIdleConnections === 'function') {
         try {
           srv.closeIdleConnections();
         } catch (_) {}
       }
-      srv.close(() => resolve());
-      if (typeof srv.closeAllConnections === 'function') {
-        setTimeout(() => {
+      srv.close(done);
+      forceTimer = setTimeout(() => {
+        if (typeof srv.closeAllConnections === 'function') {
           try {
             srv.closeAllConnections();
           } catch (_) {}
-        }, 250).unref();
-      }
+        }
+        done();
+      }, 250);
     });
 
   return {
@@ -806,6 +1054,8 @@ function createAppServer(options = {}) {
     internalServer,
     db,
     wsHub,
+    qrCrypto,
+    aiTranslator,
     api: apiHandler,
     get port() {
       return getPort();
@@ -848,8 +1098,16 @@ function createAppServer(options = {}) {
       if (closed) return Promise.resolve();
       closed = true;
       try {
+        qrCrypto.stopAutoRotation();
+      } catch (_) {}
+      try {
         wsHub.close();
       } catch (_) {}
+      if (internalServer && onInternalUpgrade) {
+        try {
+          internalServer.off('upgrade', onInternalUpgrade);
+        } catch (_) {}
+      }
       return Promise.all([closeOne(server), closeOne(internalServer)]).then(() => {
         try {
           if (db && typeof db.close === 'function') db.close();

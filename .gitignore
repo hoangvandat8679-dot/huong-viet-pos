@@ -1,7 +1,13 @@
 node_modules/
+.env
+.env.*
 data/*.db*
 data/*.json
 data/*.tmp
+data/.qr_secret
+data/.qr_keys.json*
+data/backups/
 *.log
 .agents/
 .DS_Store
+

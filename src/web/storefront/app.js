@@ -18,6 +18,234 @@ const ESC_MAP = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ESC_MAP[c]);
 const fold = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "d").toLowerCase();
 
+/* ---------------- dynamic lazy-loaders (single <script src="app.js"> invariant) ---------------- */
+const _hvLazyPromises = new Map();
+
+function _invokeOfflineFactory(factoryKeys) {
+  const f = window.__HV_FACTORIES__;
+  if (!f || typeof f !== "object") return;
+  for (const k of factoryKeys) {
+    if (typeof f[k] === "function") {
+      try { f[k](); } catch {}
+      return;
+    }
+  }
+}
+
+function loadSharedScript({ src, dataAttr, check, factoryKeys = [] }) {
+  const existingVal = check();
+  if (existingVal) return Promise.resolve(existingVal);
+
+  _invokeOfflineFactory(factoryKeys);
+  const afterFactory = check();
+  if (afterFactory) return Promise.resolve(afterFactory);
+
+  // Offline file: preview — never trigger broken file:///shared/* network fetches
+  if (!isBackendMode) return Promise.resolve(null);
+
+  if (_hvLazyPromises.has(src)) return _hvLazyPromises.get(src);
+
+  const p = new Promise((resolve) => {
+    const sel = `script[${dataAttr}]`;
+    const el = document.querySelector(sel);
+    if (el) {
+      const hit = check();
+      if (hit) { resolve(hit); return; }
+      el.addEventListener("load", () => resolve(check() || null), { once: true });
+      el.addEventListener("error", () => { _hvLazyPromises.delete(src); resolve(null); }, { once: true });
+      return;
+    }
+    const sc = document.createElement("script");
+    sc.src = src;
+    sc.async = false;
+    sc.setAttribute(dataAttr, "1");
+    sc.onload = () => resolve(check() || null);
+    sc.onerror = () => { _hvLazyPromises.delete(src); resolve(null); };
+    (document.head || document.documentElement).appendChild(sc);
+  });
+  _hvLazyPromises.set(src, p);
+  return p;
+}
+
+let _i18nLibsPromise = null;
+function ensureI18nLibs() {
+  if (window.HVI18n && typeof window.HVI18n.t === "function") {
+    return Promise.resolve(window.HVI18n);
+  }
+  if (_i18nLibsPromise) return _i18nLibsPromise;
+  _i18nLibsPromise = (async () => {
+    // Load i18n-pack.js BEFORE i18n.js sequentially so HVI18nPack is available at init time
+    await loadSharedScript({
+      src: "/shared/i18n-pack.js",
+      dataAttr: "data-hv-lazy-i18n-pack",
+      check: () => window.HVI18nPack || null,
+      factoryKeys: ["i18nPack", "i18n_pack"],
+    });
+    const mod = await loadSharedScript({
+      src: "/shared/i18n.js",
+      dataAttr: "data-hv-lazy-i18n",
+      check: () => (window.HVI18n && typeof window.HVI18n.t === "function" ? window.HVI18n : null),
+      factoryKeys: ["i18n"],
+    });
+    if (!mod) _i18nLibsPromise = null;
+    return mod;
+  })();
+  return _i18nLibsPromise;
+}
+
+function ensureQrScannerLib() {
+  return loadSharedScript({
+    src: "/shared/qr-scanner.js",
+    dataAttr: "data-hv-lazy-qr-scanner",
+    check: () => (window.HVQrScanner && typeof window.HVQrScanner.open === "function" ? window.HVQrScanner : null),
+    factoryKeys: ["qrScanner", "qr_scanner"],
+  });
+}
+
+function ensureQrLib() {
+  return loadSharedScript({
+    src: "/shared/qr.js",
+    dataAttr: "data-hv-lazy-qr",
+    check: () => (window.HVQR && typeof window.HVQR.toSVG === "function" ? window.HVQR : null),
+    factoryKeys: ["qr"],
+  });
+}
+
+/* ---------------- safe 5-language translation helpers ---------------- */
+function _interp(str, vars) {
+  let out = String(str ?? "");
+  if (vars && typeof vars === "object") {
+    for (const [k, v] of Object.entries(vars)) {
+      out = out.replaceAll(`{${k}}`, String(v ?? ""));
+    }
+  }
+  return out;
+}
+function getActiveLang() {
+  return (window.HVI18n && typeof window.HVI18n.getLang === "function" ? window.HVI18n.getLang() : "vi") || "vi";
+}
+function tr(key, vars, fallback) {
+  if (window.HVI18n && typeof window.HVI18n.t === "function") {
+    return window.HVI18n.t(key, vars, fallback);
+  }
+  return _interp(fallback !== undefined ? fallback : key, vars);
+}
+function trMenu(itemOrId, field = "name") {
+  const resolved = typeof itemOrId === "string"
+    ? ((typeof getItem === "function" ? getItem(itemOrId) : null) || itemOrId)
+    : itemOrId;
+  if (window.HVI18n && typeof window.HVI18n.tMenu === "function") {
+    const val = window.HVI18n.tMenu(resolved, field);
+    if (val) return val;
+  }
+  if (resolved && typeof resolved === "object") {
+    if (field === "description" || field === "desc") return resolved.desc || resolved.description || "";
+    return resolved[field] || resolved.name || "";
+  }
+  return String(resolved || "");
+}
+function trTab(tabName) {
+  if (window.HVI18n && typeof window.HVI18n.tTab === "function") return window.HVI18n.tTab(tabName);
+  return String(tabName || "");
+}
+function trCat(catName) {
+  if (window.HVI18n && typeof window.HVI18n.tCat === "function") return window.HVI18n.tCat(catName);
+  return String(catName || "");
+}
+function trZone(zoneName) {
+  if (window.HVI18n && typeof window.HVI18n.tZone === "function") return window.HVI18n.tZone(zoneName);
+  return String(zoneName || "");
+}
+function trMod(modOrId) {
+  if (window.HVI18n && typeof window.HVI18n.tModifier === "function") return window.HVI18n.tModifier(modOrId);
+  return typeof modOrId === "string" ? modOrId : (modOrId?.label || modOrId?.id || "");
+}
+function trModGroup(title) {
+  if (window.HVI18n && typeof window.HVI18n.tModifierGroup === "function") return window.HVI18n.tModifierGroup(title);
+  return String(title || "");
+}
+const TOPPING_SUBGROUP_I18N = {
+  free: {
+    vi: "Kèm thêm miễn phí",
+    en: "Free add-ons",
+    zh: "免费加料",
+    ja: "無料トッピング",
+    ko: "무료 추가",
+  },
+  paid: {
+    vi: "Gọi thêm (Tính phí)",
+    en: "Extra add-ons (Paid)",
+    zh: "额外加料（收费）",
+    ja: "有料トッピング",
+    ko: "유료 추가",
+  },
+};
+function trModGroupVerbatim(rawTitle, fallbackKey, fallbackVi) {
+  const title = String(rawTitle || "").trim();
+  if (!title) return tr(fallbackKey, null, fallbackVi);
+  const bundleGroups = window.HVI18n?.getBundle?.()?.modifierGroups;
+  if (bundleGroups && Object.prototype.hasOwnProperty.call(bundleGroups, title) && typeof bundleGroups[title] === "string" && bundleGroups[title]) {
+    return bundleGroups[title];
+  }
+  const direct = trModGroup(title);
+  if (direct && direct !== title) return direct;
+  return getActiveLang() === "vi" ? title : tr(fallbackKey, null, fallbackVi);
+}
+function trQuickNote(note) {
+  if (window.HVI18n && typeof window.HVI18n.tQuickNote === "function") return window.HVI18n.tQuickNote(note);
+  return String(note || "");
+}
+function trAllergen(code) {
+  if (window.HVI18n && typeof window.HVI18n.tAllergen === "function") return window.HVI18n.tAllergen(code);
+  return (typeof ALLERGEN_META !== "undefined" && ALLERGEN_META[code]?.label) || String(code || "");
+}
+function trStatus(statusKey) {
+  if (window.HVI18n && typeof window.HVI18n.tStatus === "function") return window.HVI18n.tStatus(statusKey);
+  if (typeof ITEM_STAGE_LABEL !== "undefined" && ITEM_STAGE_LABEL[statusKey]) return ITEM_STAGE_LABEL[statusKey];
+  if (typeof STATUS !== "undefined" && STATUS[Number(statusKey)]) return STATUS[Number(statusKey)];
+  return String(statusKey || "");
+}
+function trError(code, fallback) {
+  if (window.HVI18n && typeof window.HVI18n.tError === "function" && code) {
+    const out = window.HVI18n.tError(code, fallback);
+    if (out && out !== `err.${code}`) return out;
+  }
+  return fallback || String(code || "");
+}
+function trFormatPriceDelta(n) {
+  const num = Math.round(Number(n) || 0);
+  if (num <= 0) return tr("dish.tag.free", null, "Miễn phí");
+  return "+" + num.toLocaleString("vi-VN") + "đ";
+}
+function trFormatModSummary(mods, customNote) {
+  const M = typeof getModsApi === "function" ? getModsApi() : null;
+  const list = M ? M.normalizeModifiers(mods) : (Array.isArray(mods) ? mods : []);
+  const prefs = list.filter((m) => m.kind === "pref").map((m) => trMod(m));
+  const tops = list.filter((m) => m.kind === "topping").map((m) => {
+    const lbl = trMod(m);
+    return m.price > 0 ? `+ ${lbl} (+${Math.round(m.price / 1000)}k)` : `+ ${lbl}`;
+  });
+  const cn = String(customNote || "").trim();
+  return [prefs.join(", "), tops.join(", "), cn].filter(Boolean).join(" | ");
+}
+function setSafeBrHtml(el, rawHtml) {
+  if (!el) return;
+  const parts = String(rawHtml ?? "").split(/<br\s*\/?>/i);
+  el.textContent = "";
+  parts.forEach((part, idx) => {
+    if (idx > 0) el.appendChild(document.createElement("br"));
+    el.appendChild(document.createTextNode(part));
+  });
+}
+function mountLangSwitcher(el, opts = {}) {
+  if (!el || !window.HVI18n || typeof window.HVI18n.renderSwitcher !== "function") return;
+  window.HVI18n.renderSwitcher(el, Object.assign({ variant: "pills", persistGuest: true }, opts));
+  el.querySelectorAll("[data-hv-lang-opt]").forEach((btn) => {
+    const code = btn.getAttribute("data-hv-lang-opt");
+    if (code) btn.setAttribute("data-lang", code);
+  });
+}
+
 /* ---------------- seed fallback data (also powers offline build.py) ---------------- */
 const CANONICAL_TABS = ["Phở & Bún", "Cơm & Bánh", "Khai vị & Món nhậu", "Đồ uống & Tráng miệng", "Bia & Rượu"];
 let MENU = [
@@ -213,6 +441,7 @@ function renderPicked() {
   const n = basketCount(picked);
   $("#header-count").textContent = n || "";
   $("#mb-count").textContent = n || "";
+  const soldShort = tr("order.sold_out", null, "Hết");
   $$(".item").forEach((b) => {
     const id = b.dataset.id;
     const it = getItem(id);
@@ -222,7 +451,7 @@ function renderPicked() {
     b.classList.toggle("sold-out", !avail);
     if (!avail) b.setAttribute("aria-disabled", "true");
     else b.removeAttribute("aria-disabled");
-    b.querySelector(".pl").textContent = q ? `×${q}` : avail ? "+" : "Hết";
+    b.querySelector(".pl").textContent = q ? `×${q}` : avail ? "+" : soldShort;
   });
   updateDishAdd();
   const ul = $("#picked-list");
@@ -230,10 +459,11 @@ function renderPicked() {
   picked.forEach((q, id) => {
     const it = getItem(id);
     if (!it) return;
+    const dName = trMenu(it, "name");
     const li = document.createElement("li");
-    li.innerHTML = `<span class="pk-name">${esc(it.name)} <b>×${q}</b></span><button type="button" aria-label="Bỏ ${esc(it.name)}">✕</button>`;
+    li.innerHTML = `<span class="pk-name">${esc(dName)} <b>×${q}</b></span><button type="button" aria-label="${esc(tr("common.clear", null, "Bỏ"))} ${esc(dName)}">✕</button>`;
     li.querySelector(".pk-name").onclick = () => openSheet(id, "book");
-    li.querySelector("button").onclick = () => { setQty(picked, id, 0); toast(`Đã bỏ ${it.name}`); renderPicked(); };
+    li.querySelector("button").onclick = () => { setQty(picked, id, 0); toast(`${tr("common.clear", null, "Đã bỏ")}: ${dName}`); renderPicked(); };
     ul.appendChild(li);
   });
   $("#picked-empty").hidden = n > 0;
@@ -258,6 +488,7 @@ const plateEls = DISHES.map((d, i) => {
   f.innerHTML = `<img src="${imgSrc(d.img)}" alt="${esc(d.name)}" ${i ? 'loading="lazy"' : ""} draggable="false">`;
   platesEl.appendChild(f);
   const b = document.createElement("button");
+  b.type = "button";
   b.setAttribute("aria-label", d.name);
   b.id = `dish-dot-${i}`;
   b.onclick = () => scrollToDish(i);
@@ -265,19 +496,21 @@ const plateEls = DISHES.map((d, i) => {
   return f;
 });
 let activeDish = -1;
-function setDish(i) {
-  if (i === activeDish) return;
-  const first = activeDish === -1;
+function setDish(i, force = false) {
+  if (!force && i === activeDish) return;
+  const first = activeDish === -1 || force;
   activeDish = i;
   const copy = $("#dish-copy");
   const apply = () => {
     const d = DISHES[i];
+    if (!d) return;
     const it = getItem(d.id);
-    $("#dish-region").textContent = d.region;
-    $("#dish-name").textContent = d.name;
-    $("#dish-portion").textContent = d.portion;
+    const sp = window.HVI18n?.getBundle?.()?.spotlights?.[d.id] || null;
+    $("#dish-region").textContent = sp?.region || d.region;
+    $("#dish-name").textContent = sp?.name || trMenu(d.id, "name") || d.name;
+    $("#dish-portion").textContent = sp?.portion || trMenu(d.id, "portion") || d.portion;
     $("#dish-price").textContent = vnd(it ? it.price : 60000);
-    $("#dish-desc").textContent = d.desc;
+    $("#dish-desc").textContent = sp?.desc || trMenu(d.id, "description") || d.desc;
     updateDishAdd();
     copy.classList.remove("swap");
   };
@@ -297,12 +530,14 @@ function updateDishAdd() {
   b.classList.toggle("added", q > 0);
   b.classList.toggle("sold-out", !avail);
   b.querySelector(".plus").textContent = !avail && !q ? "✕" : q ? `×${q}` : "+";
-  b.querySelector(".label").textContent = !avail && !q ? "Tạm hết món" : q ? `Đã chọn ${q} suất — sửa` : "Thêm vào đặt bàn";
+  const addLabel = tr("sf.spotlight.add_to_book", null, "Thêm vào đặt bàn");
+  const soldLabel = tr("order.sold_out", null, "Tạm hết món");
+  b.querySelector(".label").textContent = !avail && !q ? soldLabel : q ? `${addLabel} (×${q})` : addLabel;
 }
 $("#dish-add").onclick = () => {
   const id = DISHES[activeDish].id;
   if (!isAvail(getItem(id)) && !picked.has(id)) {
-    toast("Món này tạm hết — vui lòng chọn món khác");
+    toast(tr("order.sold_out", null, "Món này tạm hết — vui lòng chọn món khác"));
     return;
   }
   openSheet(id, "book");
@@ -470,7 +705,8 @@ function relayout() { measure(); requestFrame(); }
 addEventListener("scroll", requestFrame, { passive: true });
 addEventListener("resize", relayout);
 addEventListener("load", relayout);
-if ("ResizeObserver" in window) new ResizeObserver(relayout).observe(document.body);
+const bodyResizeObs = "ResizeObserver" in window ? new ResizeObserver(relayout) : null;
+if (bodyResizeObs) bodyResizeObs.observe(document.body);
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(relayout);
 measure();
 frame();
@@ -483,7 +719,8 @@ function renderMenuTabs() {
   tabsEl.innerHTML = "";
   MENU.forEach((t, i) => {
     const b = document.createElement("button");
-    b.className = "tab"; b.role = "tab"; b.id = `tab-${i}`; b.textContent = t.tab;
+    b.type = "button";
+    b.className = "tab"; b.role = "tab"; b.id = `tab-${i}`; b.textContent = trTab(t.tab);
     b.setAttribute("aria-selected", i === currentTabIdx);
     b.onclick = () => {
       renderTab(i, true);
@@ -498,18 +735,21 @@ function renderTab(ti, animate = true) {
   $$(".tab", tabsEl).forEach((b, k) => b.setAttribute("aria-selected", k === currentTabIdx));
   const tabObj = MENU[currentTabIdx];
   if (!tabObj) { gridEl.innerHTML = ""; return; }
+  const soldText = tr("order.sold_out", null, "Hết món");
   gridEl.innerHTML = tabObj.cols.map((colBuckets) => `
     <div class="menu-col">
       ${colBuckets.map((c) => `
-        <h3>${esc(c.title)}</h3>
+        <h3>${esc(trCat(c.title))}</h3>
         ${c.items.map(([id]) => {
           const it = ITEMS[id];
           if (!it) return "";
           const avail = isAvail(it);
-          return `<button class="item${avail ? "" : " sold-out"}" id="item-${esc(id)}" data-id="${esc(id)}" aria-haspopup="dialog"${avail ? "" : ' aria-disabled="true"'}>
-            <span class="nm">${esc(it.name)}${avail ? "" : '<em class="so-tag">Hết món</em>'}<small>${esc(it.portion)}</small></span>
+          const dName = trMenu(it, "name");
+          const dPortion = trMenu(it, "portion");
+          return `<button type="button" class="item${avail ? "" : " sold-out"}" id="item-${esc(id)}" data-id="${esc(id)}" aria-haspopup="dialog"${avail ? "" : ' aria-disabled="true"'}>
+            <span class="nm">${esc(dName)}${avail ? "" : `<em class="so-tag">${esc(soldText)}</em>`}<small>${esc(dPortion)}</small></span>
             <span class="pr">${vnd(it.price)}</span>
-            <span class="pl" aria-hidden="true">${avail ? "+" : "Hết"}</span>
+            <span class="pl" aria-hidden="true">${avail ? "+" : esc(soldText)}</span>
           </button>`;
         }).join("")}
       `).join("")}
@@ -522,7 +762,7 @@ function renderTab(ti, animate = true) {
       const id = b.dataset.id;
       const it = getItem(id);
       if (!isAvail(it) && !picked.has(id)) {
-        toast("Món này tạm hết — vui lòng chọn món khác");
+        toast(tr("order.sold_out", null, "Món này tạm hết — vui lòng chọn món khác"));
         return;
       }
       popFollower();
@@ -589,9 +829,11 @@ function setWhere(w) {
   $$("#space-seg button").forEach((b) => b.setAttribute("aria-checked", b.dataset.where === w));
   $$(".space-media img").forEach((im) => im.classList.toggle("on", im.dataset.where === w));
   $$("#where-chips .chip").forEach((c) => c.classList.toggle("on", c.dataset.where === w));
-  $("#space-title").innerHTML = SPACE[w].title;
-  $("#space-desc").textContent = SPACE[w].desc;
-  $("#space-caption").textContent = SPACE[w].cap;
+  const keyPref = w === "indoor" ? "sf.space.indoor" : "sf.space.garden";
+  const def = SPACE[w] || SPACE.garden;
+  setSafeBrHtml($("#space-title"), tr(`${keyPref}_title_html`, null, def.title));
+  $("#space-desc").textContent = tr(`${keyPref}_desc`, null, def.desc);
+  $("#space-caption").textContent = tr(`${keyPref}_cap`, null, def.cap);
 }
 $$("#space-seg button, #where-chips .chip").forEach((b) => (b.onclick = () => setWhere(b.dataset.where)));
 
@@ -628,7 +870,14 @@ function setTime(mins) {
   bookMins = clamp(Math.round(mins / 15) * 15, OPEN, LAST);
   const txt = fmtTime(bookMins);
   $("#time-out").textContent = txt;
-  $("#submit-time").textContent = txt;
+  const subBtn = $("#submit-book");
+  if (subBtn) {
+    const tpl = tr("sf.book.submit_at", { time: "__TIME__" }, "Đặt bàn lúc __TIME__ →");
+    const parts = tpl.split("__TIME__");
+    subBtn.innerHTML = `${esc(parts[0] || "")}<span id="submit-time">${esc(txt)}</span>${esc(parts[1] || "")}`;
+  } else if ($("#submit-time")) {
+    $("#submit-time").textContent = txt;
+  }
   dial.setAttribute("aria-valuenow", bookMins);
   dial.setAttribute("aria-valuetext", txt);
   const a = ((bookMins % 720) / 720) * 360;
@@ -666,25 +915,53 @@ const WD = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
 let today = new Date();
 const addDays = (n) => { const d = new Date(today); d.setDate(d.getDate() + n); return d; };
 const dm = (d) => `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}`;
+let bookDayIdx = 1;
+let bookCustomDate = null;
 let bookDay = { label: "Ngày mai", date: addDays(1) };
+function getWeekdays() {
+  const b = window.HVI18n?.getBundle?.();
+  return Array.isArray(b?.weekdays) && b.weekdays.length === 7 ? b.weekdays : WD;
+}
 function buildDays() {
   const wrap = $("#day-chips");
+  if (!wrap) return;
+  const wd = getWeekdays();
   wrap.innerHTML = "";
-  const opts = [["Hôm nay", addDays(0)], ["Ngày mai", addDays(1)], [`${WD[addDays(2).getDay()]} ${dm(addDays(2))}`, addDays(2)]];
+  const opts = [
+    [tr("sf.book.today", null, "Hôm nay"), addDays(0)],
+    [tr("sf.book.tomorrow", null, "Ngày mai"), addDays(1)],
+    [`${wd[addDays(2).getDay()]} ${dm(addDays(2))}`, addDays(2)],
+  ];
   opts.forEach(([label, date], i) => {
     const c = document.createElement("button");
-    c.type = "button"; c.className = "chip" + (i === 1 ? " on" : ""); c.id = `day-${i}`; c.textContent = label;
-    c.onclick = () => { $$(".chip", wrap).forEach((x) => x.classList.remove("on")); c.classList.add("on"); bookDay = { label, date }; };
+    c.type = "button"; c.className = "chip" + (bookDayIdx === i ? " on" : ""); c.id = `day-${i}`; c.textContent = label;
+    c.onclick = () => {
+      $$(".chip", wrap).forEach((x) => x.classList.remove("on"));
+      c.classList.add("on");
+      bookDayIdx = i;
+      bookDay = { label, date };
+    };
     wrap.appendChild(c);
   });
+  if (bookDayIdx >= 0 && bookDayIdx < opts.length) {
+    bookDay = { label: opts[bookDayIdx][0], date: opts[bookDayIdx][1] };
+  }
   const dc = document.createElement("label");
-  dc.className = "chip"; dc.id = "day-custom";
-  dc.innerHTML = `<input type="date" id="f-date" min="${isoDate(today)}" value="${isoDate(addDays(3))}" aria-label="Chọn ngày khác">`;
+  dc.className = "chip" + (bookDayIdx === 3 ? " on" : ""); dc.id = "day-custom";
+  const defCustom = bookCustomDate || addDays(3);
+  dc.innerHTML = `<input type="date" id="f-date" min="${isoDate(today)}" value="${isoDate(defCustom)}" aria-label="${esc(tr("sf.book.pick_date_aria", null, "Chọn ngày khác"))}">`;
   dc.querySelector("input").onchange = (e) => {
     $$(".chip", wrap).forEach((x) => x.classList.remove("on")); dc.classList.add("on");
     const d = new Date(e.target.value + "T12:00");
-    if (!Number.isNaN(d.getTime())) bookDay = { label: `${WD[d.getDay()]} ${dm(d)}`, date: d };
+    if (!Number.isNaN(d.getTime())) {
+      bookDayIdx = 3;
+      bookCustomDate = d;
+      bookDay = { label: `${getWeekdays()[d.getDay()]} ${dm(d)}`, date: d };
+    }
   };
+  if (bookDayIdx === 3 && bookCustomDate) {
+    bookDay = { label: `${wd[bookCustomDate.getDay()]} ${dm(bookCustomDate)}`, date: bookCustomDate };
+  }
   wrap.appendChild(dc);
 }
 buildDays();
@@ -730,8 +1007,10 @@ const W7_TY_DEFAULTS = {
 };
 
 let publicSettings = {
+  qr_security_mode: "rsa_aes256",
+  qr_guest_session_ttl_sec: 10800,
   qr_group_session_enabled: 1,
-  qr_max_party_size: 20,
+  qr_max_party_size: 30,
   pay_at_table_enabled: 1,
   pay_split_equal_enabled: 1,
   pay_split_by_item_enabled: 1,
@@ -754,6 +1033,69 @@ let sfStablePayRef = "";
 let sfStablePayRefTable = "";
 let payClaimBusy = false;
 const sharedQtyLocks = new Set();
+
+/* M4 RSA+AES-256 Guest Session, 3h Countdown, WS & i18n State (declared up front to prevent TDZ) */
+const GUEST_META_KEY = "hv_guest_session_meta";
+let guestGateState = "idle"; // "idle" | "qr_gate" | "party_size" | "active" | "expired"
+let pendingQrVerify = null;
+let activeGuestSession = null;
+let guestTimerInterval = null;
+let guestTimerFast = false;
+let guestWarned15m = false;
+let guestEnterBusy = false;
+let guestCheckedOutCleanly = false;
+let lastThankYouCfg = null;
+let lastQrGateError = "";
+
+let wsInstance = null;
+let wsRetryTimer = null;
+let wsGuestStopped = false;
+let wsDisposed = false;
+let wsReconnectFn = null;
+let i18nUnsub = null;
+let i18nInitialized = false;
+let i18nCurrentScreen = null;
+let ovTopResizeObs = null;
+
+function isOpenDemoMode() {
+  return String(publicSettings?.qr_security_mode || "rsa_aes256").toLowerCase() === "open_demo";
+}
+
+function saveGuestSessionMeta(sess) {
+  if (!sess || !sess.tableCode) return;
+  try {
+    sessionStorage.setItem(GUEST_META_KEY, JSON.stringify({
+      tableCode: sess.tableCode,
+      tableName: sess.tableName || "",
+      zone: sess.zone || "",
+      seats: sess.seats || 4,
+      partySize: sess.partySize || 2,
+      guestName: sess.guestName || "",
+      expiresAt: sess.expiresAt || "",
+      ttlSec: sess.ttlSec || 10800,
+    }));
+  } catch {}
+}
+
+function readGuestSessionMeta() {
+  try {
+    const raw = sessionStorage.getItem(GUEST_META_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || !obj.tableCode) return null;
+    if (obj.expiresAt && Date.parse(obj.expiresAt) <= Date.now()) {
+      sessionStorage.removeItem(GUEST_META_KEY);
+      return null;
+    }
+    return obj;
+  } catch {
+    return null;
+  }
+}
+
+function clearGuestSessionMeta() {
+  try { sessionStorage.removeItem(GUEST_META_KEY); } catch {}
+}
 
 function sfNewIdemKey(prefix = "qr") {
   try {
@@ -803,16 +1145,20 @@ function sfRenderNetBanner() {
   const badge = $("#ov-net-outbox");
   const btn = $("#ov-net-retry");
   if (txt) {
-    if (eff === "offline") txt.textContent = "Mất kết nối mạng — đơn gửi lỗi sẽ được lưu để gửi lại";
-    else if (eff === "reconnecting") txt.textContent = "Đang kết nối lại máy chủ…";
-    else txt.textContent = sfOutboxBusy ? "Đang gửi lại đơn chờ…" : "Đã kết nối lại — có đơn đang chờ gửi";
+    if (eff === "offline") txt.textContent = tr("order.net.offline", null, "Mất kết nối mạng — đơn gửi lỗi sẽ được lưu để gửi lại");
+    else if (eff === "reconnecting") txt.textContent = tr("order.net.reconnecting", null, "Đang kết nối lại máy chủ…");
+    else txt.textContent = sfOutboxBusy
+      ? tr("order.net.sending", null, "Đang gửi lại đơn chờ…")
+      : tr("order.net.pending_send", null, "Đã kết nối lại — có đơn đang chờ gửi");
   }
   if (badge) {
     badge.hidden = cnt <= 0;
-    badge.textContent = `${cnt} chờ gửi lại`;
+    badge.textContent = tr("order.net.outbox_cnt", { count: cnt }, `${cnt} chờ gửi lại`);
   }
   if (btn) {
-    btn.textContent = eff === "online" && cnt > 0 ? "Gửi lại" : "Thử lại";
+    btn.textContent = eff === "online" && cnt > 0
+      ? tr("order.net.resend", null, "Gửi lại")
+      : tr("order.net.retry", null, "Thử lại");
     btn.disabled = sfOutboxBusy;
   }
 }
@@ -847,18 +1193,18 @@ async function sfFlushOutbox() {
       } catch (err) {
         if (err && err.status === 0) break;
         if (err && err.status === 503 && err.code === "SERVICE_LOCKDOWN") {
-          toast(err.message || "Nhà hàng tạm ngưng nhận đơn QR trực tuyến.");
+          toast(err.message || tr("order.lockdown.msg", null, "Nhà hàng tạm ngưng nhận đơn QR trực tuyến."));
           break;
         }
         if (err && err.status >= 400 && err.status < 500) {
           sfWriteOutbox(sfReadOutbox().filter((x) => x && x.idempotencyKey !== item.idempotencyKey));
-          toast(`Đơn chờ gửi lại bị từ chối: ${err.message}`);
+          toast(`${err.message}`);
         } else {
           break;
         }
       }
     }
-    if (sent > 0) toast(`Đã gửi lại thành công ${sent} yêu cầu chờ!`);
+    if (sent > 0) toast(`${sent} ✓`);
   } finally {
     sfOutboxBusy = false;
     sfRenderNetBanner();
@@ -868,6 +1214,9 @@ async function sfFlushOutbox() {
 /* API helper */
 async function apiJson(url, opts = {}) {
   const headers = Object.assign({ Accept: "application/json" }, opts.headers || {});
+  if (activeGuestSession?.fallbackToken && !headers["X-HV-Guest-Session"] && !headers["x-hv-guest-session"]) {
+    headers["X-HV-Guest-Session"] = activeGuestSession.fallbackToken;
+  }
   let body = opts.body;
   if (body !== undefined && typeof body !== "string") {
     headers["Content-Type"] = "application/json";
@@ -880,6 +1229,7 @@ async function apiJson(url, opts = {}) {
   try {
     res = await fetch(url, {
       method: opts.method || "GET",
+      credentials: "same-origin",
       headers,
       body,
       cache: "no-store",
@@ -889,7 +1239,7 @@ async function apiJson(url, opts = {}) {
     if (timer) clearTimeout(timer);
     sfSetNetStatus("offline");
     const isTimeout = netErr && netErr.name === "AbortError";
-    const err = new Error(isTimeout ? "Kết nối quá chậm (hết thời gian chờ) — vui lòng thử lại." : "Mất kết nối tới máy chủ nhà hàng.");
+    const err = new Error(tr("err.NETWORK", null, isTimeout ? "Kết nối quá chậm (hết thời gian chờ) — vui lòng thử lại." : "Mất kết nối tới máy chủ nhà hàng."));
     err.status = 0;
     err.code = isTimeout ? "TIMEOUT" : "NETWORK_ERROR";
     throw err;
@@ -906,6 +1256,21 @@ async function apiJson(url, opts = {}) {
     err.status = res.status;
     err.code = (errObj && errObj.code) || (data && data.code);
     err.details = data && data.details;
+    if (
+      !opts.skipExpiryHandler &&
+      res.status === 401 &&
+      (err.code === "GUEST_SESSION_EXPIRED" || err.code === "GUEST_SESSION_REVOKED") &&
+      typeof handleGuestSessionExpired === "function"
+    ) {
+      if (guestCheckedOutCleanly || $("#thank-you-sheet")?.open) {
+        wsGuestStopped = true;
+        if (wsRetryTimer) { clearTimeout(wsRetryTimer); wsRetryTimer = null; }
+        if (payPollTimer) { clearInterval(payPollTimer); payPollTimer = null; }
+        if (typeof stopGuestSessionTimer === "function") stopGuestSessionTimer();
+      } else {
+        handleGuestSessionExpired({ reason: err.code, source: "api_401" });
+      }
+    }
     throw err;
   }
   return data;
@@ -924,7 +1289,7 @@ async function handleBookingSubmit(e) {
   name.classList.toggle("invalid", !okName);
   phone.classList.toggle("invalid", !okPhone);
   if (!okName || !okPhone) {
-    toast(!okName ? "Cho chúng tôi biết tên của bạn nhé" : "Số điện thoại chưa đúng");
+    toast(!okName ? tr("sf.book.name", null, "Cho chúng tôi biết tên của bạn nhé") : tr("sf.book.phone", null, "Số điện thoại chưa đúng"));
     (!okName ? name : phone).focus();
     return;
   }
@@ -952,29 +1317,30 @@ async function handleBookingSubmit(e) {
       });
       rsvCode = resp?.reservation?.reservation_code || "";
     } catch (err) {
-      toast(err.message || "Không thể gửi đặt bàn, vui lòng thử lại");
+      toast(err.message || tr("err.NETWORK", null, "Không thể gửi đặt bàn, vui lòng thử lại"));
       bookingBusy = false;
       return;
     }
     bookingBusy = false;
   }
 
-  const dishes = [...picked].map(([id, q]) => `${esc(getItem(id)?.name || id)} ×${q}`);
-  $("#confirm-title").textContent = `Hẹn gặp ${cleanName.split(" ").pop()}!`;
+  const dishes = [...picked].map(([id, q]) => `${esc(trMenu(id, "name"))} ×${q}`);
+  const zoneLbl = where === "garden" ? tr("sf.space.garden", null, "Sân vườn") : tr("sf.space.indoor", null, "Trong nhà");
+  $("#confirm-title").textContent = `${tr("sf.book.confirm_title", null, "Hẹn gặp bạn!")} (${cleanName.split(" ").pop()})`;
   $("#confirm-body").innerHTML =
-    (rsvCode ? `Mã đặt bàn: <b>${esc(rsvCode)}</b><br>` : "") +
-    `Bàn cho <b>${guests} khách</b> · ${where === "garden" ? "Sân vườn" : "Trong nhà"}<br>` +
-    `<b>${fmtTime(bookMins)}</b>, ${bookDay.label.toLowerCase().startsWith("t") || bookDay.label.startsWith("CN") ? esc(bookDay.label) : `${esc(bookDay.label)} (${dm(bookDay.date)})`}` +
+    (rsvCode ? `<b>${esc(rsvCode)}</b><br>` : "") +
+    `<b>${guests}</b> · ${esc(zoneLbl)}<br>` +
+    `<b>${fmtTime(bookMins)}</b>, ${esc(bookDay.label)} (${dm(bookDay.date)})` +
     (occ ? ` · ${esc(occ)}` : "") +
-    (dishes.length ? `<br>Món đặt trước: ${dishes.join(", ")}` : "") +
-    `<br><br>Chúng tôi sẽ gọi xác nhận tới số ${esc(cleanPhone)}.`;
+    (dishes.length ? `<br>${esc(tr("sf.book.picked_title", null, "Món đã chọn"))}: ${dishes.join(", ")}` : "") +
+    `<br><br>${esc(cleanPhone)}`;
   $("#confirm").showModal();
 }
 $("#booking-form")?.addEventListener("submit", handleBookingSubmit);
 $("#submit-book")?.addEventListener("click", handleBookingSubmit);
 $("#confirm-close")?.addEventListener("click", () => $("#confirm")?.close());
 
-$$("#eve-grab").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); toast("Liên kết GrabFood (minh hoạ)"); }));
+$$("#eve-grab").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); toast("GrabFood"); }));
 
 renderPicked();
 
@@ -1167,7 +1533,7 @@ function dishOrderModsHint(itemId) {
   const parts = [];
   for (const entry of orderCart.values()) {
     if (entry.itemId !== itemId) continue;
-    const summary = getModsApi().formatNoteWithModifiers(entry.modifiers, entry.customNote);
+    const summary = trFormatModSummary(entry.modifiers, entry.customNote);
     if (summary) parts.push(entry.qty > 1 ? `${entry.qty}× (${summary})` : summary);
   }
   return parts.join(" • ");
@@ -1231,7 +1597,7 @@ function openSheet(id, mode, editLineKey = null) {
   }
 
   if (!avail && !had) {
-    toast("Món này tạm hết — vui lòng chọn món khác");
+    toast(tr("order.sold_out", null, "Món này tạm hết — vui lòng chọn món khác"));
     return;
   }
 
@@ -1248,15 +1614,18 @@ function openSheet(id, mode, editLineKey = null) {
     lastFlash: [],
   };
 
+  const dName = trMenu(it, "name");
+  const dPortion = trMenu(it, "portion");
+  const dDesc = trMenu(it, "description");
   const img = $("#ds-img");
   img.src = dishImgSrc(it);
-  img.alt = it.name;
+  img.alt = dName;
   $("#ds-media").classList.toggle("cut", Boolean(it.cut));
-  $("#ds-cat").textContent = `${it.tab} · ${it.cat}`;
-  $("#ds-name").textContent = it.name;
-  $("#ds-portion").textContent = it.portion;
+  $("#ds-cat").textContent = `${trTab(it.tab)} · ${trCat(it.cat)}`;
+  $("#ds-name").textContent = dName;
+  $("#ds-portion").textContent = dPortion;
   $("#ds-price").textContent = vnd(it.price);
-  $("#ds-desc").textContent = it.desc;
+  $("#ds-desc").textContent = dDesc;
   renderSheetAllergens(it);
   $("#ds-remove").hidden = !had;
   if ($("#ds-remove-row")) $("#ds-remove-row").hidden = !had;
@@ -1304,7 +1673,8 @@ function renderSheetAllergens(it) {
   wrap.hidden = list.length === 0;
   wrap.innerHTML = list.map((key) => {
     const m = ALLERGEN_META[key];
-    return `<span class="ds-alg-pill ${m.tone}" role="listitem" title="${esc(m.label)}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${m.icon}</svg>${esc(m.label)}</span>`;
+    const lbl = trAllergen(key);
+    return `<span class="ds-alg-pill ${m.tone}" role="listitem" title="${esc(lbl)}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${m.icon}</svg>${esc(lbl)}</span>`;
   }).join("");
 }
 
@@ -1350,8 +1720,9 @@ function renderQuickNoteChips(dish) {
   const val = ($("#ds-item-note")?.value || sheetCtx?.customNote || "").toLowerCase();
   wrap.innerHTML = getQuickNotesForDish(dish)
     .map((label) => {
-      const on = val.includes(label.toLowerCase());
-      return `<button type="button" class="ds-qnote-chip${on ? " on" : ""}" data-qnote="${esc(label)}" aria-pressed="${on}">${on ? "✓ " : ""}${esc(label)}</button>`;
+      const disp = trQuickNote(label);
+      const on = val.includes(disp.toLowerCase()) || val.includes(label.toLowerCase());
+      return `<button type="button" class="ds-qnote-chip${on ? " on" : ""}" data-qnote="${esc(disp)}" aria-pressed="${on}">${on ? "✓ " : ""}${esc(disp)}</button>`;
     })
     .join("");
 }
@@ -1402,15 +1773,15 @@ function renderSheetOptions() {
   const { profile, selectedMods, lastFlash } = sheetCtx;
   const flashSet = new Set(lastFlash || []);
   sheetCtx.lastFlash = [];
-  const M = getModsApi();
 
   const prefsSec = $("#ds-prefs-sec");
   const prefsWrap = $("#ds-prefs");
   if (prefsSec && prefsWrap) {
     const prefs = profile.prefs || [];
     prefsSec.hidden = prefs.length === 0;
-    const rawTitle = (profile.prefTitle || "Tùy chọn khẩu vị").replace(/\s*\(miễn phí\)\s*/i, "");
-    if ($("#ds-prefs-title")) $("#ds-prefs-title").textContent = rawTitle;
+    if ($("#ds-prefs-title")) {
+      $("#ds-prefs-title").textContent = trModGroupVerbatim(profile.prefTitle, "dish.prefs_title", "Tùy chọn khẩu vị");
+    }
     if ($("#ds-jump-prefs")) $("#ds-jump-prefs").hidden = prefs.length === 0;
     prefsWrap.innerHTML = prefs
       .map((p) => {
@@ -1419,7 +1790,7 @@ function renderSheetOptions() {
         const ic = prefIconName(p.id);
         return `<button type="button" class="ds-pref-chip${on ? " on" : ""}${flashed ? " is-cleared" : ""}" data-mod-id="${esc(p.id)}" aria-pressed="${on}">
           <span class="ds-pref-ic" aria-hidden="true">${on ? dsSvg("check", 14, "ic-check") : dsSvg(ic, 14)}</span>
-          <span class="ds-pref-lbl">${esc(p.label)}</span>
+          <span class="ds-pref-lbl">${esc(trMod(p))}</span>
         </button>`;
       })
       .join("");
@@ -1430,8 +1801,9 @@ function renderSheetOptions() {
   if (topSec && topWrap) {
     const tops = profile.toppings || [];
     topSec.hidden = tops.length === 0;
-    const rawTopTitle = (profile.toppingTitle || "Topping & Ăn kèm").replace(/^Thêm\s+/i, "").replace(/\s*\(Miễn phí\s*\/\s*Tính phí\)\s*/i, "");
-    if ($("#ds-toppings-title")) $("#ds-toppings-title").textContent = rawTopTitle || "Topping & Ăn kèm";
+    if ($("#ds-toppings-title")) {
+      $("#ds-toppings-title").textContent = trModGroupVerbatim(profile.toppingTitle, "dish.toppings_title", "Topping & Ăn kèm");
+    }
     if ($("#ds-jump-toppings")) $("#ds-jump-toppings").hidden = tops.length === 0;
 
     const freeTops = tops.filter((t) => (Number(t.price) || 0) <= 0);
@@ -1442,18 +1814,21 @@ function renderSheetOptions() {
       return `<button type="button" class="ds-top-btn${on ? " on" : ""}${free ? " is-free-item" : " is-paid-item"}" data-mod-id="${esc(t.id)}" aria-pressed="${on}">
         <span class="ds-top-left">
           <i class="ds-top-check" aria-hidden="true">${on ? dsSvg("check", 13, "ic-check") : dsSvg("plus", 13, "ic-plus")}</i>
-          <span class="ds-top-lbl">${esc(t.label)}</span>
+          <span class="ds-top-lbl">${esc(trMod(t))}</span>
         </span>
-        <span class="ds-top-price${free ? " is-free" : ""}">${esc(M.formatVndShort(t.price))}</span>
+        <span class="ds-top-price${free ? " is-free" : ""}">${esc(trFormatPriceDelta(t.price))}</span>
       </button>`;
     };
 
+    const lang = getActiveLang();
+    const freeSubLbl = TOPPING_SUBGROUP_I18N.free[lang] || TOPPING_SUBGROUP_I18N.free.vi;
+    const paidSubLbl = TOPPING_SUBGROUP_I18N.paid[lang] || TOPPING_SUBGROUP_I18N.paid.vi;
     const chunks = [];
     if (freeTops.length) {
-      chunks.push(`<div class="ds-top-group"><p class="ds-top-sub"><span class="ds-sub-dot is-free" aria-hidden="true"></span>Kèm thêm miễn phí</p><div class="ds-top-grid">${freeTops.map(renderRow).join("")}</div></div>`);
+      chunks.push(`<div class="ds-top-group"><p class="ds-top-sub"><span class="ds-sub-dot is-free" aria-hidden="true"></span>${esc(freeSubLbl)}</p><div class="ds-top-grid">${freeTops.map(renderRow).join("")}</div></div>`);
     }
     if (paidTops.length) {
-      chunks.push(`<div class="ds-top-group"><p class="ds-top-sub"><span class="ds-sub-dot is-paid" aria-hidden="true"></span>Gọi thêm (Tính phí)</p><div class="ds-top-grid">${paidTops.map(renderRow).join("")}</div></div>`);
+      chunks.push(`<div class="ds-top-group"><p class="ds-top-sub"><span class="ds-sub-dot is-paid" aria-hidden="true"></span>${esc(paidSubLbl)}</p><div class="ds-top-grid">${paidTops.map(renderRow).join("")}</div></div>`);
     }
     topWrap.innerHTML = chunks.join("");
   }
@@ -1560,25 +1935,28 @@ function updateSheet() {
     sumBar.hidden = !showSum;
     if (showSum) {
       const segs = [];
-      if (totalSelected > 0) segs.push(`Đã chọn ${totalSelected} tùy chọn`);
-      if (noteCnt > 0) segs.push("Có ghi chú");
-      const deltaStr = extra > 0 ? ` · +${Math.round(extra * qty).toLocaleString("vi-VN")}đ` : " · Miễn phí";
+      if (totalSelected > 0) segs.push(`${totalSelected} ${tr("dish.jump.prefs", null, "tùy chọn")}`);
+      if (noteCnt > 0) segs.push(tr("dish.jump.note", null, "Ghi chú"));
+      const deltaStr = extra > 0 ? ` · +${Math.round(extra * qty).toLocaleString("vi-VN")}đ` : ` · ${tr("dish.tag.free", null, "Miễn phí")}`;
       sumTxt.textContent = segs.join(" · ") + (totalSelected > 0 ? deltaStr : "");
     }
   }
 
+  const totalFmt = vnd(unitPrice * qty);
   $("#ds-qty").textContent = qty;
-  $("#ds-total").textContent = vnd(unitPrice * qty);
   $("#ds-minus").disabled = qty <= 1;
   $("#ds-plus").disabled = !avail || qty >= 30;
-  $("#ds-confirm").disabled = !avail;
-  $("#ds-confirm").firstChild.textContent = !avail
-    ? "Tạm hết · "
-    : had
-    ? "Cập nhật · "
-    : mode === "order"
-    ? "Thêm · "
-    : "Xác nhận · ";
+  const confBtn = $("#ds-confirm");
+  confBtn.disabled = !avail;
+  if (!avail) {
+    confBtn.innerHTML = `${esc(tr("order.sold_out", null, "Tạm hết"))} · <span id="ds-total">${esc(totalFmt)}</span>`;
+  } else {
+    const key = had ? "dish.update_cart" : "dish.add_to_cart";
+    const fallback = had ? "Cập nhật · {total}" : (mode === "order" ? "Thêm · {total}" : "Xác nhận · {total}");
+    const tpl = tr(key, { total: "__TOTAL__" }, fallback);
+    const parts = tpl.split("__TOTAL__");
+    confBtn.innerHTML = `${esc(parts[0] || "")}<span id="ds-total">${esc(totalFmt)}</span>${esc(parts[1] || "")}`;
+  }
 }
 
 function afterCartChange(mode) {
@@ -1603,7 +1981,7 @@ $("#ds-confirm").onclick = () => {
   const customNote = ($("#ds-item-note") ? $("#ds-item-note").value : sheetCtx.customNote || "").trim();
   const it = getItem(id);
   if (!isAvail(it)) {
-    toast("Món này vừa hết hàng");
+    toast(tr("order.sold_out", null, "Món này vừa hết hàng"));
     return;
   }
   const M = getModsApi();
@@ -1633,12 +2011,9 @@ $("#ds-confirm").onclick = () => {
   }
 
   sheet.close();
-  const modSummary = M.formatNoteWithModifiers(modifiers, customNote);
-  toast(
-    had
-      ? `Đã cập nhật ${it.name}: ${qty} suất${modSummary ? ` (${modSummary})` : ""}`
-      : `Đã thêm ${qty} suất ${it.name}${modSummary ? ` (${modSummary})` : ""}`
-  );
+  const modSummary = trFormatModSummary(modifiers, customNote);
+  const dName = trMenu(it, "name");
+  toast(`${qty}× ${dName}${modSummary ? ` (${modSummary})` : ""} ✓`);
   afterCartChange(mode);
 };
 
@@ -1658,7 +2033,7 @@ $("#ds-remove").onclick = () => {
     pickedMeta.delete(id);
   }
   sheet.close();
-  toast(`Đã bỏ ${it ? it.name : id}`);
+  toast(`${tr("common.clear", null, "Đã bỏ")}: ${it ? trMenu(it, "name") : id}`);
   afterCartChange(mode);
 };
 $("#ds-close").onclick = () => sheet.close();
@@ -1716,18 +2091,19 @@ const view = $("#order-view"), grid = $("#ov-grid");
 
 function stepHTML(q, it, forCard = true) {
   const avail = isAvail(it);
-  const safeName = esc(it ? it.name : "");
+  const safeName = esc(it ? trMenu(it, "name") : "");
+  const soldText = esc(tr("order.sold_out", null, "Hết món"));
   if (!avail) {
     if (q > 0) {
-      return `<button class="round sm" data-act="-" aria-label="Bớt ${safeName}">−</button><output>${q}</output><button class="round sm" data-act="+" disabled aria-label="Hết món">+</button>`;
+      return `<button type="button" class="round sm" data-act="-" aria-label="- ${safeName}">−</button><output>${q}</output><button type="button" class="round sm" data-act="+" disabled aria-label="${soldText}">+</button>`;
     }
     return forCard
-      ? `<button class="round sm sold-btn" data-act="+" disabled aria-label="Hết món">Hết món</button>`
-      : `<button class="round sm" data-act="+" disabled aria-label="Hết món">+</button>`;
+      ? `<button type="button" class="round sm sold-btn" data-act="+" disabled aria-label="${soldText}">${soldText}</button>`
+      : `<button type="button" class="round sm" data-act="+" disabled aria-label="${soldText}">+</button>`;
   }
   return q
-    ? `<button class="round sm" data-act="-" aria-label="Bớt ${safeName}">−</button><output>${q}</output><button class="round sm" data-act="+" aria-label="Thêm ${safeName}">+</button>`
-    : `<button class="round sm add" data-act="+" aria-label="Thêm ${safeName}">+</button>`;
+    ? `<button type="button" class="round sm" data-act="-" aria-label="- ${safeName}">−</button><output>${q}</output><button type="button" class="round sm" data-act="+" aria-label="+ ${safeName}">+</button>`
+    : `<button type="button" class="round sm add" data-act="+" aria-label="+ ${safeName}">+</button>`;
 }
 
 function renderOrderCategories() {
@@ -1737,9 +2113,10 @@ function renderOrderCategories() {
   wrap.innerHTML = "";
   cats.forEach((c, i) => {
     const b = document.createElement("button");
+    b.type = "button";
     b.className = "chip" + (c === ovCat ? " on" : "");
     b.id = `ov-cat-${i}`;
-    b.textContent = c;
+    b.textContent = c === "Tất cả" ? tr("order.cat_all", null, "Tất cả") : trTab(c);
     b.role = "tab";
     b.onclick = () => {
       ovCat = c;
@@ -1754,23 +2131,30 @@ $("#ov-search").addEventListener("input", (e) => { ovQuery = e.target.value; ren
 
 function renderGrid() {
   const q = fold(ovQuery.trim());
-  const list = Object.values(ITEMS).filter(
-    (it) => (ovCat === "Tất cả" || it.tab === ovCat) && (!q || fold(it.name).includes(q))
-  );
+  const soldText = tr("order.sold_out", null, "Hết món");
+  const custText = tr("dish.jump.prefs", null, "Tùy chọn");
+  const list = Object.values(ITEMS).filter((it) => {
+    if (ovCat !== "Tất cả" && it.tab !== ovCat) return false;
+    if (!q) return true;
+    const trName = trMenu(it, "name");
+    return fold(it.name).includes(q) || fold(trName).includes(q);
+  });
   grid.innerHTML = list.map((it) => {
     const avail = isAvail(it);
     const totalQ = dishOrderQty(it.id);
     const modsHint = dishOrderModsHint(it.id);
+    const dName = trMenu(it, "name");
+    const dPortion = trMenu(it, "portion");
     return `
     <article class="ov-card${avail ? "" : " sold-out"}${totalQ > 0 ? " in" : ""}" data-id="${esc(it.id)}">
-      <button class="ov-photo${it.cut ? " cut" : ""}" aria-label="Xem &amp; tùy chọn ${esc(it.name)}">
-        ${avail ? "" : '<span class="ov-sold-badge">Hết món</span>'}
-        <img src="${esc(dishImgSrc(it))}" alt="${esc(it.name)}" loading="lazy">
+      <button type="button" class="ov-photo${it.cut ? " cut" : ""}" aria-label="${esc(dName)}">
+        ${avail ? "" : `<span class="ov-sold-badge">${esc(soldText)}</span>`}
+        <img src="${esc(dishImgSrc(it))}" alt="${esc(dName)}" loading="lazy">
       </button>
       <div class="ov-info">
-        <h4>${esc(it.name)}</h4>
-        <p>${esc(it.portion)}</p>
-        ${avail ? `<button type="button" class="ov-cust-btn" data-customize="${esc(it.id)}">${dsSvg("sliders", 11)}<span>Tùy chọn</span></button>` : ""}
+        <h4>${esc(dName)}</h4>
+        <p>${esc(dPortion)}</p>
+        ${avail ? `<button type="button" class="ov-cust-btn" data-customize="${esc(it.id)}">${dsSvg("sliders", 11)}<span>${esc(custText)}</span></button>` : ""}
         ${modsHint ? `<div class="ov-card-mods">${esc(modsHint)}</div>` : ""}
         <div class="ov-row"><strong>${vnd(it.price)}</strong><div class="ov-step">${stepHTML(totalQ, it, true)}</div></div>
       </div>
@@ -1793,7 +2177,7 @@ function renderGrid() {
 function bumpCardDish(itemId, delta) {
   const it = getItem(itemId);
   if (delta > 0 && !isAvail(it)) {
-    toast("Món này tạm hết hàng");
+    toast(tr("order.sold_out", null, "Món này tạm hết hàng"));
     return;
   }
   const plainKey = String(itemId);
@@ -1835,7 +2219,7 @@ function bumpCartLine(lineKey, delta) {
   if (!entry) return;
   const it = getItem(entry.itemId);
   if (delta > 0 && !isAvail(it)) {
-    toast("Món này tạm hết hàng");
+    toast(tr("order.sold_out", null, "Món này tạm hết hàng"));
     return;
   }
   const next = Math.min(30, entry.qty + delta);
@@ -1926,6 +2310,8 @@ function openCartDrawer(tabName = "cart") {
 
 function renderOrder() {
   const M = getModsApi();
+  const soldText = tr("order.sold_out", null, "Hết món");
+  const editText = `${tr("dish.jump.prefs", null, "Tùy chọn")} / ${tr("dish.jump.toppings", null, "Topping")}`;
   $$(".ov-card", grid).forEach((c) => {
     const id = c.dataset.id;
     const it = getItem(id);
@@ -1959,14 +2345,15 @@ function renderOrder() {
     if (!it) return "";
     const avail = isAvail(it);
     const unit = (Number(it.price) || 0) + M.calcExtraPrice(entry.modifiers);
-    const modSummary = M.formatNoteWithModifiers(entry.modifiers, entry.customNote);
+    const modSummary = trFormatModSummary(entry.modifiers, entry.customNote);
+    const dName = trMenu(it, "name");
     return `<li data-id="${esc(entry.itemId)}" data-line-key="${esc(entry.lineKey)}" class="${avail ? "" : "sold-out-line"}">
       <img src="${esc(dishImgSrc(it))}" alt="" class="${it.cut ? "cut" : ""}">
       <div class="ln">
-        <b>${esc(it.name)}${avail ? "" : '<em class="so-inline">Hết món</em>'}</b>
+        <b>${esc(dName)}${avail ? "" : `<em class="so-inline">${esc(soldText)}</em>`}</b>
         ${modSummary ? `<div class="ln-mods">${esc(modSummary)}</div>` : ""}
-        <span>${vnd(unit * entry.qty)}${entry.qty > 1 ? ` (${vnd(unit)}/suất)` : ""}</span>
-        <button type="button" class="ln-edit">Tùy chọn / Topping</button>
+        <span>${vnd(unit * entry.qty)}${entry.qty > 1 ? ` (${vnd(unit)})` : ""}</span>
+        <button type="button" class="ln-edit">${esc(editText)}</button>
       </div>
       <div class="ov-step">${stepHTML(entry.qty, it, false)}</div>
     </li>`;
@@ -1975,28 +2362,51 @@ function renderOrder() {
   $("#ov-empty").hidden = n > 0;
   $("#ov-total").textContent = vnd(total);
   const lockedDown = typeof isPanicLockdownActive === "function" && isPanicLockdownActive();
-  $("#ov-send").disabled = n === 0 || sendingOrder || lockedDown;
-  $("#ov-send").textContent = lockedDown ? "Tạm ngưng nhận đơn QR" : sendingOrder ? "Đang gửi bếp…" : n ? `Gửi bếp · ${n} món` : "Gửi bếp";
+  const isLocked = guestGateState !== "active" && !isOpenDemoMode() && isBackendMode;
+  $("#ov-send").disabled = n === 0 || sendingOrder || lockedDown || isLocked;
+  const sendBase = tr("order.cart.send_kitchen", null, "Gửi bếp");
+  $("#ov-send").textContent = lockedDown
+    ? tr("order.lockdown.title", null, "Tạm ngưng nhận đơn QR")
+    : sendingOrder
+    ? tr("order.net.sending", null, "Đang gửi bếp…")
+    : n
+    ? `${sendBase} · ${tr("order.bar.items_count", { count: n }, `${n} món`)}`
+    : sendBase;
 
   // Update top quick-action badges & drawer tab counters
   if ($("#ov-cart-badge")) $("#ov-cart-badge").textContent = String(n);
-  if ($("#ov-hist-badge")) $("#ov-hist-badge").textContent = rCount ? `${rCount} lượt` : "0";
-  if ($("#ov-tab-cart-cnt")) $("#ov-tab-cart-cnt").textContent = String(n);
-  if ($("#ov-tab-hist-cnt")) $("#ov-tab-hist-cnt").textContent = String(sentDishes || rCount);
+  if ($("#ov-hist-badge")) $("#ov-hist-badge").textContent = String(rCount);
+  const cartTabLbl = $("#ov-tab-cart-lbl");
+  if (cartTabLbl) {
+    const tpl = tr("order.cart.tab_cart", { count: "__CNT__" }, "Giỏ chọn (__CNT__)");
+    const parts = tpl.split("__CNT__");
+    cartTabLbl.innerHTML = `${esc(parts[0] || "")}<span id="ov-tab-cart-cnt">${n}</span>${esc(parts[1] || "")}`;
+  } else if ($("#ov-tab-cart-cnt")) {
+    $("#ov-tab-cart-cnt").textContent = String(n);
+  }
+  const histTabLbl = $("#ov-tab-hist-lbl");
+  const histNum = sentDishes || rCount;
+  if (histTabLbl) {
+    const tpl = tr("order.cart.tab_hist", { count: "__CNT__" }, "Đã gọi (__CNT__)");
+    const parts = tpl.split("__CNT__");
+    histTabLbl.innerHTML = `${esc(parts[0] || "")}<span id="ov-tab-hist-cnt">${histNum}</span>${esc(parts[1] || "")}`;
+  } else if ($("#ov-tab-hist-cnt")) {
+    $("#ov-tab-hist-cnt").textContent = String(histNum);
+  }
 
-  // Always-visible mobile bottom summary bar (concise text so 320px never truncates)
+  // Always-visible mobile bottom summary bar
   if (n > 0) {
-    $("#ov-bar-count").textContent = `${n} món`;
+    $("#ov-bar-count").textContent = tr("order.bar.items_count", { count: n }, `${n} món`);
     $("#ov-bar-total").textContent = vnd(total);
-    $("#ov-bar-open").textContent = "Xem giỏ";
+    $("#ov-bar-open").textContent = tr("order.bar.view_cart", null, "Xem giỏ");
   } else if (rCount > 0) {
-    $("#ov-bar-count").textContent = `Đã gọi ${rCount} lượt`;
+    $("#ov-bar-count").textContent = tr("order.cart.tab_hist", { count: rCount }, `Đã gọi (${rCount})`);
     $("#ov-bar-total").textContent = vnd(sentBill);
-    $("#ov-bar-open").textContent = "Tổng đơn";
+    $("#ov-bar-open").textContent = tr("order.quick.history", null, "Đã gọi");
   } else {
-    $("#ov-bar-count").textContent = "0 món";
+    $("#ov-bar-count").textContent = tr("order.bar.items_count", { count: 0 }, "0 món");
     $("#ov-bar-total").textContent = "0đ";
-    $("#ov-bar-open").textContent = "Giỏ món";
+    $("#ov-bar-open").textContent = tr("order.quick.cart", null, "Giỏ món");
   }
   $("#ov-bar").classList.add("show");
 }
@@ -2009,17 +2419,16 @@ function fmtIsoClock(iso) {
 }
 
 function renderRounds() {
-  const M = getModsApi();
   if (!isBackendMode) {
     const hasOffline = offlineRounds.length > 0;
     $("#ov-rounds").hidden = activeCartTab !== "history" && !hasOffline;
     if ($("#ov-rounds-empty")) $("#ov-rounds-empty").hidden = hasOffline;
     $("#ov-round-list").innerHTML = offlineRounds.slice().reverse().map((r) => `
       <div class="round-card">
-        <div class="rc-head"><b>Lượt ${r.no}</b><span>${esc(r.time)}</span><em class="st st-${r.status}">${STATUS[r.status]}</em></div>
+        <div class="rc-head"><b>#${r.no}</b><span>${esc(r.time)}</span><em class="st st-${r.status}">${esc(trStatus(String(r.status)))}</em></div>
         <div class="rc-steps">${STATUS.map((_, i) => `<i class="${i <= r.status ? "on" : ""}"></i>`).join("")}</div>
-        <ul class="rc-items">${r.items.map((it) => `<li class="rc-item"><div class="rc-item-row"><span>${it.qty}× ${esc(it.name)}</span><small>${vnd(it.unitPrice * it.qty)}</small></div>${it.modSummary ? `<div class="rc-item-mods">${esc(it.modSummary)}</div>` : ""}</li>`).join("")}</ul>
-        ${r.note ? `<p class="rc-note">Ghi chú chung: ${esc(r.note)}</p>` : ""}
+        <ul class="rc-items">${r.items.map((it) => `<li class="rc-item"><div class="rc-item-row"><span>${it.qty}× ${esc(it.itemId ? trMenu({ id: it.itemId, name: it.name }, "name") : it.name)}</span><small>${vnd(it.unitPrice * it.qty)}</small></div>${it.modSummary ? `<div class="rc-item-mods">${esc(it.modSummary)}</div>` : ""}</li>`).join("")}</ul>
+        ${r.note ? `<p class="rc-note">${esc(r.note)}</p>` : ""}
       </div>`).join("");
     $("#ov-bill").textContent = vnd(billTotal());
     return;
@@ -2033,24 +2442,25 @@ function renderRounds() {
   $("#ov-round-list").innerHTML = rList.slice().reverse().map((r) => {
     const stage = typeof r.status_stage === "number" ? r.status_stage : 0;
     const allCancelled = stage < 0;
-    const stageText = allCancelled ? "Đã huỷ" : STATUS[clamp(stage, 0, 3)];
+    const stageText = allCancelled ? trStatus("cancelled") : trStatus(String(clamp(stage, 0, 3)));
     const stageCls = allCancelled ? "st-cancel" : `st-${clamp(stage, 0, 3)}`;
     const canEditShared = Boolean(
       typeof groupSession !== "undefined" && groupSession?.is_member && w7Flag(publicSettings?.qr_group_session_enabled, true)
     );
     const linesHtml = (r.items || []).map((it) => {
-      const itemLabel = ITEM_STAGE_LABEL[it.status] || (it.status === "pending_approval" ? "Chờ xác nhận" : it.status);
+      const itemLabel = trStatus(it.status);
       const editable = canEditShared && (it.status === "pending" || it.status === "pending_approval");
       const guestTag = it.guest_label ? `<em class="ov-w7-guest-tag">${esc(it.guest_label)}</em>` : "";
       const qtyCtrl = editable
-        ? `<span class="ov-w7-qty-btns"><button type="button" data-shared-qty-id="${esc(it.id)}" data-shared-delta="-1" aria-label="Bớt 1">−</button><button type="button" data-shared-qty-id="${esc(it.id)}" data-shared-delta="1" aria-label="Thêm 1">+</button></span>`
+        ? `<span class="ov-w7-qty-btns"><button type="button" data-shared-qty-id="${esc(it.id)}" data-shared-delta="-1" aria-label="-1">−</button><button type="button" data-shared-qty-id="${esc(it.id)}" data-shared-delta="1" aria-label="+1">+</button></span>`
         : "";
       const mods = Array.isArray(it.modifiers) && it.modifiers.length
-        ? M.formatNoteWithModifiers(it.modifiers, it.custom_note)
+        ? trFormatModSummary(it.modifiers, it.custom_note)
         : (it.note && it.note !== r.round_note ? it.note : "");
+      const dishDisp = it.item_id ? trMenu({ id: it.item_id, name: it.dish_name }, "name") : it.dish_name;
       return `<li class="rc-item${it.status === "cancelled" ? " is-cancelled" : ""}">
         <div class="rc-item-row">
-          <span>${Number(it.qty)}× ${esc(it.dish_name)}${guestTag}${qtyCtrl}</span>
+          <span>${Number(it.qty)}× ${esc(dishDisp)}${guestTag}${qtyCtrl}</span>
           <small>${esc(itemLabel)}</small>
         </div>
         ${mods ? `<div class="rc-item-mods">↳ ${esc(mods)}</div>` : ""}
@@ -2059,10 +2469,10 @@ function renderRounds() {
     const noteStr = r.round_note || "";
     return `
       <div class="round-card" data-round="${r.round_no}">
-        <div class="rc-head"><b>Lượt ${r.round_no}</b><span>${esc(fmtIsoClock(r.ordered_at))}</span><em class="st ${stageCls}">${esc(stageText)}</em></div>
+        <div class="rc-head"><b>#${r.round_no}</b><span>${esc(fmtIsoClock(r.ordered_at))}</span><em class="st ${stageCls}">${esc(stageText)}</em></div>
         <div class="rc-steps">${STATUS.map((_, i) => `<i class="${!allCancelled && i <= stage ? "on" : ""}"></i>`).join("")}</div>
         <ul class="rc-items">${linesHtml}</ul>
-        ${noteStr ? `<p class="rc-note">Ghi chú lượt: ${esc(noteStr)}</p>` : ""}
+        ${noteStr ? `<p class="rc-note">${esc(noteStr)}</p>` : ""}
       </div>`;
   }).join("");
   $("#ov-bill").textContent = vnd(billTotal());
@@ -2070,10 +2480,13 @@ function renderRounds() {
 
 let sendingOrder = false;
 $("#ov-send").onclick = async () => {
-  if (!table) { showPicker(); return; }
+  if (!table || (isBackendMode && !isOpenDemoMode() && guestGateState !== "active")) {
+    showQrGate();
+    return;
+  }
   if (!orderCart.size || sendingOrder) return;
   if (typeof isPanicLockdownActive === "function" && isPanicLockdownActive()) {
-    toast(publicSettings.panic_lockdown_message || "Nhà hàng tạm ngưng nhận đơn QR trực tuyến.");
+    toast(publicSettings.panic_lockdown_message || tr("order.lockdown.msg", null, "Nhà hàng tạm ngưng nhận đơn QR trực tuyến."));
     return;
   }
 
@@ -2089,7 +2502,7 @@ $("#ov-send").onclick = async () => {
         name: it?.name || e.itemId,
         qty: e.qty,
         unitPrice: (it?.price || 0) + M.calcExtraPrice(e.modifiers),
-        modSummary: M.formatNoteWithModifiers(e.modifiers, e.customNote),
+        modSummary: trFormatModSummary(e.modifiers, e.customNote),
       };
     });
     const r = { no: offlineRounds.length + 1, items: itemsSnap, note: noteVal, time: `${pad2(now.getHours())}:${pad2(now.getMinutes())}`, status: 0 };
@@ -2098,7 +2511,7 @@ $("#ov-send").onclick = async () => {
     $("#ov-note").value = "";
     renderOrder();
     renderRounds();
-    toast(`Đã gửi bếp lượt ${r.no} cho bàn ${table}`);
+    toast(`${tr("order.cart.send_kitchen", null, "Đã gửi bếp")} #${r.no} · ${tr("order.table_prefix", { code: table }, `Bàn ${table}`)}`);
     return;
   }
 
@@ -2157,8 +2570,8 @@ $("#ov-send").onclick = async () => {
     renderRounds();
     toast(
       isPendingApproval
-        ? "Đơn đã gửi — nhân viên đang xác nhận cho bàn của bạn"
-        : `Đã gửi bếp lượt ${roundNo} cho bàn ${table}`
+        ? tr("order.status.pending_approval", null, "Đơn đã gửi — nhân viên đang xác nhận cho bàn của bạn")
+        : `${tr("order.cart.send_kitchen", null, "Đã gửi bếp")} #${roundNo} · ${tr("order.table_prefix", { code: table }, `Bàn ${table}`)}`
     );
   } catch (err) {
     sendingOrder = false;
@@ -2179,20 +2592,18 @@ $("#ov-send").onclick = async () => {
     } else if (err.status === 404 && err.code === "TABLE_NOT_FOUND") {
       sfActiveOrderIdem = { sig: "", key: "" };
       clearBoundTable();
-      showPicker();
+      showQrGate();
     }
     renderOrder();
-    let msg = err.message || "Không thể gửi đơn tới bếp";
+    let msg = err.message || tr("err.NETWORK", null, "Không thể gửi đơn tới bếp");
     if (err.status === 0) {
-      msg = "Mất mạng — đơn đã được lưu chờ gửi lại (giữ nguyên mã chống trùng).";
+      msg = tr("order.net.offline", null, "Mất mạng — đơn đã được lưu chờ gửi lại.");
     } else if (err.code === "SERVICE_LOCKDOWN") {
-      msg = err.message || "Nhà hàng tạm ngưng nhận đơn QR trực tuyến — quý khách vui lòng gọi nhân viên.";
-    } else if (err.code === "INVALID_QR_TOKEN") {
-      msg = "Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn.";
-    } else if (err.status === 429) {
-      msg = "Bạn thao tác quá nhanh — vui lòng đợi ít giây rồi thử lại.";
-    } else if (err.code === "ORDER_LIMIT_EXCEEDED") {
-      msg = err.message || "Đơn vượt quá giới hạn số món cho mỗi lượt gọi QR — vui lòng liên hệ nhân viên.";
+      msg = err.message || tr("order.lockdown.msg", null, "Nhà hàng tạm ngưng nhận đơn QR trực tuyến.");
+    } else if (err.code === "GUEST_SESSION_EXPIRED" || err.code === "GUEST_SESSION_REVOKED") {
+      msg = trError("GUEST_SESSION_EXPIRED", err.message);
+    } else if (err.code === "INVALID_QR_TOKEN" || err.code === "QR_TOKEN_EXPIRED") {
+      msg = trError(err.code, tr("order.qr_gate.invalid", null, "Mã QR bàn không hợp lệ — vui lòng quét lại mã QR tại bàn."));
     }
     toast(msg);
   }
@@ -2200,13 +2611,16 @@ $("#ov-send").onclick = async () => {
 
 let alertCooldown = 0;
 async function sendTableAlert(type, customMessage = "") {
-  if (!table) { showPicker(); return; }
+  if (!table || (isBackendMode && !isOpenDemoMode() && guestGateState !== "active")) {
+    showQrGate();
+    return;
+  }
   const cleanMsg = String(customMessage || "").trim();
   if (!isBackendMode) {
     if (type === "call_waiter") {
-      toast(cleanMsg ? `Đã gửi yêu cầu bàn ${table}: ${cleanMsg}` : `Đã báo nhân viên tới bàn ${table}`);
+      toast(`${tr("order.rounds.call_staff", null, "Đã báo nhân viên")} (${tr("order.table_prefix", { code: table }, `Bàn ${table}`)})`);
     } else {
-      toast(offlineRounds.length ? `Yêu cầu thanh toán ${vnd(billTotal())} — nhân viên sẽ mang hoá đơn tới` : "Bàn chưa gọi món nào");
+      toast(offlineRounds.length ? `${tr("order.rounds.request_bill", null, "Yêu cầu thanh toán")}: ${vnd(billTotal())}` : tr("order.rounds.empty", null, "Bàn chưa gọi món nào"));
     }
     return;
   }
@@ -2222,28 +2636,32 @@ async function sendTableAlert(type, customMessage = "") {
       body: alertBody,
     });
     if (type === "call_waiter") {
-      toast(cleanMsg ? `Đã báo phục vụ (Bàn ${table}): ${cleanMsg}` : `Đã báo nhân viên tới bàn ${table}`);
+      toast(`${tr("order.rounds.call_staff", null, "Đã báo phục vụ")} (${tr("order.table_prefix", { code: table }, `Bàn ${table}`)})`);
     } else {
-      toast(`Yêu cầu thanh toán ${vnd(billTotal())} — nhân viên sẽ mang hoá đơn tới`);
+      toast(`${tr("order.rounds.request_bill", null, "Yêu cầu thanh toán")}: ${vnd(billTotal())}`);
     }
   } catch (err) {
-    let msg = err.message || "Không thể gửi yêu cầu lúc này";
-    if (err.code === "INVALID_QR_TOKEN") {
-      msg = "Mã QR bàn không hợp lệ hoặc đã được cấp mới — vui lòng quét lại mã QR tại bàn.";
-    } else if (err.status === 429) {
-      msg = "Bạn gửi yêu cầu quá nhanh — vui lòng đợi ít giây.";
-    }
-    toast(msg);
+    toast(trError(err.code, err.message || tr("err.NETWORK", null, "Không thể gửi yêu cầu lúc này")));
   }
 }
 
 function openServiceDialog() {
-  if (!table) { showPicker(); return; }
+  if (!table || (isBackendMode && !isOpenDemoMode() && guestGateState !== "active")) {
+    showQrGate();
+    return;
+  }
   if (!serviceSheet) {
     sendTableAlert("call_waiter");
     return;
   }
-  if ($("#sv-table-label")) $("#sv-table-label").textContent = `· Bàn ${table}`;
+  const eyeEl = $("#sv-eyebrow");
+  if (eyeEl) {
+    const tpl = tr("service.eyebrow", { table: "__TBL__" }, "Hỗ trợ tại bàn __TBL__");
+    const parts = tpl.split("__TBL__");
+    eyeEl.innerHTML = `${esc(parts[0] || "")}<span id="sv-table-label">${esc(table)}</span>${esc(parts[1] || "")}`;
+  } else if ($("#sv-table-label")) {
+    $("#sv-table-label").textContent = `· ${table}`;
+  }
   if ($("#sv-custom-input")) $("#sv-custom-input").value = "";
   if (!serviceSheet.open) serviceSheet.showModal();
   if (!reduced) {
@@ -2293,7 +2711,7 @@ $("#ov-bar-hist")?.addEventListener("click", () => openCartDrawer("history"));
 $("#ov-bar-open").onclick = () => openCartDrawer(orderCartCount() === 0 && currentRoundsCount() > 0 ? "history" : "cart");
 $("#ov-cart-close").onclick = () => $("#ov-cart").classList.remove("open");
 
-// table picker (#table-1..#table-24 for numeric codes, #table-VIP-1 for custom codes)
+// table picker helper (strictly hidden & empty in RSA+AES-256 mode; only populated in legacy open_demo mode)
 function tableBtnId(code) {
   const s = String(code).trim();
   return /^\d+$/.test(s) ? `table-${parseInt(s, 10)}` : `table-${s}`;
@@ -2301,6 +2719,13 @@ function tableBtnId(code) {
 
 function buildTables() {
   const wrap = $("#ov-tables");
+  if (!wrap) return;
+  if (!isOpenDemoMode()) {
+    wrap.innerHTML = "";
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
   wrap.innerHTML = "";
   liveTables.forEach((t) => {
     const b = document.createElement("button");
@@ -2329,15 +2754,552 @@ function resolveTableCode(raw) {
   return null;
 }
 
+function updateTableChipDisplay() {
+  const prefEl = $("#ov-table-prefix");
+  const noEl = $("#ov-table-no");
+  const sufEl = $("#ov-table-suffix");
+  const pBadge = $("#ov-party-badge");
+  const pCnt = $("#ov-party-count");
+  const code = table || "—";
+  const tpl = tr("order.table_prefix", { code: "__CODE__" }, "Bàn __CODE__");
+  const parts = tpl.split("__CODE__");
+  const prefix = parts[0] || "";
+  const suffix = parts.length > 1 ? parts.slice(1).join("") : "";
+  if (prefEl) {
+    prefEl.textContent = prefix;
+    prefEl.hidden = !prefix;
+  }
+  if (noEl) noEl.textContent = code;
+  if (sufEl) {
+    sufEl.textContent = suffix;
+    sufEl.hidden = !suffix;
+  }
+  const partySize = Number(activeGuestSession?.partySize || groupSession?.party_size || 0);
+  if (pBadge && pCnt) {
+    pBadge.hidden = !(table && partySize > 0);
+    pCnt.textContent = String(partySize || 0);
+  }
+}
+
 function clearBoundTable() {
   table = null;
   activeOrder = null;
   store.set("hv-table", "");
-  $("#ov-table-no").textContent = "—";
+  updateTableChipDisplay();
   $$("#ov-tables .chip").forEach((c) => c.classList.remove("on"));
   renderOrder();
   renderRounds();
 }
+
+function setOrderingLocked(locked) {
+  view.classList.toggle("is-locked", Boolean(locked));
+  const ids = [
+    "#ov-send", "#ov-bar-open", "#ov-bar-pay", "#ov-bar-hist",
+    "#ov-pay-qr-open", "#ov-call", "#ov-pay",
+    "#ov-quick-call", "#ov-quick-history", "#ov-quick-cart",
+  ];
+  for (const sel of ids) {
+    const el = $(sel);
+    if (el) el.disabled = Boolean(locked) || (sel === "#ov-send" && orderCartCount() === 0);
+  }
+}
+
+function showQrGate({ errorMsg = "" } = {}) {
+  guestGateState = "qr_gate";
+  lastQrGateError = String(errorMsg || "").trim();
+  const picker = $("#ov-picker");
+  const expEl = $("#ov-session-expired");
+  if (expEl) expEl.hidden = true;
+  if ($("#group-join-sheet")?.open) {
+    try { $("#group-join-sheet").close(); } catch {}
+  }
+  setOrderingLocked(true);
+  buildTables();
+  const errEl = $("#ov-qr-gate-err");
+  if (errEl) {
+    errEl.hidden = !lastQrGateError;
+    errEl.textContent = lastQrGateError;
+  }
+  if (picker) picker.hidden = false;
+  mountLangSwitcher($("#qr-gate-lang-switcher"), { theme: "dark" });
+}
+
+function hideQrGate() {
+  lastQrGateError = "";
+  const picker = $("#ov-picker");
+  if (picker) picker.hidden = true;
+  const errEl = $("#ov-qr-gate-err");
+  if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+}
+
+function showExpiredLockScreen() {
+  guestGateState = "expired";
+  hideQrGate();
+  const expEl = $("#ov-session-expired");
+  if (expEl) expEl.hidden = false;
+  mountLangSwitcher($("#ov-exp-lang-switcher"), { theme: "dark" });
+}
+
+function showPicker() { showQrGate(); }
+
+/* ---------------- 3-Hour Live Guest Countdown & 3-Trigger Hard Disconnect ---------------- */
+function formatRemainingTime(remSec) {
+  const s = Math.max(0, Math.floor(Number(remSec) || 0));
+  if (s < 300) {
+    const m = Math.floor(s / 60);
+    const sec = s % 60;
+    return `${pad2(m)}:${pad2(sec)}`;
+  }
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return `${pad2(h)}:${pad2(m)}`;
+}
+
+function stopGuestSessionTimer() {
+  if (guestTimerInterval) {
+    clearInterval(guestTimerInterval);
+    guestTimerInterval = null;
+  }
+  guestTimerFast = false;
+  const chip = $("#ov-session-timer");
+  if (chip) {
+    chip.hidden = true;
+    chip.classList.remove("is-warning", "is-urgent");
+  }
+  if (typeof syncOvTop === "function") syncOvTop();
+}
+
+function renderGuestCountdownChip() {
+  const chip = $("#ov-session-timer");
+  const txt = $("#ov-session-countdown");
+  if (!chip || !txt || !activeGuestSession || !activeGuestSession.expiresAtMs) {
+    if (chip) chip.hidden = true;
+    return;
+  }
+  const remMs = activeGuestSession.expiresAtMs - Date.now();
+  const remSec = Math.max(0, Math.ceil(remMs / 1000));
+  const formatted = formatRemainingTime(remSec);
+  txt.textContent = tr("order.session.remaining", { time: formatted }, `Phiên bàn: còn ${formatted}`);
+  chip.hidden = false;
+  const isUrgent = remSec <= 300;
+  const isWarning = !isUrgent && remSec <= 900;
+  chip.classList.toggle("is-urgent", isUrgent);
+  chip.classList.toggle("is-warning", isWarning);
+  if ((isWarning || isUrgent) && !guestWarned15m) {
+    guestWarned15m = true;
+    toast(tr("order.session.expiring_soon", { mins: Math.max(1, Math.ceil(remSec / 60)) }, `Phiên gọi món sắp hết hạn sau ${Math.max(1, Math.ceil(remSec / 60))} phút`));
+  }
+  if (typeof syncOvTop === "function") syncOvTop();
+
+  // Switch to 1s tick when under 5 minutes (matching MM:SS format threshold)
+  if (remSec <= 300 && !guestTimerFast && guestTimerInterval) {
+    clearInterval(guestTimerInterval);
+    guestTimerFast = true;
+    guestTimerInterval = setInterval(tickGuestCountdown, 1000);
+  }
+}
+
+async function tickGuestCountdown() {
+  if (!activeGuestSession || !activeGuestSession.expiresAtMs) {
+    stopGuestSessionTimer();
+    return;
+  }
+  const remMs = activeGuestSession.expiresAtMs - Date.now();
+  if (remMs > 0) {
+    renderGuestCountdownChip();
+    return;
+  }
+  // Trigger 1: countdown reached 0 -> verify with server to guard against client clock drift
+  stopGuestSessionTimer();
+  if (!isBackendMode) {
+    handleGuestSessionExpired({ reason: "GUEST_SESSION_EXPIRED", source: "countdown" });
+    return;
+  }
+  try {
+    const check = await apiJson("/api/qr/my-session", { skipExpiryHandler: true });
+    if (check && check.ok && Number(check.remaining_sec) > 2) {
+      startGuestSessionTimer(check.expires_at, check.remaining_sec);
+      return;
+    }
+  } catch {}
+  handleGuestSessionExpired({ reason: "GUEST_SESSION_EXPIRED", source: "countdown" });
+}
+
+function startGuestSessionTimer(expiresAtIso, remainingSec) {
+  stopGuestSessionTimer();
+  const remNum = Number(remainingSec);
+  const expiresAtMs = Number.isFinite(remNum) && remNum > 0
+    ? Date.now() + remNum * 1000
+    : Date.parse(expiresAtIso || "");
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+    handleGuestSessionExpired({ reason: "GUEST_SESSION_EXPIRED", source: "timer_init" });
+    return;
+  }
+  if (activeGuestSession) {
+    activeGuestSession.expiresAt = expiresAtIso || new Date(expiresAtMs).toISOString();
+    activeGuestSession.expiresAtMs = expiresAtMs;
+  }
+  renderGuestCountdownChip();
+  const remSec = Math.ceil((expiresAtMs - Date.now()) / 1000);
+  guestTimerFast = remSec <= 300;
+  guestTimerInterval = setInterval(tickGuestCountdown, guestTimerFast ? 1000 : 15000);
+}
+
+function handleGuestSessionExpired({ reason = "GUEST_SESSION_EXPIRED", source = "", force = false } = {}) {
+  if (guestGateState === "expired" && !force) {
+    if (isOrderRoute()) showExpiredLockScreen();
+    return;
+  }
+  stopGuestSessionTimer();
+  if (payPollTimer) { clearInterval(payPollTimer); payPollTimer = null; }
+  if (wsRetryTimer) { clearTimeout(wsRetryTimer); wsRetryTimer = null; }
+
+  wsGuestStopped = true;
+  if (wsInstance) {
+    try { wsInstance.close(1000, "guest_expired"); } catch {}
+    wsInstance = null;
+  }
+
+  if (table) clearGuestToken(table);
+  activeGuestSession = null;
+  pendingQrVerify = null;
+  clearGuestSessionMeta();
+  activeOrder = null;
+  groupSession = null;
+  orderCart.clear();
+  sfActiveOrderIdem = { sig: "", key: "" };
+  clearBoundTable();
+
+  ["#dish-sheet", "#service-sheet", "#pay-sheet", "#group-join-sheet", "#table-info-sheet"].forEach((sel) => {
+    const dlg = $(sel);
+    if (dlg && dlg.open) {
+      try { dlg.close(); } catch {}
+    }
+  });
+  $("#ov-cart")?.classList.remove("open");
+
+  setOrderingLocked(true);
+  renderGroupStrip();
+  renderOrder();
+  renderRounds();
+
+  if (isOrderRoute()) {
+    showExpiredLockScreen();
+  } else {
+    guestGateState = "expired";
+  }
+}
+
+/* ---------------- Mandatory Table QR Verification & Non-Dismissible Guest-Count-First ---------------- */
+function setPartySizeSelection(val) {
+  const maxAllowed = 30;
+  const clamped = Math.min(maxAllowed, Math.max(1, Math.round(Number(val) || 2)));
+  const inp = $("#gj-party-input");
+  if (inp) {
+    inp.max = String(maxAllowed);
+    inp.value = String(clamped);
+  }
+  $$("#gj-party-chips .ov-pchip").forEach((b) => {
+    const on = Number(b.getAttribute("data-party-size")) === clamped;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  const errEl = $("#gj-party-err");
+  if (errEl) errEl.hidden = true;
+}
+
+function renderGuestPartySheet() {
+  const p = pendingQrVerify;
+  const tagEl = $("#gj-table-tag");
+  if (tagEl && p) {
+    const tblTxt = tr("order.table_prefix", { code: p.tableCode }, `Bàn ${p.tableCode}`);
+    const zoneTxt = p.zone ? ` · ${trZone(p.zone)}` : "";
+    tagEl.textContent = `${tblTxt}${zoneTxt}`;
+  }
+  const titleEl = $("#gj-title");
+  if (titleEl) titleEl.textContent = tr("order.party.title", null, "Bàn bạn có mấy người?");
+  const subEl = $("#gj-sub");
+  if (subEl) subEl.textContent = tr("order.party.sub", null, "Vui lòng chọn số lượng khách tại bàn trước khi vào thực đơn gọi món.");
+  const submitEl = $("#btn-confirm-party");
+  if (submitEl) submitEl.textContent = tr("order.party.submit", null, "Vào bàn gọi món");
+}
+
+function openGuestPartySheet() {
+  const dlg = $("#group-join-sheet");
+  if (!dlg || !pendingQrVerify || !isOrderRoute() || view.hidden) return;
+  guestGateState = "party_size";
+  hideQrGate();
+  const expEl = $("#ov-session-expired");
+  if (expEl) expEl.hidden = true;
+  setOrderingLocked(true);
+
+  if ($("#gj-party-wrap")) $("#gj-party-wrap").hidden = false;
+  if ($("#gj-full-notice")) $("#gj-full-notice").hidden = true;
+  if ($("#gj-form-fields")) $("#gj-form-fields").hidden = false;
+  if ($("#gj-party-err")) $("#gj-party-err").hidden = true;
+
+  const initParty = Number(pendingQrVerify.partySize) >= 1 ? Number(pendingQrVerify.partySize) : 2;
+  setPartySizeSelection(initParty);
+  if ($("#gj-name-input")) $("#gj-name-input").value = "";
+  renderGuestPartySheet();
+  mountLangSwitcher($("#gj-lang-switcher"), { theme: "dark" });
+  if (!dlg.open) dlg.showModal();
+}
+
+async function verifyScannedTableQr(rawToken, { expectedBan = null, throwOnError = false, isStale = null } = {}) {
+  const stale = () => (typeof isStale === "function" && isStale()) || !isOrderRoute() || view.hidden;
+  const tok = String(rawToken || "").trim();
+  if (!tok) {
+    if (stale()) return false;
+    const msg = tr("order.qr_gate.invalid", null, "Mã QR không hợp lệ hoặc đã hết hiệu lực.");
+    if (throwOnError) throw new Error(msg);
+    showQrGate({ errorMsg: msg });
+    return false;
+  }
+  if (!isBackendMode) {
+    if (stale()) return false;
+    const code = resolveTableCode(expectedBan) || "01";
+    const tRow = liveTables.find((t) => String(t.code) === String(code)) || liveTables[0];
+    pendingQrVerify = {
+      qrToken: tok,
+      tableCode: tRow.code,
+      tableName: tRow.name,
+      zone: tRow.zone,
+      seats: tRow.seats || 4,
+      hasActiveSession: false,
+      partySize: 2,
+    };
+    openGuestPartySheet();
+    return true;
+  }
+  try {
+    const res = await apiJson("/api/qr/verify", {
+      method: "POST",
+      body: { qr_token: tok },
+      skipExpiryHandler: true,
+    });
+    if (stale()) return false;
+    if (!res || !res.valid || !res.table_code) {
+      const msg = tr("order.qr_gate.invalid", null, "Mã QR không hợp lệ hoặc đã hết hiệu lực.");
+      if (throwOnError) throw new Error(msg);
+      showQrGate({ errorMsg: msg });
+      return false;
+    }
+    pendingQrVerify = {
+      qrToken: tok,
+      tableCode: res.table_code,
+      tableName: res.table_name || `Bàn ${res.table_code}`,
+      zone: res.zone || "",
+      seats: Number(res.seats) || 4,
+      hasActiveSession: Boolean(res.has_active_session),
+      partySize: Number(res.party_size) || 0,
+      expSec: Number(res.exp_sec) || 0,
+    };
+    openGuestPartySheet();
+    return true;
+  } catch (err) {
+    if (stale()) return false;
+    const msg = trError(err?.code, err?.message || tr("order.qr_gate.invalid", null, "Mã QR không hợp lệ hoặc đã hết hiệu lực."));
+    if (throwOnError) {
+      lastQrGateError = msg;
+      throw new Error(msg);
+    }
+    showQrGate({ errorMsg: msg });
+    return false;
+  }
+}
+
+async function activateGuestSession(resp, { reconnectWs = true } = {}) {
+  const sess = resp?.session || {};
+  const tbl = resp?.table || {};
+  const code = resolveTableCode(sess.table_code || tbl.code) || sess.table_code || tbl.code;
+  if (!code) {
+    showQrGate();
+    return;
+  }
+  guestGateState = "active";
+  guestCheckedOutCleanly = false;
+  guestWarned15m = false;
+  pendingQrVerify = null;
+
+  const ttlSec = Number(resp?.ttl_sec || publicSettings.qr_guest_session_ttl_sec || 10800);
+  const remSec = Number(resp?.remaining_sec);
+  const expiresAtIso = resp?.expires_at || sess.expires_at || new Date(Date.now() + ttlSec * 1000).toISOString();
+  const expiresAtMs = Number.isFinite(remSec) && remSec > 0
+    ? Date.now() + remSec * 1000
+    : Date.parse(expiresAtIso);
+
+  activeGuestSession = {
+    tableCode: code,
+    tableName: tbl.name || `Bàn ${code}`,
+    zone: tbl.zone || "",
+    seats: Number(tbl.seats) || 4,
+    partySize: Number(sess.party_size || tbl.guest_count || 2),
+    guestName: sess.guest_name || "",
+    expiresAt: expiresAtIso,
+    expiresAtMs,
+    ttlSec,
+    fallbackToken: resp?.guest_session_token || resp?.token || activeGuestSession?.fallbackToken || "",
+  };
+  saveGuestSessionMeta(activeGuestSession);
+
+  hideQrGate();
+  const expEl = $("#ov-session-expired");
+  if (expEl) expEl.hidden = true;
+  if ($("#group-join-sheet")?.open) {
+    try { $("#group-join-sheet").close(); } catch {}
+  }
+
+  table = code;
+  store.set("hv-table", code);
+  setOrderingLocked(false);
+  updateTableChipDisplay();
+
+  if (resp?.order) {
+    activeOrder = resp.order.status === "open" ? resp.order : null;
+  }
+  renderGrid();
+  renderOrder();
+  renderRounds();
+
+  startGuestSessionTimer(expiresAtIso, Number.isFinite(remSec) && remSec > 0 ? remSec : undefined);
+
+  if (reconnectWs && typeof wsReconnectFn === "function") {
+    wsReconnectFn();
+  }
+  if (isBackendMode) {
+    await loadTableSession(code);
+    if (typeof loadGroupSession === "function") {
+      loadGroupSession(code, { promptJoin: false });
+    }
+  }
+}
+
+async function submitGuestEnter() {
+  if (guestEnterBusy) return;
+  if (!pendingQrVerify) {
+    // Fallback if opened while seated for legacy group join
+    if (table && isOpenDemoMode()) return submitGroupJoin();
+    return;
+  }
+  const errEl = $("#gj-party-err");
+  const check = validatePartySize($("#gj-party-input")?.value);
+  if (!check.ok) {
+    if (errEl) { errEl.textContent = check.error; errEl.hidden = false; }
+    toast(check.error);
+    return;
+  }
+  if (errEl) errEl.hidden = true;
+  const guestName = ($("#gj-name-input")?.value || "").trim().slice(0, 32);
+
+  guestEnterBusy = true;
+  const btn = $("#btn-confirm-party");
+  if (btn) btn.disabled = true;
+
+  try {
+    if (!isBackendMode) {
+      const ttlSec = Number(publicSettings.qr_guest_session_ttl_sec || 10800);
+      const expIso = new Date(Date.now() + ttlSec * 1000).toISOString();
+      await activateGuestSession({
+        session: {
+          table_code: pendingQrVerify.tableCode,
+          party_size: Number(check.value),
+          guest_name: guestName || "Khách",
+          expires_at: expIso,
+        },
+        table: {
+          code: pendingQrVerify.tableCode,
+          name: pendingQrVerify.tableName,
+          zone: pendingQrVerify.zone,
+          seats: pendingQrVerify.seats,
+        },
+        expires_at: expIso,
+        ttl_sec: ttlSec,
+        remaining_sec: ttlSec,
+      }, { reconnectWs: false });
+      return;
+    }
+
+    const resp = await apiJson("/api/qr/enter", {
+      method: "POST",
+      body: {
+        qr_token: pendingQrVerify.qrToken,
+        table_code: pendingQrVerify.tableCode,
+        party_size: Number(check.value),
+        guest_name: guestName,
+        _hp: "",
+      },
+      skipExpiryHandler: true,
+    });
+    if (resp?.guest_session_token) saveGuestToken(pendingQrVerify.tableCode, resp.guest_session_token);
+    await activateGuestSession(resp, { reconnectWs: true });
+  } catch (err) {
+    const code = err?.code || "";
+    const msg = trError(code, err?.message || tr("err.NETWORK", null, "Không thể xác nhận vào bàn."));
+    if (code === "INVALID_QR_TOKEN" || code === "QR_TOKEN_EXPIRED" || code === "TABLE_NOT_FOUND") {
+      pendingQrVerify = null;
+      if ($("#group-join-sheet")?.open) {
+        try { $("#group-join-sheet").close(); } catch {}
+      }
+      showQrGate({ errorMsg: msg });
+    } else {
+      if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+      toast(msg);
+    }
+  } finally {
+    guestEnterBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function openTableQrScanner() {
+  const scanner = await ensureQrScannerLib();
+  if (!scanner) {
+    toast(tr("err.NETWORK", null, "Không tải được trình quét mã QR."));
+    return;
+  }
+  scanner.open({
+    purpose: "table",
+    title: tr("scanner.title_table", null, "Quét mã QR bàn ăn"),
+    subtitle: tr("scanner.subtitle_table", null, "Hướng camera vào mã QR đặt trên bàn ăn của bạn"),
+    onScan: async (parsed) => {
+      const tok = typeof parsed === "string" ? parsed : (parsed?.token || parsed?.raw || "");
+      const tCode = typeof parsed === "object" && parsed ? (parsed.tableCode || null) : null;
+      return verifyScannedTableQr(tok, {
+        expectedBan: tCode,
+        throwOnError: true,
+      });
+    },
+  });
+}
+
+function openTableInfoSheet() {
+  if (!table || guestGateState !== "active") {
+    openTableQrScanner();
+    return;
+  }
+  const dlg = $("#table-info-sheet");
+  if (!dlg) {
+    openTableQrScanner();
+    return;
+  }
+  const titleEl = $("#ti-title");
+  if (titleEl) titleEl.textContent = tr("order.table_prefix", { code: table }, `Bàn ${table}`);
+  const metaEl = $("#ti-meta");
+  if (metaEl) {
+    const parts = [];
+    if (activeGuestSession?.zone) parts.push(trZone(activeGuestSession.zone));
+    if (activeGuestSession?.partySize) parts.push(`${activeGuestSession.partySize} ${tr("sf.book.guests", null, "khách")}`);
+    if (activeGuestSession?.expiresAtMs) {
+      const remSec = Math.max(0, Math.ceil((activeGuestSession.expiresAtMs - Date.now()) / 1000));
+      parts.push(tr("order.session.remaining", { time: formatRemainingTime(remSec) }, `Còn ${formatRemainingTime(remSec)}`));
+    }
+    metaEl.textContent = parts.join(" · ");
+  }
+  if (!dlg.open) dlg.showModal();
+}
+
+$("#ov-table").onclick = openTableInfoSheet;
 
 let sessionReqSeq = 0;
 async function loadTableSession(code) {
@@ -2345,14 +3307,14 @@ async function loadTableSession(code) {
   const seq = ++sessionReqSeq;
   try {
     const qrTok = typeof getActiveQrToken === "function" ? getActiveQrToken(code) : "";
-    const qs = qrTok ? `?t=${encodeURIComponent(qrTok)}` : "";
+    const qs = qrTok && !activeGuestSession ? `?t=${encodeURIComponent(qrTok)}` : "";
     const sess = await apiJson(`/api/tables/${encodeURIComponent(code)}/session${qs}`);
     if (seq !== sessionReqSeq) return;
     table = sess.table.code;
     store.set("hv-table", table);
-    $("#ov-table-no").textContent = table;
+    updateTableChipDisplay();
     $$("#ov-tables .chip").forEach((c) => c.classList.toggle("on", c.dataset.code === table));
-    $("#ov-picker").hidden = true;
+    hideQrGate();
     activeOrder = sess.order && sess.order.status === "open" ? sess.order : null;
     renderOrder();
     renderRounds();
@@ -2360,7 +3322,7 @@ async function loadTableSession(code) {
     if (seq !== sessionReqSeq) return;
     if (err.status === 404) {
       clearBoundTable();
-      showPicker();
+      showQrGate();
     }
   }
 }
@@ -2369,32 +3331,30 @@ async function selectTable(code, { announce = false } = {}) {
   const resolved = resolveTableCode(code);
   if (!resolved) {
     clearBoundTable();
-    showPicker();
+    showQrGate();
     return;
   }
   table = resolved;
   store.set("hv-table", resolved);
-  $("#ov-table-no").textContent = resolved;
+  updateTableChipDisplay();
   $$("#ov-tables .chip").forEach((c) => c.classList.toggle("on", c.dataset.code === resolved));
-  $("#ov-picker").hidden = true;
-  if (announce) toast(`Bàn ${resolved} — chúc bạn ngon miệng!`);
+  hideQrGate();
+  setOrderingLocked(false);
+  if (announce) toast(`${tr("order.table_prefix", { code: resolved }, `Bàn ${resolved}`)} ✓`);
   if (isBackendMode) {
     await loadTableSession(resolved);
     if (bootstrapDone && typeof loadGroupSession === "function") {
-      loadGroupSession(resolved, { promptJoin: true });
+      loadGroupSession(resolved, { promptJoin: false });
     }
   }
 }
 
-function showPicker() { $("#ov-picker").hidden = false; }
-$("#ov-table").onclick = showPicker;
-$("#ov-picker").addEventListener("click", (e) => { if (e.target.id === "ov-picker" && table) $("#ov-picker").hidden = true; });
-
 function readUrlBan() {
-  if (location.hash.startsWith("#goi-mon")) {
+  if (location.hash.startsWith("#goi-mon") || location.hash.startsWith("#order")) {
     const qIdx = location.hash.indexOf("?");
     if (qIdx >= 0) {
-      const hb = new URLSearchParams(location.hash.slice(qIdx)).get("ban");
+      const hp = new URLSearchParams(location.hash.slice(qIdx));
+      const hb = hp.get("ban") || hp.get("table");
       if (hb !== null && hb.trim() !== "") return hb.trim();
     }
   }
@@ -2410,12 +3370,12 @@ function readUrlQrToken() {
   if (location.hash && location.hash.includes("?")) {
     const qIdx = location.hash.indexOf("?");
     const hp = new URLSearchParams(location.hash.slice(qIdx));
-    const ht = hp.get("t") || hp.get("token");
+    const ht = hp.get("e") || hp.get("q") || hp.get("t") || hp.get("token");
     if (ht && ht.trim()) return ht.trim();
   }
   if (location.search) {
     const sp = new URLSearchParams(location.search);
-    const st = sp.get("t") || sp.get("token");
+    const st = sp.get("e") || sp.get("q") || sp.get("t") || sp.get("token");
     if (st && st.trim()) return st.trim();
   }
   return "";
@@ -2427,12 +3387,12 @@ function stripUrlQrToken() {
     let newSearch = location.search;
     if (location.search) {
       const sp = new URLSearchParams(location.search);
-      if (sp.has("t") || sp.has("token")) {
-        sp.delete("t");
-        sp.delete("token");
+      for (const k of ["e", "q", "t", "token"]) {
+        if (sp.has(k)) { sp.delete(k); changed = true; }
+      }
+      if (changed) {
         const qs = sp.toString();
         newSearch = qs ? `?${qs}` : "";
-        changed = true;
       }
     }
     let newHash = location.hash;
@@ -2440,9 +3400,11 @@ function stripUrlQrToken() {
       const qIdx = location.hash.indexOf("?");
       const base = location.hash.slice(0, qIdx);
       const hp = new URLSearchParams(location.hash.slice(qIdx));
-      if (hp.has("t") || hp.has("token")) {
-        hp.delete("t");
-        hp.delete("token");
+      let hashChanged = false;
+      for (const k of ["e", "q", "t", "token"]) {
+        if (hp.has(k)) { hp.delete(k); hashChanged = true; }
+      }
+      if (hashChanged) {
         const hqs = hp.toString();
         newHash = hqs ? `${base}?${hqs}` : base;
         changed = true;
@@ -2474,61 +3436,191 @@ function isOrderRoute() {
   return p === "/order" || location.hash.startsWith("#goi-mon") || location.hash.startsWith("#order");
 }
 
+let _mySessionInflight = null;
+async function checkMyGuestSession() {
+  if (!isBackendMode) return { status: "none" };
+  if (_mySessionInflight) return _mySessionInflight;
+  _mySessionInflight = (async () => {
+    try {
+      const res = await apiJson("/api/qr/my-session", { skipExpiryHandler: true });
+      if (res && res.ok && res.session) return { status: "active", data: res };
+      return { status: "none" };
+    } catch (err) {
+      if (err && err.status === 401 && (err.code === "GUEST_SESSION_EXPIRED" || err.code === "GUEST_SESSION_REVOKED")) {
+        return { status: "expired", code: err.code };
+      }
+      return { status: "none" };
+    } finally {
+      _mySessionInflight = null;
+    }
+  })();
+  return _mySessionInflight;
+}
+
+async function syncI18nScreenForRoute(onOrder) {
+  if (!i18nInitialized || !window.HVI18n) return;
+  const targetScreen = onOrder ? "order" : "storefront";
+  if (i18nCurrentScreen === targetScreen) return;
+  i18nCurrentScreen = targetScreen;
+  let guestPref = null;
+  try { guestPref = localStorage.getItem(window.HVI18n.GUEST_STORAGE_KEY || "hv_guest_lang"); } catch {}
+  if (!guestPref) {
+    const cfg = window.HVI18n.getConfig();
+    await window.HVI18n.init({ screen: targetScreen, config: cfg, fetchConfig: false, fetchBundle: isBackendMode });
+    rerenderAllForLanguage();
+  }
+}
+
 let returnY = 0;
 let bootstrapDone = !isBackendMode;
+let routeSeq = 0;
+let _qrVerifySeq = 0;
 
 async function route() {
   const on = isOrderRoute();
   const wasOn = document.body.classList.contains("ov-open");
+  const urlBan = on ? readUrlBan() : null;
+  const urlTok = on ? readUrlQrToken() : "";
+
+  // Guard against duplicate tokenless hashchange + popstate firing right after
+  // stripUrlQrToken() while QR verification is in-flight or #group-join-sheet is open.
+  if (
+    on &&
+    !urlTok &&
+    (
+      (_qrVerifySeq > 0 && _qrVerifySeq === routeSeq) ||
+      (guestGateState === "party_size" && pendingQrVerify && $("#group-join-sheet")?.open)
+    )
+  ) {
+    if (!wasOn) returnY = scrollY;
+    view.hidden = false;
+    document.body.classList.add("ov-open");
+    syncOvTop();
+    return;
+  }
+
+  const seq = ++routeSeq;
   if (on && !wasOn) returnY = scrollY;
   view.hidden = !on;
   document.body.classList.toggle("ov-open", on);
+  syncI18nScreenForRoute(on);
+
   if (on) {
     renderGrid();
     renderOrder();
     renderRounds();
-    const ovTopEl = $(".ov-top", view);
-    if (ovTopEl) view.style.setProperty("--ov-top-h", `${ovTopEl.offsetHeight}px`);
+    syncOvTop();
     if (!wasOn) view.scrollTop = 0;
-    if (!bootstrapDone) return; // initBackend() will reconcile table binding immediately after bootstrap
+    if (!bootstrapDone) {
+      setOrderingLocked(true);
+      return; // initBackend() reconciles gate/session right after bootstrap
+    }
     if (!wasOn && isBackendMode) {
       refreshMenuFromServer();
     }
 
-    const urlBan = readUrlBan();
-    const urlTok = readUrlQrToken();
-    if (urlBan !== null) {
-      const resolved = resolveTableCode(urlBan);
-      if (resolved) {
-        if (urlTok) {
-          saveQrToken(resolved, urlTok);
-          stripUrlQrToken();
+    if (urlTok) stripUrlQrToken();
+
+    // Legacy open_demo fallback (non-default, only when explicitly configured on server)
+    if (isOpenDemoMode()) {
+      if (urlBan !== null) {
+        const resolved = resolveTableCode(urlBan);
+        if (resolved) {
+          if (urlTok) saveQrToken(resolved, urlTok);
+          await selectTable(resolved, { announce: !wasOn });
+          return;
         }
-        await selectTable(resolved, { announce: !wasOn });
-      } else {
-        // Explicit invalid/deleted ?ban= in QR URL -> try backend once (surfaces 404 cleanly) or open picker
-        clearBoundTable();
-        showPicker();
+      } else if (table && resolveTableCode(table)) {
+        await selectTable(resolveTableCode(table), { announce: false });
+        return;
       }
-    } else if (table) {
-      const resolvedStored = resolveTableCode(table);
-      if (resolvedStored) {
-        await selectTable(resolvedStored, { announce: false });
-      } else {
-        clearBoundTable();
-        showPicker();
+      showQrGate();
+      return;
+    }
+
+    // Default RSA+AES-256 Mandatory Table QR Gate & 3h Session Flow
+    if (urlTok) {
+      _qrVerifySeq = seq;
+      try {
+        const resolvedBan = urlBan ? resolveTableCode(urlBan) : null;
+        const localHint = activeGuestSession || readGuestSessionMeta();
+        if (localHint && resolvedBan && String(localHint.tableCode) === String(resolvedBan)) {
+          const mine = await checkMyGuestSession();
+          if (seq !== routeSeq || !isOrderRoute()) return;
+          if (mine.status === "active" && String(mine.data.session?.table_code) === String(resolvedBan)) {
+            await activateGuestSession(mine.data, { reconnectWs: true });
+            return;
+          }
+        }
+        await verifyScannedTableQr(urlTok, {
+          expectedBan: resolvedBan || urlBan,
+          isStale: () => seq !== routeSeq || !isOrderRoute(),
+        });
+        return;
+      } finally {
+        if (_qrVerifySeq === seq) _qrVerifySeq = 0;
       }
+    }
+
+    // No QR token in URL: check active 3h guest session cookie/header
+    if (!isBackendMode) {
+      if (activeGuestSession && activeGuestSession.tableCode) {
+        guestCheckedOutCleanly = false;
+        hideQrGate();
+        setOrderingLocked(false);
+        return;
+      }
+      if (guestCheckedOutCleanly) {
+        guestCheckedOutCleanly = false;
+        clearBoundTable();
+        showQrGate();
+        return;
+      }
+      if (guestGateState === "expired") {
+        showExpiredLockScreen();
+        return;
+      }
+      clearBoundTable();
+      showQrGate();
+      return;
+    }
+
+    const mine = await checkMyGuestSession();
+    if (seq !== routeSeq) return;
+    if (mine.status === "active") {
+      guestCheckedOutCleanly = false;
+      await activateGuestSession(mine.data, { reconnectWs: !wasOn || wsGuestStopped });
+    } else if (guestCheckedOutCleanly) {
+      guestCheckedOutCleanly = false;
+      clearBoundTable();
+      showQrGate();
+    } else if (mine.status === "expired" || guestGateState === "expired") {
+      handleGuestSessionExpired({ reason: mine.code || "GUEST_SESSION_EXPIRED", source: "my_session_401", force: true });
     } else {
-      $("#ov-table-no").textContent = "—";
-      showPicker();
+      clearBoundTable();
+      showQrGate();
     }
   } else if (wasOn) {
+    ["#dish-sheet", "#service-sheet", "#pay-sheet", "#group-join-sheet", "#table-info-sheet", "#thank-you-sheet"].forEach((sel) => {
+      const dlg = $(sel);
+      if (dlg && dlg.open) {
+        try { dlg.close(); } catch {}
+      }
+    });
+    if (payPollTimer) { clearInterval(payPollTimer); payPollTimer = null; }
+    if (window.HVQrScanner && typeof window.HVQrScanner.isOpen === "function" && window.HVQrScanner.isOpen()) {
+      try { window.HVQrScanner.close(); } catch {}
+    }
+    if (guestGateState === "party_size") {
+      pendingQrVerify = null;
+      guestGateState = "idle";
+    }
     $("#ov-cart").classList.remove("open");
     requestAnimationFrame(() => scrollTo({ top: returnY, behavior: "instant" }));
   }
 }
 
-$("#ov-back").onclick = () => {
+function navigateBackHome() {
   try {
     const p = location.pathname.replace(/\/+$/, "") || "/";
     const nextUrl = p === "/order" ? "/" : location.pathname;
@@ -2537,18 +3629,26 @@ $("#ov-back").onclick = () => {
     location.hash = "";
   }
   route();
-};
+}
+
+$("#ov-back").onclick = navigateBackHome;
 $("#confirm-order").addEventListener("click", () => $("#confirm").close());
 
 const ovTop = $(".ov-top");
-const syncOvTop = () => view.style.setProperty("--ov-top-h", `${ovTop.offsetHeight}px`);
-if ("ResizeObserver" in window) new ResizeObserver(syncOvTop).observe(ovTop);
+const syncOvTop = () => {
+  if (ovTop && view) view.style.setProperty("--ov-top-h", `${ovTop.offsetHeight}px`);
+};
+if ("ResizeObserver" in window && ovTop) {
+  ovTopResizeObs = new ResizeObserver(syncOvTop);
+  ovTopResizeObs.observe(ovTop);
+}
+const onHashOrPop = () => route();
 addEventListener("resize", syncOvTop);
-addEventListener("hashchange", () => route());
-addEventListener("popstate", () => route());
+addEventListener("hashchange", onHashOrPop);
+addEventListener("popstate", onHashOrPop);
 
 /* =========================================================
-   Live Backend Hydration & Real-Time WebSocket Sync (M2)
+   Live Backend Hydration & Real-Time WebSocket Sync (M2/M4)
    ========================================================= */
 function applyServerCatalog(rawMenu) {
   if (!Array.isArray(rawMenu) || rawMenu.length === 0) return;
@@ -2586,7 +3686,6 @@ function applyServerCatalog(rawMenu) {
   for (const k of Object.keys(ITEMS)) delete ITEMS[k];
   for (const it of activeRows) ITEMS[it.id] = it;
 
-  // Group into tabs -> 2 balanced columns of category groups so desktop hover follower stays 2-col
   const tabNames = [...CANONICAL_TABS];
   for (const it of activeRows) {
     if (!tabNames.includes(it.tab)) tabNames.push(it.tab);
@@ -2631,10 +3730,11 @@ function applyServerCatalog(rawMenu) {
       const nextSrc = dishImgSrc(curItem);
       if (dsImg && dsImg.getAttribute("src") !== nextSrc) dsImg.src = nextSrc;
       $("#ds-media")?.classList.toggle("cut", Boolean(curItem.cut));
-      if ($("#ds-name")) $("#ds-name").textContent = curItem.name;
-      if ($("#ds-portion")) $("#ds-portion").textContent = curItem.portion;
+      if ($("#ds-cat")) $("#ds-cat").textContent = `${trTab(curItem.tab)} · ${trCat(curItem.cat)}`;
+      if ($("#ds-name")) $("#ds-name").textContent = trMenu(curItem, "name");
+      if ($("#ds-portion")) $("#ds-portion").textContent = trMenu(curItem, "portion");
       if ($("#ds-price")) $("#ds-price").textContent = vnd(curItem.price);
-      if ($("#ds-desc")) $("#ds-desc").textContent = curItem.desc;
+      if ($("#ds-desc")) $("#ds-desc").textContent = trMenu(curItem, "description");
       renderSheetAllergens(curItem);
     }
     updateSheet();
@@ -2647,7 +3747,7 @@ function applyServerTables(rawTables) {
   buildTables();
   if (table && !resolveTableCode(table)) {
     clearBoundTable();
-    if (isOrderRoute()) showPicker();
+    if (isOrderRoute()) showQrGate();
   }
 }
 
@@ -2658,38 +3758,148 @@ async function refreshMenuFromServer() {
     if (data && Array.isArray(data.items)) applyServerCatalog(data.items);
   } catch {}
 }
-addEventListener("hv:menu-updated", () => { refreshMenuFromServer(); });
+const onMenuUpdatedEvent = () => { refreshMenuFromServer(); };
+addEventListener("hv:menu-updated", onMenuUpdatedEvent);
+
+/* ---------------- 5-Language Full Re-Render Pipeline ---------------- */
+function rerenderAllForLanguage() {
+  if (window.HVI18n && typeof window.HVI18n.applyDom === "function") {
+    window.HVI18n.applyDom(document);
+    const titleStr = tr("sf.page_title", null, "");
+    if (titleStr) document.title = titleStr;
+  }
+  setDish(activeDish >= 0 ? activeDish : 0, true);
+  renderMenuTabs();
+  renderTab(currentTabIdx, false);
+  setWhere(where);
+  buildDays();
+  setTime(bookMins);
+  renderOrderCategories();
+  renderGrid();
+  renderOrder();
+  renderRounds();
+  sfRenderNetBanner();
+  renderGroupStrip();
+  updateTableChipDisplay();
+  renderGuestCountdownChip();
+
+  if (sheet.open && sheetCtx) {
+    const it = getItem(sheetCtx.id) || sheetCtx.dish;
+    if (it) {
+      if ($("#ds-cat")) $("#ds-cat").textContent = `${trTab(it.tab)} · ${trCat(it.cat)}`;
+      if ($("#ds-name")) $("#ds-name").textContent = trMenu(it, "name");
+      if ($("#ds-portion")) $("#ds-portion").textContent = trMenu(it, "portion");
+      if ($("#ds-desc")) $("#ds-desc").textContent = trMenu(it, "description");
+      renderSheetAllergens(it);
+      renderQuickNoteChips(it);
+    }
+    renderSheetOptions();
+    updateSheet();
+  }
+  if ($("#pay-sheet")?.open && billData) {
+    renderPaySheet();
+  }
+  if ($("#thank-you-sheet")?.open) {
+    showThankYouSheet(lastThankYouCfg);
+  }
+  if ($("#group-join-sheet")?.open) {
+    renderGuestPartySheet();
+  }
+  syncOvTop();
+  relayout();
+}
+
+function mountAllLanguageSwitchers() {
+  mountLangSwitcher($("#sf-lang-switcher"), { theme: "auto" });
+  mountLangSwitcher($("#ov-lang-switcher"), { theme: "dark" });
+  mountLangSwitcher($("#qr-gate-lang-switcher"), { theme: "dark" });
+  mountLangSwitcher($("#gj-lang-switcher"), { theme: "dark" });
+  mountLangSwitcher($("#ov-exp-lang-switcher"), { theme: "dark" });
+}
+
+// Fallback click handler for static pre-hydration language buttons so fast clicks never miss
+function handleStaticLangFallbackClick(e) {
+  const btn = e.target.closest("[data-lang]");
+  if (!btn) return;
+  const code = btn.getAttribute("data-lang");
+  if (!code) return;
+  if (window.HVI18n && typeof window.HVI18n.setLang === "function") return; // HVI18n owns clicks once mounted
+  ensureI18nLibs().then(async (i18n) => {
+    if (!i18n) return;
+    if (!i18nInitialized) await initI18n(null);
+    await i18n.setLang(code, { persistGuest: true });
+    rerenderAllForLanguage();
+  });
+}
+$("#sf-lang-switcher")?.addEventListener("click", handleStaticLangFallbackClick);
+$("#ov-lang-switcher")?.addEventListener("click", handleStaticLangFallbackClick);
+
+async function initI18n(bootI18nConfig) {
+  const i18n = await ensureI18nLibs();
+  if (!i18n) return null;
+  const screen = isOrderRoute() ? "order" : "storefront";
+  i18nCurrentScreen = screen;
+  try {
+    await i18n.init({
+      screen,
+      config: bootI18nConfig || null,
+      fetchConfig: !bootI18nConfig && isBackendMode,
+      fetchBundle: isBackendMode,
+    });
+  } catch {}
+  if (!i18nUnsub && typeof i18n.onChange === "function") {
+    i18nUnsub = i18n.onChange(() => rerenderAllForLanguage());
+  }
+  i18nInitialized = true;
+  mountAllLanguageSwitchers();
+  rerenderAllForLanguage();
+  return i18n;
+}
+
+/* ---------------- WebSocket Real-Time Sync with 4408 Hard Stop ---------------- */
+let _wsOnlineHandler = null;
+let _wsOfflineHandler = null;
+let _wsVisHandler = null;
 
 function connectLiveWs() {
-  if (!isBackendMode || typeof WebSocket === "undefined") return;
+  if (!isBackendMode || typeof WebSocket === "undefined" || wsDisposed) return;
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const wsUrl = `${proto}//${location.host}/ws`;
-  let ws = null;
   let attempt = 0;
   let everConnected = false;
-  let retryTimer = null;
+
+  const buildWsUrl = () => {
+    const base = `${proto}//${location.host}/ws`;
+    if (activeGuestSession?.fallbackToken) {
+      return `${base}?guest_token=${encodeURIComponent(activeGuestSession.fallbackToken)}`;
+    }
+    return base;
+  };
 
   const schedule = () => {
-    if (retryTimer) return;
+    if (wsDisposed || wsGuestStopped || wsRetryTimer) return;
     const delays = [500, 1000, 2000, 5000, 10000, 15000];
     const base = delays[Math.min(attempt++, delays.length - 1)];
     const jittered = Math.min(15000, Math.round(base * (0.7 + Math.random() * 0.6)));
     sfSetNetStatus(everConnected ? "reconnecting" : "connecting");
-    retryTimer = setTimeout(() => {
-      retryTimer = null;
+    wsRetryTimer = setTimeout(() => {
+      wsRetryTimer = null;
       open();
     }, jittered);
   };
 
   const open = () => {
-    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    if (wsDisposed || wsGuestStopped) return;
+    if (wsInstance && (wsInstance.readyState === WebSocket.OPEN || wsInstance.readyState === WebSocket.CONNECTING)) return;
+    let sock;
     try {
-      ws = new WebSocket(wsUrl);
+      sock = new WebSocket(buildWsUrl());
     } catch {
       schedule();
       return;
     }
-    ws.onopen = async () => {
+    wsInstance = sock;
+    sock.onopen = async () => {
+      if (wsInstance !== sock) return;
       const isReconnect = everConnected;
       everConnected = true;
       attempt = 0;
@@ -2700,18 +3910,85 @@ function connectLiveWs() {
           if (boot.menu) applyServerCatalog(boot.menu);
           if (boot.tables) applyServerTables(boot.tables);
           if (boot.settings && typeof applyPublicFeatureSettings === "function") applyPublicFeatureSettings(boot.settings);
-          if (table && isOrderRoute()) await loadTableSession(table);
+          if (table && isOrderRoute() && guestGateState === "active") await loadTableSession(table);
         } catch {}
       }
-      if (sfReadOutbox().length > 0) sfFlushOutbox();
+      if (sfReadOutbox().length > 0 && guestGateState === "active") sfFlushOutbox();
     };
-    ws.onmessage = (ev) => {
-      if (!ev || typeof ev.data !== "string") return;
+    sock.onmessage = (ev) => {
+      if (wsInstance !== sock || !ev || typeof ev.data !== "string") return;
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (!msg || !msg.type) return;
       const p = msg.payload || {};
 
+      if (msg.type === "session:guest_expired") {
+        if (p.reason === "TABLE_CHECKED_OUT") {
+          guestCheckedOutCleanly = true;
+          guestGateState = "idle";
+          wsGuestStopped = true;
+          stopGuestSessionTimer();
+          if (wsRetryTimer) { clearTimeout(wsRetryTimer); wsRetryTimer = null; }
+          if (payPollTimer) { clearInterval(payPollTimer); payPollTimer = null; }
+          if (table) clearGuestToken(table);
+          activeGuestSession = null;
+          pendingQrVerify = null;
+          clearGuestSessionMeta();
+          activeOrder = null;
+          orderCart.clear();
+          table = null;
+          store.set("hv-table", "");
+          groupSession = null;
+          sfActiveOrderIdem = { sig: "", key: "" };
+          sfStablePayRef = "";
+          sfPayClaimIdem = { sig: "", key: "" };
+          selectedPayItemIds.clear();
+          ["#dish-sheet", "#service-sheet", "#pay-sheet", "#group-join-sheet", "#table-info-sheet"].forEach((sel) => {
+            const dlg = $(sel);
+            if (dlg && dlg.open) {
+              try { dlg.close(); } catch {}
+            }
+          });
+          $("#ov-cart")?.classList.remove("open");
+          setOrderingLocked(true);
+          const timerChip = $("#ov-session-timer");
+          if (timerChip) timerChip.hidden = true;
+          const expEl = $("#ov-session-expired");
+          if (expEl) expEl.hidden = true;
+          const pickerEl = $("#ov-picker");
+          if (pickerEl) pickerEl.hidden = true;
+          updateTableChipDisplay();
+          $$("#ov-tables .chip").forEach((c) => c.classList.remove("on"));
+          renderGroupStrip();
+          renderOrder();
+          renderRounds();
+          if (typeof onOrderPaidFully === "function") {
+            onOrderPaidFully(p.thank_you || null);
+          } else if (typeof showThankYouSheet === "function") {
+            showThankYouSheet(p.thank_you || null);
+          }
+          if (isBackendMode) {
+            apiJson("/api/qr/my-session", { skipExpiryHandler: true }).catch(() => {});
+          }
+          return;
+        }
+        handleGuestSessionExpired({ reason: p.reason || "GUEST_SESSION_EXPIRED", source: "ws_event" });
+        return;
+      }
+      if (msg.type === "settings:language_updated") {
+        if (window.HVI18n && typeof window.HVI18n.applyRemoteConfig === "function") {
+          window.HVI18n.applyRemoteConfig(p, { fetchBundle: true }).then(() => rerenderAllForLanguage()).catch(() => {});
+        }
+        return;
+      }
+      if (msg.type === "i18n:updated") {
+        if (window.HVI18n && typeof window.HVI18n.loadBundle === "function") {
+          window.HVI18n.loadBundle(window.HVI18n.getLang(), { fetchRemote: true, forceRefresh: true })
+            .then(() => rerenderAllForLanguage())
+            .catch(() => {});
+        }
+        return;
+      }
       if (msg.type === "menu:updated") {
         if (Array.isArray(p.items)) applyServerCatalog(p.items);
         else refreshMenuFromServer();
@@ -2723,7 +4000,7 @@ function connectLiveWs() {
           const tRow = (p.tables || liveTables).find((t) => String(t.code) === String(table));
           if (!tRow) {
             clearBoundTable();
-            if (isOrderRoute()) showPicker();
+            if (isOrderRoute()) showQrGate();
           } else if (!tRow.active_order_id && activeOrder) {
             activeOrder = null;
             renderOrder();
@@ -2740,12 +4017,11 @@ function connectLiveWs() {
             renderOrder();
             renderRounds();
           } else if (activeOrder && ord.id === activeOrder.id) {
-            // Order was moved to a different table
             activeOrder = null;
             renderOrder();
             renderRounds();
           }
-        } else if (table && isOrderRoute() && (!p.tableCode || String(p.tableCode) === String(table))) {
+        } else if (table && isOrderRoute() && guestGateState === "active" && (!p.tableCode || String(p.tableCode) === String(table))) {
           loadTableSession(table);
         }
         return;
@@ -2755,7 +4031,10 @@ function connectLiveWs() {
           activeOrder = p.remainingOrder && p.remainingOrder.status === "open" ? p.remainingOrder : null;
           renderOrder();
           renderRounds();
-          if (!activeOrder && typeof onOrderPaidFully === "function") onOrderPaidFully(p.thank_you || null);
+          if (!activeOrder && typeof onOrderPaidFully === "function") {
+            guestCheckedOutCleanly = true;
+            onOrderPaidFully(p.thank_you || null);
+          }
         }
         return;
       }
@@ -2767,7 +4046,7 @@ function connectLiveWs() {
           });
         }
         if (p.enabled) {
-          toast(p.message || "Nhà hàng tạm ngưng nhận đơn QR trực tuyến.");
+          toast(p.message || tr("order.lockdown.msg", null, "Nhà hàng tạm ngưng nhận đơn QR trực tuyến."));
         }
         return;
       }
@@ -2779,7 +4058,7 @@ function connectLiveWs() {
         if (table && String(p.table_code || p.tableCode || "") === String(table)) {
           if (p.message) toast(p.message);
           if (typeof loadGroupSession === "function") loadGroupSession(table, { promptJoin: false });
-          if (isOrderRoute()) loadTableSession(table);
+          if (isOrderRoute() && guestGateState === "active") loadTableSession(table);
         }
         return;
       }
@@ -2788,6 +4067,7 @@ function connectLiveWs() {
           if (p.speak_text) toast(p.speak_text);
           const rem = Number(p.remaining ?? -1);
           if (rem === 0 || p.fully_paid) {
+            guestCheckedOutCleanly = true;
             if (typeof onOrderPaidFully === "function") onOrderPaidFully(p.thank_you || null);
           } else if (typeof loadQrBill === "function" && $("#pay-sheet")?.open) {
             loadQrBill();
@@ -2795,48 +4075,78 @@ function connectLiveWs() {
         }
       }
     };
-    ws.onerror = () => {};
-    ws.onclose = () => {
-      ws = null;
-      schedule();
+    sock.onerror = () => {};
+    sock.onclose = (ev) => {
+      if (wsInstance === sock) wsInstance = null;
+      if (wsDisposed) return;
+      if (ev && ev.code === 4408) {
+        wsGuestStopped = true;
+        if (wsRetryTimer) { clearTimeout(wsRetryTimer); wsRetryTimer = null; }
+        if (!guestCheckedOutCleanly && !$("#thank-you-sheet")?.open) {
+          handleGuestSessionExpired({ reason: "GUEST_SESSION_EXPIRED", source: "ws_4408" });
+        }
+        return;
+      }
+      if (!wsGuestStopped) schedule();
     };
   };
 
   const wake = () => {
-    if (!ws || ws.readyState === WebSocket.CLOSED) {
-      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    if (wsDisposed || wsGuestStopped) return;
+    if (!wsInstance || wsInstance.readyState === WebSocket.CLOSED) {
+      if (wsRetryTimer) { clearTimeout(wsRetryTimer); wsRetryTimer = null; }
       attempt = 0;
       open();
     }
   };
+  wsReconnectFn = () => {
+    if (wsDisposed) return;
+    wsGuestStopped = false;
+    if (wsRetryTimer) { clearTimeout(wsRetryTimer); wsRetryTimer = null; }
+    const old = wsInstance;
+    wsInstance = null;
+    if (old) { try { old.close(1000, "reconnect_guest"); } catch {} }
+    attempt = 0;
+    open();
+  };
   sfWsRetryFn = () => {
-    if (ws) { try { ws.close(); } catch {} ws = null; }
+    if (wsGuestStopped) return;
+    const old = wsInstance;
+    wsInstance = null;
+    if (old) { try { old.close(); } catch {} }
     wake();
   };
-  addEventListener("online", () => {
+  _wsOnlineHandler = () => {
+    if (wsDisposed || wsGuestStopped) return;
     wake();
-    if (sfReadOutbox().length > 0) sfFlushOutbox();
-  });
-  addEventListener("offline", () => sfSetNetStatus("offline"));
-  document.addEventListener("visibilitychange", () => {
+    if (sfReadOutbox().length > 0 && guestGateState === "active") sfFlushOutbox();
+  };
+  _wsOfflineHandler = () => sfSetNetStatus("offline");
+  _wsVisHandler = () => {
     if (document.visibilityState === "visible") wake();
-  });
+  };
+  addEventListener("online", _wsOnlineHandler);
+  addEventListener("offline", _wsOfflineHandler);
+  document.addEventListener("visibilitychange", _wsVisHandler);
   open();
 }
 
 async function initBackend() {
   if (!isBackendMode) {
+    await initI18n(null);
     route();
     return;
   }
   route(); // apply immediate visibility of #order-view so there is zero flash
+  let bootI18n = null;
   try {
     const boot = await apiJson("/api/bootstrap");
+    if (boot.i18n) bootI18n = boot.i18n;
     if (boot.businessDate) {
       const bd = new Date(boot.businessDate + "T12:00:00");
       if (!Number.isNaN(bd.getTime())) {
         today = bd;
-        bookDay = { label: "Ngày mai", date: addDays(1) };
+        bookDayIdx = 1;
         buildDays();
       }
     }
@@ -2848,6 +4158,7 @@ async function initBackend() {
   } catch (err) {
     if (err && err.status === 0) sfSetNetStatus("offline");
   }
+  await initI18n(bootI18n);
   bootstrapDone = true;
   await route();
   sfRenderNetBanner();
@@ -2889,7 +4200,7 @@ function applyPublicFeatureSettings(s = {}) {
   const paused = isPanicLockdownActive();
   const pauseMsg = String(
     publicSettings.panic_lockdown_message ||
-      "Nhà hàng tạm ngưng nhận đơn QR trực tuyến. Quý khách vui lòng gọi nhân viên tại bàn để được hỗ trợ ngay."
+      tr("order.lockdown.msg", null, "Nhà hàng tạm ngưng nhận đơn QR trực tuyến. Quý khách vui lòng gọi nhân viên tại bàn để được hỗ trợ ngay.")
   );
   const lockBanner = $("#ov-lockdown-banner");
   if (lockBanner) lockBanner.hidden = !paused;
@@ -2922,14 +4233,14 @@ async function loadPublicFeatureSettings() {
 }
 
 function validatePartySize(raw) {
-  const maxAllowed = Math.min(30, Math.max(1, Number(publicSettings.qr_max_party_size) || 20));
+  const maxAllowed = 30;
   const str = String(raw ?? "").trim();
   if (!/^\d+$/.test(str)) {
-    return { ok: false, error: `Số người phải là số nguyên từ 1 đến ${maxAllowed}.` };
+    return { ok: false, error: tr("order.party.invalid", { max: maxAllowed }, `Vui lòng chọn số khách hợp lệ từ 1 đến ${maxAllowed} người.`) };
   }
   const n = Number(str);
   if (!Number.isSafeInteger(n) || n < 1 || n > maxAllowed) {
-    return { ok: false, error: `Số người hợp lệ từ 1 đến ${maxAllowed} (không nhập 0 hoặc quá giới hạn).` };
+    return { ok: false, error: tr("order.party.invalid", { max: maxAllowed }, `Vui lòng chọn số khách hợp lệ từ 1 đến ${maxAllowed} người.`) };
   }
   return { ok: true, value: n };
 }
@@ -2951,14 +4262,15 @@ function renderGroupStrip() {
   const total = Number(gs.party_size || 0);
   const isMember = Boolean(gs.is_member);
   const title = $("#ov-gs-title");
+  const baseGrp = tr("order.group.title", { code: table }, `Nhóm bàn ${table}`);
   if (title) {
     title.textContent = gs.active && total > 0
-      ? `Nhóm bàn ${table} · ${joined}/${total} người`
-      : `Nhóm bàn ${table} · Chưa lập nhóm`;
+      ? `${baseGrp} · ${joined}/${total}`
+      : baseGrp;
   }
   const btn = $("#ov-gs-join-btn");
   if (btn) {
-    btn.textContent = isMember ? (gs.you?.guest_name || "Đã vào") : (gs.is_full ? "Đã đủ" : "Tham gia");
+    btn.textContent = isMember ? (gs.you?.guest_name || "✓") : tr("order.group.join_btn", null, "Tham gia");
     btn.disabled = Boolean(gs.is_full && !isMember);
   }
   const listEl = $("#ov-gs-members");
@@ -2967,61 +4279,38 @@ function renderGroupStrip() {
     const youId = gs.you?.id;
     listEl.innerHTML = members.length
       ? members.map((m) => `<span class="ov-gs-chip${youId && m.id === youId ? " is-you" : ""}">${esc(m.guest_name)}${m.role === "host" ? " ★" : ""}</span>`).join("")
-      : `<span class="ov-gs-chip">Chạm “Tham gia” để ghi tên tạm khi gọi chung</span>`;
+      : "";
   }
 }
 
 function openGroupJoinSheet() {
-  const dlg = $("#group-join-sheet");
-  if (!dlg || !table) return;
-  const gs = groupSession;
-  const maxAllowed = Math.min(30, Math.max(1, Number(publicSettings.qr_max_party_size) || Number(gs?.max_party_size) || 20));
-  const hasActive = Boolean(gs && gs.active && Number(gs.party_size) > 0);
-  const isFull = Boolean(gs && gs.is_full && !gs.is_member);
-
-  if ($("#gj-party-input")) {
-    $("#gj-party-input").max = String(maxAllowed);
-    if (!hasActive) $("#gj-party-input").value = String(Math.min(2, maxAllowed));
+  // Non-dismissible Guest-Count-First modal is opened via openGuestPartySheet() upon valid Table QR verify
+  if (pendingQrVerify) {
+    openGuestPartySheet();
+    return;
   }
-  if ($("#gj-party-wrap")) $("#gj-party-wrap").hidden = hasActive;
-  if ($("#gj-party-err")) $("#gj-party-err").hidden = true;
-  if ($("#gj-title")) {
-    $("#gj-title").textContent = hasActive
-      ? `Đã vào ${gs.joined_count}/${gs.party_size} người`
-      : "Bàn bạn có mấy người?";
+  if (!table) {
+    showQrGate();
   }
-  if ($("#gj-sub")) {
-    $("#gj-sub").textContent = hasActive
-      ? `Nhập tên của bạn để tham gia gọi món chung tại Bàn ${table}.`
-      : `Chọn số người (1–${maxAllowed}) và nhập tên tạm để cùng gọi món trên 1 giỏ bàn.`;
-  }
-  if ($("#gj-full-notice")) {
-    $("#gj-full-notice").hidden = !isFull;
-    $("#gj-full-notice").textContent = isFull
-      ? `Bàn đã đủ ${gs.joined_count}/${gs.party_size} khách — liên hệ nhân viên nếu đi thêm người.`
-      : "";
-  }
-  if ($("#gj-form-fields")) $("#gj-form-fields").hidden = isFull;
-  if ($("#gj-name-input")) $("#gj-name-input").value = gs?.you?.guest_name || "";
-  if (!dlg.open) dlg.showModal();
 }
 
 async function loadGroupSession(code, { promptJoin = false } = {}) {
   if (!isBackendMode || !code || !w7Flag(publicSettings.qr_group_session_enabled, true)) return;
   const qrTok = getActiveQrToken(code);
-  if (!qrTok && publicSettings.qr_security_mode !== "open_demo") return;
+  const hasSession = Boolean(activeGuestSession || isOpenDemoMode());
+  if (!qrTok && !hasSession) return;
   try {
     const gTok = getGuestToken(code);
     const qs = new URLSearchParams({ ban: String(code) });
-    if (qrTok) qs.set("t", qrTok);
+    if (qrTok && !activeGuestSession) qs.set("t", qrTok);
     if (gTok) qs.set("gt", gTok);
     const res = await apiJson(`/api/qr/session?${qs.toString()}`);
     groupSession = res;
     if (res.settings) applyPublicFeatureSettings(res.settings);
     renderGroupStrip();
-    if (promptJoin && isOrderRoute() && res.enabled && !res.is_member && !groupSkippedForTable.has(String(code))) {
-      openGroupJoinSheet();
-    }
+    updateTableChipDisplay();
+    // Legacy Wave-7 auto-open disabled so guests are never double-prompted after mandatory Guest-Count-First step
+    void promptJoin;
   } catch {}
 }
 
@@ -3044,13 +4333,13 @@ async function submitGroupJoin() {
   }
   if (errEl) errEl.hidden = true;
   if (name.length < 1 || name.length > 32) {
-    toast("Vui lòng nhập tên tạm của bạn (1–32 ký tự)");
+    toast(tr("order.party.name_label", null, "Vui lòng nhập tên tạm của bạn (1–32 ký tự)"));
     $("#gj-name-input")?.focus();
     return;
   }
 
   groupJoinBusy = true;
-  const joinBtn = $("#gj-submit");
+  const joinBtn = $("#btn-confirm-party");
   if (joinBtn) joinBtn.disabled = true;
   try {
     const body = { table_code: table, guest_name: name, _hp: "" };
@@ -3061,40 +4350,22 @@ async function submitGroupJoin() {
     if (res.guest_token) saveGuestToken(table, res.guest_token);
     if ($("#group-join-sheet")?.open) $("#group-join-sheet").close();
     await loadGroupSession(table, { promptJoin: false });
-    toast(`Xin chào ${name}! Bạn đã tham gia gọi món chung tại Bàn ${table}.`);
+    toast(`${name} ✓`);
   } catch (err) {
     if (err.status === 409 || err.code === "PARTY_FULL") {
       if ($("#gj-full-notice")) {
-        $("#gj-full-notice").textContent = err.message || "Bàn đã đủ số khách — liên hệ nhân viên nếu đi thêm người.";
+        $("#gj-full-notice").textContent = err.message || "";
         $("#gj-full-notice").hidden = false;
       }
       if ($("#gj-form-fields")) $("#gj-form-fields").hidden = true;
-      toast(err.message || "Bàn đã đủ số người");
+      toast(err.message || "PARTY_FULL");
     } else {
-      toast(err.message || "Không thể tham gia nhóm bàn");
+      toast(err.message || tr("err.NETWORK", null, "Không thể tham gia nhóm bàn"));
     }
   } finally {
     groupJoinBusy = false;
     if (joinBtn) joinBtn.disabled = false;
   }
-}
-
-async function ensureQrLib() {
-  if (window.HVQR && typeof window.HVQR.toSVG === "function") return window.HVQR;
-  return new Promise((resolve) => {
-    const existing = document.querySelector('script[data-hv-lazy-qr]');
-    if (existing) {
-      existing.addEventListener("load", () => resolve(window.HVQR || null), { once: true });
-      existing.addEventListener("error", () => resolve(null), { once: true });
-      return;
-    }
-    const sc = document.createElement("script");
-    sc.src = "/shared/qr.js";
-    sc.dataset.hvLazyQr = "1";
-    sc.onload = () => resolve(window.HVQR || null);
-    sc.onerror = () => resolve(null);
-    document.head.appendChild(sc);
-  });
 }
 
 function w7EmvTag(id, value) {
@@ -3157,9 +4428,9 @@ async function renderPaySheet() {
 
   if ($("#ps-status-strip")) {
     $("#ps-status-strip").textContent =
-      `Tổng bàn: ${vnd(grand)} · Đã xác nhận: ${vnd(verified)}` +
-      (pending > 0 ? ` · Chờ duyệt: ${vnd(pending)}` : "") +
-      ` · Còn thiếu: ${vnd(remaining)}`;
+      `${tr("order.rounds.table_total", null, "Tổng bàn")}: ${vnd(grand)} · ✓ ${vnd(verified)}` +
+      (pending > 0 ? ` · ⏳ ${vnd(pending)}` : "") +
+      ` · ${tr("pay.meta.amount", null, "Còn lại")}: ${vnd(remaining)}`;
   }
 
   const eqBtn = document.querySelector('[data-pay-mode="equal"]');
@@ -3184,17 +4455,18 @@ async function renderPaySheet() {
       ? items.map((it) => {
           const chk = selectedPayItemIds.has(String(it.id));
           const lt = Number(it.line_total ?? Number(it.unit_price) * Number(it.qty));
+          const dishDisp = it.item_id ? trMenu({ id: it.item_id, name: it.dish_name }, "name") : it.dish_name;
           return `
             <label class="ov-pay-item-row">
               <span style="display:flex;align-items:center;gap:7px">
                 <input type="checkbox" data-pay-item-id="${esc(it.id)}" ${chk ? "checked" : ""}>
-                <span>${esc(it.dish_name)} ×${it.qty}${it.guest_label ? ` <em class="ov-w7-guest-tag">${esc(it.guest_label)}</em>` : ""}</span>
+                <span>${esc(dishDisp)} ×${it.qty}${it.guest_label ? ` <em class="ov-w7-guest-tag">${esc(it.guest_label)}</em>` : ""}</span>
               </span>
               <strong>${esc(vnd(lt))}</strong>
             </label>
           `;
         }).join("")
-      : `<div style="padding:8px;font-size:0.78rem;color:#cbbba2">Chưa có món nào trên hoá đơn.</div>`;
+      : `<div style="padding:8px;font-size:0.78rem;color:#cbbba2">${esc(tr("order.rounds.empty", null, "Chưa có món nào trên hoá đơn."))}</div>`;
   }
 
   const amount = computeDesiredPayAmount();
@@ -3223,7 +4495,7 @@ async function renderPaySheet() {
         ecc: "M", margin: 3, size: 152, dark: "#0f172a", light: "#ffffff",
       });
     } else {
-      svgBox.innerHTML = `<span style="color:#64748b;font-size:0.75rem">${amount > 0 ? "Không tải được mã QR" : "Đã thanh toán đủ"}</span>`;
+      svgBox.innerHTML = `<span style="color:#64748b;font-size:0.75rem">${amount > 0 ? "QR" : "✓"}</span>`;
     }
   }
 
@@ -3232,8 +4504,8 @@ async function renderPaySheet() {
     const pClaims = (bd.qr_payments || []).filter((q) => q.status === "pending_verify");
     pendBox.hidden = pClaims.length === 0;
     if (pClaims.length > 0) {
-      pendBox.innerHTML = `<strong>Đang chờ thu ngân xác nhận ngân hàng</strong><br>` +
-        pClaims.map((q) => `• ${esc(vnd(q.amount))} (${esc(q.transfer_ref)}) — còn thiếu ${esc(vnd(remaining))}`).join("<br>");
+      pendBox.innerHTML = `<strong>${esc(tr("order.status.pending_approval", null, "Đang chờ thu ngân xác nhận"))}</strong><br>` +
+        pClaims.map((q) => `• ${esc(vnd(q.amount))} (${esc(q.transfer_ref)})`).join("<br>");
     }
   }
 }
@@ -3241,15 +4513,16 @@ async function renderPaySheet() {
 async function loadQrBill() {
   if (!isBackendMode || !table) return;
   const qrTok = getActiveQrToken(table);
-  if (!qrTok && publicSettings.qr_security_mode !== "open_demo") return;
+  if (!qrTok && !activeGuestSession && !isOpenDemoMode()) return;
   try {
     const qs = new URLSearchParams({ ban: String(table) });
     const gTok = getGuestToken(table);
-    if (qrTok) qs.set("t", qrTok);
+    if (qrTok && !activeGuestSession) qs.set("t", qrTok);
     if (gTok) qs.set("gt", gTok);
     const res = await apiJson(`/api/qr/bill?${qs.toString()}`);
     billData = res;
     if (Number(res.remaining) === 0 && Number(res.grand_total) > 0 && res.order?.status === "paid") {
+      guestCheckedOutCleanly = true;
       onOrderPaidFully(res.thank_you || null);
       return;
     }
@@ -3263,26 +4536,32 @@ async function loadQrBill() {
     }
     await renderPaySheet();
   } catch (err) {
-    toast(err.message || "Không thể tải phiếu thanh toán QR");
+    if (!guestCheckedOutCleanly && !$("#thank-you-sheet")?.open) {
+      toast(trError(err.code, err.message || tr("err.NETWORK", null, "Không thể tải phiếu thanh toán QR")));
+    }
   }
 }
 
 async function openPaySheet() {
-  if (!table) { showPicker(); return; }
+  if (!table || (isBackendMode && !isOpenDemoMode() && guestGateState !== "active")) {
+    showQrGate();
+    return;
+  }
   if (isPanicLockdownActive()) {
-    toast(publicSettings.panic_lockdown_message || "Nhà hàng tạm ngưng nhận thanh toán QR trực tuyến.");
+    toast(publicSettings.panic_lockdown_message || tr("order.lockdown.msg", null, "Nhà hàng tạm ngưng nhận thanh toán QR trực tuyến."));
     return;
   }
   const qrTok = getActiveQrToken(table);
-  if (!qrTok && publicSettings.qr_security_mode !== "open_demo") {
-    toast("Vui lòng quét mã QR tại bàn để mở thanh toán VietQR.");
+  if (!qrTok && !activeGuestSession && !isOpenDemoMode()) {
+    showQrGate();
     return;
   }
   const dlg = $("#pay-sheet");
   if (!dlg) return;
-  sfStablePayRef = ""; // generate fresh stable ref once per newly opened sheet
+  sfStablePayRef = "";
   sfPayClaimIdem = { sig: "", key: "" };
-  if (groupSession?.party_size >= 2) payEqualCount = Math.min(20, Number(groupSession.party_size));
+  const pSize = Number(activeGuestSession?.partySize || groupSession?.party_size || 0);
+  if (pSize >= 2) payEqualCount = Math.min(20, pSize);
   if ($("#ps-eq-input")) $("#ps-eq-input").value = String(payEqualCount);
   if (!dlg.open) dlg.showModal();
   await loadQrBill();
@@ -3297,7 +4576,7 @@ async function submitPayClaim() {
   if (!table || !billData || payClaimBusy) return;
   const amount = computeDesiredPayAmount();
   if (amount <= 0) {
-    toast("Vui lòng chọn ít nhất một món hoặc số tiền hợp lệ");
+    toast(tr("pay.meta.amount", null, "Vui lòng chọn số tiền hợp lệ"));
     return;
   }
   const body = {
@@ -3305,13 +4584,13 @@ async function submitPayClaim() {
     split_mode: payMode,
     amount,
     item_ids: payMode === "by_item" ? Array.from(selectedPayItemIds) : undefined,
-    part_label: payMode === "equal" ? `1/${payEqualCount} người` : (payMode === "by_item" ? "Theo món" : "Toàn bộ"),
+    part_label: payMode === "equal" ? `1/${payEqualCount}` : (payMode === "by_item" ? tr("pay.mode.by_item", null, "Theo món") : tr("pay.mode.full", null, "Toàn bộ")),
     transfer_ref: sfStablePayRef || undefined,
     _hp: "",
   };
   const qrTok = getActiveQrToken(table);
   const gTok = getGuestToken(table);
-  if (qrTok) body.qr_token = qrTok;
+  if (qrTok && !activeGuestSession) body.qr_token = qrTok;
   if (gTok) body.guest_token = gTok;
 
   const claimSig = JSON.stringify({ table, payMode, amount, items: body.item_ids || [], ref: sfStablePayRef });
@@ -3329,14 +4608,14 @@ async function submitPayClaim() {
       headers: { "Idempotency-Key": sfPayClaimIdem.key },
     });
     sfPayClaimIdem = { sig: "", key: "" };
-    sfStablePayRef = ""; // rotate ref after successful claim
-    toast(`Đã gửi báo chuyển khoản ${vnd(res.payment?.amount || amount)} — chờ thu ngân xác nhận`);
+    sfStablePayRef = "";
+    toast(`${vnd(res.payment?.amount || amount)} ✓`);
     await loadQrBill();
   } catch (err) {
     if (err && err.status === 503 && err.code === "SERVICE_LOCKDOWN") {
       applyPublicFeatureSettings({ panic_lockdown_enabled: 1, panic_lockdown_message: err.message });
     }
-    toast(err.message || "Không thể gửi yêu cầu xác nhận chuyển khoản");
+    toast(trError(err.code, err.message || tr("err.NETWORK", null, "Không thể gửi yêu cầu xác nhận chuyển khoản")));
   } finally {
     payClaimBusy = false;
     if (claimBtn) claimBtn.disabled = amount <= 0 || Number(billData?.remaining || 0) <= 0;
@@ -3346,16 +4625,32 @@ async function submitPayClaim() {
 function showThankYouSheet(ty) {
   const dlg = $("#thank-you-sheet");
   if (!dlg) return;
+  lastThankYouCfg = ty || lastThankYouCfg;
   const cfg = ty || billData?.thank_you || publicSettings || {};
   const tpl = ["truyen_thong", "hien_dai", "tri_an_voucher"].includes(cfg.template || cfg.thank_you_template)
     ? (cfg.template || cfg.thank_you_template)
     : "truyen_thong";
-  const def = W7_TY_DEFAULTS[tpl] || W7_TY_DEFAULTS.truyen_thong;
+  const lang = window.HVI18n?.getLang?.() || "vi";
+  const locTpl = window.HVI18n?.getBundle?.()?.thankYouTemplates?.[tpl] || null;
+  const def = locTpl || W7_TY_DEFAULTS[tpl] || W7_TY_DEFAULTS.truyen_thong;
+  const rawTitle = String(cfg.title || cfg.thank_you_title || "").trim();
+  const rawMsg = String(cfg.message || cfg.thank_you_message || "").trim();
+  const rawNote = String(cfg.note || cfg.thank_you_note || "").trim();
+  const defaultViEntries = Object.values(W7_TY_DEFAULTS);
+  const isDefaultViTitle = !rawTitle
+    || rawTitle === "Cảm ơn quý khách!"
+    || defaultViEntries.some((d) => d.title === rawTitle);
+  const isDefaultViMsg = !rawMsg
+    || rawMsg === "Hương Việt trân trọng cảm ơn quý khách đã dùng bữa. Chúc quý khách một ngày thật vui!"
+    || defaultViEntries.some((d) => d.message === rawMsg);
+  const isDefaultViNote = !rawNote
+    || rawNote === "Mọi góp ý xin chia sẻ cùng nhân viên phục vụ."
+    || defaultViEntries.some((d) => d.note === rawNote);
   const card = $("#ty-modal-card");
   if (card) card.className = `ov-ty-card tpl-${tpl}`;
-  if ($("#ty-modal-title")) $("#ty-modal-title").textContent = cfg.title || cfg.thank_you_title || def.title;
-  if ($("#ty-modal-msg")) $("#ty-modal-msg").textContent = cfg.message || cfg.thank_you_message || def.message;
-  if ($("#ty-modal-note")) $("#ty-modal-note").textContent = cfg.note || cfg.thank_you_note || def.note;
+  if ($("#ty-modal-title")) $("#ty-modal-title").textContent = (lang !== "vi" && isDefaultViTitle) ? def.title : (rawTitle || def.title);
+  if ($("#ty-modal-msg")) $("#ty-modal-msg").textContent = (lang !== "vi" && isDefaultViMsg) ? def.message : (rawMsg || def.message);
+  if ($("#ty-modal-note")) $("#ty-modal-note").textContent = (lang !== "vi" && isDefaultViNote) ? def.note : (rawNote || def.note);
   const voucher = String(cfg.voucher_code || cfg.thank_you_voucher_code || "").trim();
   const showV = w7Flag(cfg.show_voucher ?? cfg.thank_you_show_voucher, true) && Boolean(voucher);
   if ($("#ty-modal-voucher")) {
@@ -3366,6 +4661,7 @@ function showThankYouSheet(ty) {
 }
 
 function onOrderPaidFully(ty) {
+  guestCheckedOutCleanly = true;
   if (payPollTimer) { clearInterval(payPollTimer); payPollTimer = null; }
   if ($("#pay-sheet")?.open) $("#pay-sheet").close();
   if (table) clearGuestToken(table);
@@ -3375,35 +4671,79 @@ function onOrderPaidFully(ty) {
   selectedPayItemIds.clear();
   renderGroupStrip();
   showThankYouSheet(ty);
+  billData = null;
 }
 
-// Wire Wave-7 Storefront Event Listeners
-(function wireWave7Storefront() {
+// Capture-phase Escape guard for strictly non-dismissible Guest-Count-First modal (#group-join-sheet)
+const onPartyModalEscapeGuard = (e) => {
+  const dlg = $("#group-join-sheet");
+  if (dlg && dlg.open && e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+};
+window.addEventListener("keydown", onPartyModalEscapeGuard, true);
+
+// Wire Wave-7 & M4 Storefront Event Listeners
+(function wireStorefrontUpgrades() {
   $("#ov-lockdown-call")?.addEventListener("click", () => {
-    toast("Hệ thống QR đang tạm khoá khẩn cấp — vui lòng vẫy tay gọi trực tiếp nhân viên tại bàn để được phục vụ ngay.");
+    toast(publicSettings.panic_lockdown_message || tr("order.lockdown.msg", null, "Nhà hàng tạm ngưng nhận đơn QR trực tuyến."));
   });
   $("#ov-net-retry")?.addEventListener("click", () => {
     if (typeof sfWsRetryFn === "function") sfWsRetryFn();
     if (sfReadOutbox().length > 0) sfFlushOutbox();
     else refreshMenuFromServer();
   });
-  $("#ov-gs-join-btn")?.addEventListener("click", openGroupJoinSheet);
-  $("#gj-close")?.addEventListener("click", () => $("#group-join-sheet")?.close());
-  $("#gj-skip")?.addEventListener("click", () => {
-    if (table) groupSkippedForTable.add(String(table));
-    $("#group-join-sheet")?.close();
+
+  // Table QR Gate & 3-Hour Expired Lock Screen actions
+  $("#ov-qr-scan-btn")?.addEventListener("click", openTableQrScanner);
+  $("#ov-qr-back-home")?.addEventListener("click", navigateBackHome);
+  $("#ov-expired-rescan")?.addEventListener("click", openTableQrScanner);
+  $("#ov-expired-back-home")?.addEventListener("click", navigateBackHome);
+
+  // Seated Table Info Dialog actions
+  $("#ti-close")?.addEventListener("click", () => $("#table-info-sheet")?.close());
+  $("#ti-ok")?.addEventListener("click", () => $("#table-info-sheet")?.close());
+  $("#ti-rescan")?.addEventListener("click", () => {
+    $("#table-info-sheet")?.close();
+    openTableQrScanner();
+  });
+
+  // Strictly Non-Dismissible Guest-Count-First Modal (#group-join-sheet)
+  const partyDlg = $("#group-join-sheet");
+  if (partyDlg) {
+    partyDlg.addEventListener("cancel", (e) => { e.preventDefault(); });
+  }
+  $("#gj-party-chips")?.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-party-size]");
+    if (!b) return;
+    setPartySizeSelection(Number(b.getAttribute("data-party-size")));
   });
   $("#gj-party-minus")?.addEventListener("click", () => {
     const inp = $("#gj-party-input");
-    if (inp) inp.value = String(Math.max(1, Number(inp.value || 2) - 1));
+    setPartySizeSelection(Math.max(1, Number(inp?.value || 2) - 1));
   });
   $("#gj-party-plus")?.addEventListener("click", () => {
-    const maxAllowed = Math.min(30, Number(publicSettings.qr_max_party_size) || 20);
+    const maxAllowed = 30;
     const inp = $("#gj-party-input");
-    if (inp) inp.value = String(Math.min(maxAllowed, Number(inp.value || 1) + 1));
+    setPartySizeSelection(Math.min(maxAllowed, Number(inp?.value || 1) + 1));
   });
-  $("#gj-submit")?.addEventListener("click", submitGroupJoin);
+  $("#gj-party-input")?.addEventListener("input", (e) => {
+    const raw = String(e.target.value || "").trim();
+    if (/^\d+$/.test(raw)) {
+      const n = Number(raw);
+      $$("#gj-party-chips .ov-pchip").forEach((b) => {
+        const on = Number(b.getAttribute("data-party-size")) === n;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-pressed", String(on));
+      });
+    }
+    if ($("#gj-party-err")) $("#gj-party-err").hidden = true;
+  });
+  $("#btn-confirm-party")?.addEventListener("click", submitGuestEnter);
+  $("#ov-gs-join-btn")?.addEventListener("click", openGroupJoinSheet);
 
+  // Pay-at-table & Thank-You listeners
   $("#ov-bar-pay")?.addEventListener("click", openPaySheet);
   $("#ov-pay-qr-open")?.addEventListener("click", openPaySheet);
   $("#ps-close")?.addEventListener("click", () => {
@@ -3440,10 +4780,23 @@ function onOrderPaidFully(ty) {
   });
   $("#ps-refresh")?.addEventListener("click", loadQrBill);
   $("#ps-claim-btn")?.addEventListener("click", submitPayClaim);
+  const tyDlg = $("#thank-you-sheet");
   $("#ty-modal-close")?.addEventListener("click", () => {
-    $("#thank-you-sheet")?.close();
-    try { history.replaceState(null, "", "/"); } catch { location.hash = ""; }
-    route();
+    navigateBackHome();
+    if (tyDlg && tyDlg.open) tyDlg.close();
+  });
+  tyDlg?.addEventListener("close", () => {
+    if (
+      isOrderRoute() &&
+      !activeGuestSession &&
+      guestGateState !== "active" &&
+      guestGateState !== "party_size" &&
+      guestGateState !== "expired"
+    ) {
+      guestCheckedOutCleanly = false;
+      clearBoundTable();
+      showQrGate();
+    }
   });
 
   $("#ov-round-list")?.addEventListener("click", async (e) => {
@@ -3453,7 +4806,7 @@ function onOrderPaidFully(ty) {
     const delta = Number(btn.getAttribute("data-shared-delta"));
     const gTok = getGuestToken(table);
     const qrTok = getActiveQrToken(table);
-    if (!gTok || !Number.isFinite(itemId) || !delta) return;
+    if ((!gTok && !activeGuestSession) || !Number.isFinite(itemId) || !delta) return;
     const lockKey = String(itemId);
     if (sharedQtyLocks.has(lockKey)) return;
     sharedQtyLocks.add(lockKey);
@@ -3461,7 +4814,13 @@ function onOrderPaidFully(ty) {
     try {
       const res = await apiJson("/api/qr/session/update-qty", {
         method: "POST",
-        body: { table_code: table, qr_token: qrTok || undefined, guest_token: gTok, item_id: itemId, delta },
+        body: {
+          table_code: table,
+          qr_token: (!activeGuestSession && qrTok) ? qrTok : undefined,
+          guest_token: gTok || undefined,
+          item_id: itemId,
+          delta,
+        },
       });
       if (res.order) {
         activeOrder = res.order;
@@ -3472,21 +4831,45 @@ function onOrderPaidFully(ty) {
       }
       if (res.message) toast(res.message);
     } catch (err) {
-      toast(err.message || "Không thể cập nhật số lượng món chung");
+      toast(trError(err.code, err.message || tr("err.NETWORK", null, "Không thể cập nhật số lượng món chung")));
     } finally {
       sharedQtyLocks.delete(lockKey);
       btn.disabled = false;
     }
   });
 
-  // Trigger feature flags + group session prompt once /order route opens
   loadPublicFeatureSettings();
-  const checkAndSyncGroup = () => {
-    if (isOrderRoute() && table && bootstrapDone) {
-      loadGroupSession(table, { promptJoin: true });
-    }
-  };
-  addEventListener("hashchange", () => setTimeout(checkAndSyncGroup, 350));
-  addEventListener("popstate", () => setTimeout(checkAndSyncGroup, 150));
-  setTimeout(checkAndSyncGroup, 650);
 })();
+
+/* ---------------- Offline Preview & SPA Clean Disposal ---------------- */
+if (typeof window.__HV_REGISTER_DISPOSE__ === "function") {
+  window.__HV_REGISTER_DISPOSE__(() => {
+    wsDisposed = true;
+    wsGuestStopped = true;
+    if (wsRetryTimer) { clearTimeout(wsRetryTimer); wsRetryTimer = null; }
+    if (wsInstance) { try { wsInstance.close(1000, "disposed"); } catch {} wsInstance = null; }
+    stopGuestSessionTimer();
+    if (payPollTimer) { clearInterval(payPollTimer); payPollTimer = null; }
+    if (toastT) { clearTimeout(toastT); toastT = null; }
+    if (setDish.t) { clearTimeout(setDish.t); setDish.t = null; }
+    if (fpos.raf) { cancelAnimationFrame(fpos.raf); fpos.raf = 0; }
+    if (window.HVQrScanner && typeof window.HVQrScanner.isOpen === "function" && window.HVQrScanner.isOpen()) {
+      try { window.HVQrScanner.close(); } catch {}
+    }
+    if (bodyResizeObs) { try { bodyResizeObs.disconnect(); } catch {} }
+    if (ovTopResizeObs) { try { ovTopResizeObs.disconnect(); } catch {} }
+    if (typeof i18nUnsub === "function") { try { i18nUnsub(); } catch {} i18nUnsub = null; }
+    removeEventListener("scroll", requestFrame);
+    removeEventListener("resize", relayout);
+    removeEventListener("load", relayout);
+    removeEventListener("resize", syncOvTop);
+    removeEventListener("hashchange", onHashOrPop);
+    removeEventListener("popstate", onHashOrPop);
+    removeEventListener("hv:menu-updated", onMenuUpdatedEvent);
+    window.removeEventListener("keydown", onPartyModalEscapeGuard, true);
+    if (_wsOnlineHandler) removeEventListener("online", _wsOnlineHandler);
+    if (_wsOfflineHandler) removeEventListener("offline", _wsOfflineHandler);
+    if (_wsVisHandler) document.removeEventListener("visibilitychange", _wsVisHandler);
+  });
+}
+

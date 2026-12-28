@@ -27,10 +27,11 @@ function walk(dir, exts, out = []) {
 
 const errors = [];
 
-// 1. node --check on server.js and every JS file in src/server/ + src/web/
+// 1. node --check on server.js and every JS file in src/server/ + src/shared/ + src/web/
 const jsFiles = [
   path.join(ROOT, 'server.js'),
   ...walk(path.join(ROOT, 'src', 'server'), ['.js']),
+  ...walk(path.join(ROOT, 'src', 'shared'), ['.js']),
   ...walk(path.join(ROOT, 'src', 'web'), ['.js']),
 ];
 for (const file of jsFiles) {
@@ -89,15 +90,22 @@ const requiredFiles = [
   'src/server/db.js',
   'src/server/ws.js',
   'src/server/qr.js',
+  'src/server/qr-crypto.js',
+  'src/server/ai-translator.js',
   'src/server/xlsx.js',
   'src/server/modifiers.js',
+  'src/shared/i18n-pack.js',
   'src/web/shared/ops.css',
   'src/web/shared/client.js',
+  'src/web/shared/i18n.js',
+  'src/web/shared/qr-scanner.js',
   'src/web/storefront/index.html',
+  'src/web/clock/clock.html',
   'src/web/kitchen/kitchen.html',
   'src/web/hall/hall.html',
   'src/web/pos/pos.html',
   'src/web/admin/admin.html',
+  'tests/vendor/jsqr.js',
   'public/images/pho_bo.webp',
   'public/images/lantern_night.webp',
 ];

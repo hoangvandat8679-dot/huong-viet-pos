@@ -211,6 +211,14 @@
     spermTarget: null,
     spermDraft: {},
 
+    // M5: Owner-Only Employee QR Badges, System Language, Local AI & RSA QR Ring
+    staffBadges: [],
+    staffBadgesFilter: 'all',
+    staffBadgesSearch: '',
+    langConfig: null,
+    aiStatus: null,
+    qrStatus: null,
+
     // Dialog / Guard state
     editingTable: null,
     editingDish: null,
@@ -328,9 +336,16 @@
       if (userHasPerm('admin:staff')) {
         loadStaff({ silent: true });
         loadAttendance({ silent: true });
+        if (state.staffSubtab === 'qr-cards' && isCurrentUserOwner()) {
+          loadStaffBadges({ silent: true });
+        }
       }
     } else if (target === 'promos') {
       if (userHasPerm('admin:promos')) loadPromotions({ silent: true });
+    } else if (target === 'tables') {
+      if (userHasPerm('admin:tables')) {
+        loadQrStatus({ silent: true });
+      }
     } else if (target === 'features') {
       if (userHasPerm('admin:features')) {
         loadStoreSettings({ silent: true });
@@ -340,6 +355,9 @@
       if (userHasPerm('admin:settings')) {
         loadStoreSettings({ silent: true });
         loadHealth({ silent: true });
+        loadLanguageConfig({ silent: true });
+        loadAiStatus({ silent: true });
+        loadQrStatus({ silent: true });
       }
     }
   }
@@ -469,6 +487,14 @@
       switchStaffSubtab('list');
     }
 
+    // M5 Employee QR Card Studio: STRICTLY Owner-only (NEVER visible to Manager NV01!)
+    const qrCardSubBtn = $('subtab-staff-qr-cards');
+    const amOwner = isCurrentUserOwner();
+    if (qrCardSubBtn) qrCardSubBtn.hidden = !amOwner;
+    if (!amOwner && state.staffSubtab === 'qr-cards') {
+      switchStaffSubtab('list');
+    }
+
     // Show polite card when 0 admin:* tabs are allowed
     const noPermsCard = $('adm-no-perms-card');
     if (allowedTabs.length === 0) {
@@ -488,9 +514,10 @@
   }
 
   function switchStaffSubtab(sub) {
-    const allowed = ['live', 'attendance', 'perms'];
+    const allowed = ['live', 'attendance', 'perms', 'qr-cards'];
     let next = allowed.includes(sub) ? sub : 'list';
     if (next === 'perms' && !canManagePermissions()) next = 'list';
+    if (next === 'qr-cards' && !isCurrentUserOwner()) next = 'list';
     state.staffSubtab = next;
     $('subtab-staff-list')?.classList.toggle('is-active', state.staffSubtab === 'list');
     $('subtab-staff-list')?.setAttribute('aria-selected', state.staffSubtab === 'list' ? 'true' : 'false');
@@ -500,15 +527,20 @@
     $('subtab-staff-attendance')?.setAttribute('aria-selected', state.staffSubtab === 'attendance' ? 'true' : 'false');
     $('subtab-staff-perms')?.classList.toggle('is-active', state.staffSubtab === 'perms');
     $('subtab-staff-perms')?.setAttribute('aria-selected', state.staffSubtab === 'perms' ? 'true' : 'false');
+    $('subtab-staff-qr-cards')?.classList.toggle('is-active', state.staffSubtab === 'qr-cards');
+    $('subtab-staff-qr-cards')?.setAttribute('aria-selected', state.staffSubtab === 'qr-cards' ? 'true' : 'false');
     if ($('staff-pane-list')) $('staff-pane-list').hidden = state.staffSubtab !== 'list';
     if ($('staff-pane-live')) $('staff-pane-live').hidden = state.staffSubtab !== 'live';
     if ($('staff-pane-attendance')) $('staff-pane-attendance').hidden = state.staffSubtab !== 'attendance';
     if ($('staff-pane-perms')) $('staff-pane-perms').hidden = state.staffSubtab !== 'perms';
+    if ($('staff-pane-qr-cards')) $('staff-pane-qr-cards').hidden = state.staffSubtab !== 'qr-cards';
     if ($('btn-export-payroll-csv')) $('btn-export-payroll-csv').hidden = state.staffSubtab !== 'attendance';
     if (state.staffSubtab === 'live' || state.staffSubtab === 'attendance') {
       loadAttendance({ silent: true });
     } else if (state.staffSubtab === 'perms') {
       loadPermissions({ silent: true });
+    } else if (state.staffSubtab === 'qr-cards' && isCurrentUserOwner()) {
+      loadStaffBadges({ silent: true });
     }
   }
 
@@ -2212,6 +2244,7 @@
         const actionsCell = protectedFromMe
           ? `<span class="adm-muted-sm">Được bảo vệ</span>`
           : `<div class="adm-row-actions">
+               ${amOwner ? `<button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="staff-qr-card" data-id="${s.id}">Thẻ QR</button>` : ''}
                ${canPerms && !isRowOwner ? `<button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-act="staff-perms" data-id="${s.id}">Phân quyền</button>` : ''}
                <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="reset-pin" data-id="${s.id}">Đặt lại PIN</button>
                <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="edit-staff" data-id="${s.id}">Sửa</button>
@@ -2724,13 +2757,39 @@
     return /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(urlStr || '').trim());
   }
 
+  function safeQrEncode(text, preferredEcc = 'M') {
+    if (!QR || typeof QR.encode !== 'function') return null;
+    const order = preferredEcc === 'L' ? ['L'] : [preferredEcc, 'M', 'L'].filter((v, i, a) => a.indexOf(v) === i);
+    for (const ecc of order) {
+      try {
+        return QR.encode(text, { ecc });
+      } catch (err) {
+        if (err && err.code !== 'QR_PAYLOAD_TOO_LARGE') throw err;
+      }
+    }
+    return null;
+  }
+
+  function safeQrToSvg(text, opts = {}) {
+    if (!QR || typeof QR.toSVG !== 'function') {
+      return '<span class="hv-muted" style="font-size:0.75rem">QR chưa sẵn sàng</span>';
+    }
+    const matrix = safeQrEncode(text, opts.ecc || 'M');
+    if (!matrix) {
+      return '<span class="hv-muted" style="font-size:0.75rem">Mã QR quá dài</span>';
+    }
+    return QR.toSVG(matrix, Object.assign({ margin: 4, size: 196, dark: '#000000', light: '#ffffff' }, opts));
+  }
+
   function buildTableQrUrl(tableOrCode) {
     if (tableOrCode && typeof tableOrCode === 'object') {
       if (tableOrCode.qr_url && /^https?:\/\//i.test(String(tableOrCode.qr_url))) {
         return String(tableOrCode.qr_url);
       }
       const base = `${getEffectiveBaseUrl()}/order?ban=${encodeURIComponent(String(tableOrCode.code))}`;
-      return tableOrCode.qr_token ? `${base}&t=${encodeURIComponent(String(tableOrCode.qr_token))}` : base;
+      if (!tableOrCode.qr_token) return base;
+      const isRsa = tableOrCode.qr_mode === 'rsa_aes256' || String(tableOrCode.qr_token).length > 200;
+      return `${base}&${isRsa ? 'e' : 't'}=${encodeURIComponent(String(tableOrCode.qr_token))}`;
     }
     return `${getEffectiveBaseUrl()}/order?ban=${encodeURIComponent(String(tableOrCode))}`;
   }
@@ -2862,9 +2921,14 @@
         const statusLabel = HV.TABLE_STATUS_LABELS[statusKey] || 'Trống';
         const qrVer = Math.max(1, num(t.qr_token_version, 1));
         const qrUrl = buildTableQrUrl(t);
-        const svgMarkup = QR && typeof QR.toSVG === 'function'
-          ? QR.toSVG(qrUrl, { ecc: 'Q', margin: 4, size: 196, dark: '#000000', light: '#ffffff' })
-          : '<span class="hv-muted" style="font-size:0.75rem">QR chưa sẵn sàng</span>';
+        const isRsa = t.qr_mode === 'rsa_aes256' || (t.qr_token && String(t.qr_token).length > 200);
+        const svgMarkup = safeQrToSvg(qrUrl, { ecc: 'M', margin: 4, size: 196, dark: '#000000', light: '#ffffff' });
+        const modeBadge = isRsa
+          ? ` · <b>RSA+AES-256</b>${t.qr_kid ? ` · KID #${num(t.qr_kid)}` : ''}`
+          : t.qr_token
+          ? ' · <b>HMAC</b>'
+          : '';
+        const shortUrl = qrUrl.length > 96 ? `${qrUrl.slice(0, 56)}…${qrUrl.slice(-16)}` : qrUrl;
         return `
           <article class="adm-qr-card hv-card" data-code="${esc(codeStr)}" data-table-id="${t.id}">
             <div class="adm-qr-card-top">
@@ -2874,9 +2938,9 @@
               </div>
               <span class="adm-status-pill st-${esc(statusKey)}">${esc(statusLabel)}</span>
             </div>
-            <div class="adm-qr-meta">${esc(t.zone)} · <span class="hv-num">${num(t.seats, 4)}</span> ghế${t.qr_token ? ' · <b>HMAC</b>' : ''}</div>
+            <div class="adm-qr-meta">${esc(t.zone)} · <span class="hv-num">${num(t.seats, 4)}</span> ghế${modeBadge}</div>
             <div class="adm-qr-svg-box">${svgMarkup}</div>
-            <code class="adm-qr-url">${esc(qrUrl)}</code>
+            <code class="adm-qr-url" title="${esc(qrUrl)}">${esc(shortUrl)}</code>
             <div class="adm-qr-actions">
               <button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-act="download-png" data-id="${t.id}">Tải ảnh QR</button>
               <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-act="rotate-qr" data-id="${t.id}">Xoay QR</button>
@@ -2901,9 +2965,11 @@
         const codeStr = String(t.code);
         const customName = t.name && t.name.trim() && t.name.trim() !== `Bàn ${codeStr}` ? ` · ${t.name.trim()}` : '';
         const qrUrl = buildTableQrUrl(t);
-        const svgMarkup = QR && typeof QR.toSVG === 'function'
-          ? QR.toSVG(qrUrl, { ecc: 'Q', margin: 4, size: svgPx, dark: '#000000', light: '#ffffff' })
-          : '';
+        const isRsa = t.qr_mode === 'rsa_aes256' || (t.qr_token && String(t.qr_token).length > 200);
+        const svgMarkup = safeQrToSvg(qrUrl, { ecc: 'M', margin: 4, size: svgPx, dark: '#000000', light: '#ffffff' });
+        const displayUrl = isRsa
+          ? `${baseUrl}/order?ban=${codeStr} (RSA KID #${num(t.qr_kid, state.qrStatus?.tableActiveKid || 1)})`
+          : qrUrl;
         return `
           <article class="print-qr-card" data-code="${esc(codeStr)}">
             <div class="print-qr-brand">${esc(restName)}</div>
@@ -2911,7 +2977,7 @@
             <div class="print-qr-meta">${esc(t.zone)} · ${num(t.seats, 4)} ghế</div>
             <div class="print-qr-svg">${svgMarkup}</div>
             <div class="print-qr-hint">Quét mã QR để xem thực đơn &amp; gọi món</div>
-            <div class="print-qr-url">${esc(qrUrl)}</div>
+            <div class="print-qr-url">${esc(displayUrl)}</div>
           </article>
         `;
       })
@@ -2933,9 +2999,22 @@
     }
     const codeStr = String(table.code);
     const qrUrl = buildTableQrUrl(table);
-    const matrixObj = QR.encode(qrUrl, { ecc: 'Q' });
+    const matrixObj = safeQrEncode(qrUrl, 'M');
+    if (!matrixObj) {
+      HV.toast('Mã QR quá dài — không thể xuất ảnh PNG', 'error');
+      return;
+    }
     const restName = (state.storeSettings?.store_name || state.settings?.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT').toUpperCase();
-    const W = 600, H = 720;
+    const quiet = 4;
+    const totalMods = matrixObj.size + quiet * 2;
+    const W = 680;
+    const modPx = Math.max(4, Math.floor(460 / totalMods));
+    const qrBoxPx = modPx * totalMods;
+    const ox = Math.floor((W - qrBoxPx) / 2);
+    const oy = 172;
+    const footerY = oy + qrBoxPx + 42;
+    const H = Math.max(760, footerY + 64);
+
     const cv = document.createElement('canvas');
     cv.width = W; cv.height = H;
     const ctx = cv.getContext('2d');
@@ -2948,8 +3027,6 @@
     const displayTitle = table.name && table.name.trim() && table.name.trim() !== `Bàn ${codeStr}` ? `BÀN ${codeStr} — ${table.name.trim()}` : `BÀN ${codeStr}`;
     ctx.fillStyle = '#0f172a'; ctx.font = '800 34px "Be Vietnam Pro", system-ui, sans-serif'; ctx.fillText(displayTitle, W / 2, 118);
     ctx.fillStyle = '#475569'; ctx.font = '500 19px "Be Vietnam Pro", system-ui, sans-serif'; ctx.fillText(`${table.zone} · ${num(table.seats, 4)} ghế`, W / 2, 148);
-    const quiet = 4, totalMods = matrixObj.size + quiet * 2, modPx = Math.max(6, Math.floor(420 / totalMods)), qrBoxPx = modPx * totalMods;
-    const ox = Math.floor((W - qrBoxPx) / 2), oy = 172;
     ctx.fillStyle = '#ffffff'; ctx.fillRect(ox, oy, qrBoxPx, qrBoxPx);
     ctx.fillStyle = '#000000';
     for (let r = 0; r < matrixObj.size; r++) {
@@ -2957,9 +3034,12 @@
         if (matrixObj.modules[r][c]) ctx.fillRect(ox + (c + quiet) * modPx, oy + (r + quiet) * modPx, modPx, modPx);
       }
     }
-    const footerY = Math.max(oy + qrBoxPx + 34, 624);
     ctx.fillStyle = '#0f172a'; ctx.font = '700 20px "Be Vietnam Pro", system-ui, sans-serif'; ctx.fillText('Quét mã QR để xem thực đơn & gọi món tại bàn', W / 2, footerY);
-    ctx.fillStyle = '#475569'; ctx.font = '400 14px monospace'; ctx.fillText(qrUrl.length > 58 ? qrUrl.slice(0, 55) + '...' : qrUrl, W / 2, footerY + 28);
+    const isRsa = table.qr_mode === 'rsa_aes256' || (table.qr_token && String(table.qr_token).length > 200);
+    const subLine = isRsa
+      ? `RSA-2048 + AES-256 · KID #${num(table.qr_kid, state.qrStatus?.tableActiveKid || 1)} · Bàn ${codeStr}`
+      : (qrUrl.length > 58 ? qrUrl.slice(0, 55) + '...' : qrUrl);
+    ctx.fillStyle = '#475569'; ctx.font = '400 14px monospace'; ctx.fillText(subLine, W / 2, footerY + 28);
     cv.toBlob((blob) => {
       if (!blob) return;
       const blobUrl = URL.createObjectURL(blob);
@@ -3118,7 +3198,14 @@
     if ($('set-drawer-pin')) $('set-drawer-pin').value = String(Number(s.drawer_pin) === 1 ? 1 : 0);
     if ($('set-drawer-host')) $('set-drawer-host').value = s.drawer_printer_host || '';
     if ($('set-drawer-port')) $('set-drawer-port').value = String(num(s.drawer_printer_port, 9100));
-    if ($('set-qr-mode')) $('set-qr-mode').value = ['signed', 'approval_queue', 'open_demo'].includes(s.qr_security_mode) ? s.qr_security_mode : 'signed';
+    if ($('set-qr-mode')) {
+      $('set-qr-mode').value = ['rsa_aes256', 'signed', 'approval_queue', 'open_demo'].includes(s.qr_security_mode)
+        ? s.qr_security_mode
+        : 'rsa_aes256';
+    }
+    if ($('set-qr-rot-interval')) $('set-qr-rot-interval').value = String(num(s.qr_rotation_interval_sec, 900));
+    if ($('set-qr-rot-grace')) $('set-qr-rot-grace').value = String(num(s.qr_rotation_grace_sec, 180));
+    if ($('set-qr-guest-ttl')) $('set-qr-guest-ttl').value = String(num(s.qr_guest_session_ttl_sec, 10800));
     if ($('set-qr-threshold')) $('set-qr-threshold').value = String(num(s.qr_approval_threshold, 1500000));
     if ($('set-qr-max-items')) $('set-qr-max-items').value = String(num(s.qr_max_items, 20));
     if ($('set-qr-max-qty')) $('set-qr-max-qty').value = String(num(s.qr_max_qty_per_line, 10));
@@ -3145,7 +3232,10 @@
       drawer_pin: Number($('set-drawer-pin')?.value) === 1 ? 1 : 0,
       drawer_printer_host: $('set-drawer-host')?.value.trim() || '',
       drawer_printer_port: Math.min(65535, Math.max(1, Math.round(num($('set-drawer-port')?.value, 9100)))),
-      qr_security_mode: $('set-qr-mode')?.value || 'signed',
+      qr_security_mode: $('set-qr-mode')?.value || 'rsa_aes256',
+      qr_rotation_interval_sec: Math.min(3600, Math.max(60, Math.round(num($('set-qr-rot-interval')?.value, 900)))),
+      qr_rotation_grace_sec: Math.min(1800, Math.max(0, Math.round(num($('set-qr-rot-grace')?.value, 180)))),
+      qr_guest_session_ttl_sec: Math.min(86400, Math.max(60, Math.round(num($('set-qr-guest-ttl')?.value, 10800)))),
       qr_approval_threshold: Math.max(0, Math.round(num($('set-qr-threshold')?.value, 1500000))),
       qr_max_items: Math.min(200, Math.max(1, Math.round(num($('set-qr-max-items')?.value, 20)))),
       qr_max_qty_per_line: Math.min(100, Math.max(1, Math.round(num($('set-qr-max-qty')?.value, 10)))),
@@ -3157,6 +3247,8 @@
         renderVietQrPreview();
         HV.toast('Đã lưu cài đặt quán, két tiền & bảo mật QR', 'success');
         loadSecurityPosture({ silent: true });
+        loadQrStatus({ silent: true });
+        refreshTables().catch(() => {});
       } catch (err) {
         HV.toast(err.message || 'Không thể lưu cài đặt quán', 'error');
       }
@@ -3705,6 +3797,10 @@
         } catch (err) {
           HV.toast(err.message || 'Không thể cập nhật trạng thái nhân viên', 'error');
         }
+      } else if (btn.dataset.act === 'staff-qr-card' && isCurrentUserOwner()) {
+        state.staffBadgesSearch = s.staff_code || s.name || '';
+        if ($('badges-search')) $('badges-search').value = state.staffBadgesSearch;
+        switchStaffSubtab('qr-cards');
       } else if (btn.dataset.act === 'staff-perms') openStaffPermsDialog(s);
       else if (btn.dataset.act === 'reset-pin') openResetPinDialog(s);
       else if (btn.dataset.act === 'edit-staff') openStaffDialog(s);
@@ -3845,6 +3941,54 @@
       $(id)?.addEventListener('input', renderVietQrPreview);
     }
     $('btn-save-settings')?.addEventListener('click', saveStoreSettings);
+    $('btn-save-language')?.addEventListener('click', saveLanguageSettings);
+    $('btn-ai-probe')?.addEventListener('click', () => loadAiStatus({ silent: false, probe: true }));
+    $('btn-i18n-translate-all')?.addEventListener('click', runTranslateAllMenu);
+    $('btn-i18n-test-run')?.addEventListener('click', runTestTranslate);
+    $('i18n-test-text')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runTestTranslate();
+      }
+    });
+    $('btn-rotate-rsa-keys')?.addEventListener('click', () =>
+      rotateRsaKeysNow({ revokeGrace: false, triggerBtn: $('btn-rotate-rsa-keys') })
+    );
+    $('btn-tables-rotate-rsa')?.addEventListener('click', () =>
+      rotateRsaKeysNow({ revokeGrace: false, triggerBtn: $('btn-tables-rotate-rsa') })
+    );
+
+    // M5 Owner-Only Employee QR Card Studio listeners
+    $('btn-badges-refresh')?.addEventListener('click', () => loadStaffBadges({ silent: false }));
+    $('btn-badges-issue-missing')?.addEventListener('click', issueMissingStaffBadges);
+    $('btn-badges-print-all')?.addEventListener('click', () => {
+      if (!isCurrentUserOwner()) return;
+      const issued = state.staffBadges.filter((b) => b.has_badge && (b.qr_svg || b.svg || b.base45Token));
+      if (!issued.length) {
+        HV.toast('Chưa có thẻ QR hoạt động nào để in', 'warn');
+        return;
+      }
+      state.lastPrintJob = 'staff_badges';
+      populatePrintStaffBadgesSheet(issued, false);
+      window.print();
+    });
+    $('badges-search')?.addEventListener('input', (e) => {
+      state.staffBadgesSearch = e.target.value || '';
+      renderStaffBadges();
+    });
+    $('badges-status-chips')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-badge-filter]');
+      if (!chip) return;
+      state.staffBadgesFilter = chip.dataset.badgeFilter || 'all';
+      for (const b of document.querySelectorAll('#badges-status-chips [data-badge-filter]')) {
+        const on = b === chip;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      renderStaffBadges();
+    });
+    $('staff-badges-grid')?.addEventListener('click', handleStaffBadgeGridClick);
+
     $('btn-test-drawer-pulse')?.addEventListener('click', testDrawerPulse);
     $('btn-refresh-health')?.addEventListener('click', () => loadHealth({ silent: false }));
     $('btn-db-integrity')?.addEventListener('click', runDbIntegrityCheck);
@@ -4037,6 +4181,13 @@
     'qr.blocked': { label: 'Chặn QR sai', cat: 'auth', cls: 'st-danger' },
     'qr.approve': { label: 'Duyệt đơn QR', cat: 'order', cls: 'st-ok' },
     'qr.reject': { label: 'Từ chối QR', cat: 'order', cls: 'st-warn' },
+    'auth.login_qr_ok': { label: 'Đăng nhập thẻ QR', cat: 'auth', cls: 'st-ok' },
+    'auth.login_qr_failed': { label: 'Thẻ QR sai / thu hồi', cat: 'auth', cls: 'st-danger' },
+    'staff.badge_issued': { label: 'Cấp thẻ QR NV', cat: 'auth', cls: 'st-ok' },
+    'staff.badge_revoked': { label: 'Thu hồi thẻ QR NV', cat: 'auth', cls: 'st-danger' },
+    'qr.keys_rotated': { label: 'Xoay khóa RSA bàn', cat: 'settings', cls: 'st-info' },
+    'settings.language_updated': { label: 'Đổi ngôn ngữ HT', cat: 'settings', cls: 'st-info' },
+    'i18n.translate_all': { label: 'Dịch AI thực đơn', cat: 'settings', cls: 'st-ok' },
     'settings.update': { label: 'Đổi cài đặt', cat: 'settings', cls: 'st-info' },
   };
 
@@ -4067,7 +4218,12 @@
       badge.textContent = split ? 'Dual-Port Isolated (Public/Internal)' : 'Single-Port Mode';
     }
     if (!grid) return;
-    const qrLabels = { signed: 'Ký HMAC-SHA256', approval_queue: 'Hàng đợi duyệt đơn', open_demo: 'Mở demo LAN (Rủi ro)' };
+    const qrLabels = {
+      rsa_aes256: 'RSA-2048 + AES-256-GCM (Tự xoay)',
+      signed: 'Ký HMAC-SHA256',
+      approval_queue: 'Hàng đợi duyệt đơn',
+      open_demo: 'Mở demo LAN (Rủi ro)',
+    };
     const drawerLabels = { manual_box: 'Hộp tiền thủ công', escpos_lan: 'ESC/POS LAN TCP 9100' };
     grid.innerHTML = `
       <div class="adm-health-item">
@@ -5071,6 +5227,35 @@
         $('lockdown-message-input').value = payload.message;
       }
     });
+    ws.on('qr:keys_rotated', (payload) => {
+      if (payload && payload.status) {
+        state.qrStatus = Object.assign({}, state.qrStatus, payload.status);
+        renderQrStatus();
+      } else {
+        loadQrStatus({ silent: true });
+      }
+      if (userHasPerm('admin:tables')) refreshTables().catch(() => {});
+    });
+    ws.on('settings:language_updated', (payload) => {
+      if (payload) {
+        state.langConfig = payload;
+        fillLanguageForm(payload);
+        if (window.HVI18n && typeof window.HVI18n.applyRemoteConfig === 'function') {
+          window.HVI18n.applyRemoteConfig(payload).catch(() => {});
+        }
+      }
+    });
+    ws.on('i18n:updated', () => {
+      loadAiStatus({ silent: true });
+    });
+    ws.on('staff:updated', () => {
+      if (state.activeTab === 'staff') {
+        loadStaff({ silent: true });
+        if (state.staffSubtab === 'qr-cards' && isCurrentUserOwner()) {
+          loadStaffBadges({ silent: true });
+        }
+      }
+    });
     ws.on('settings:updated', (payload) => {
       if (payload?.settings) {
         state.settings = payload.settings;
@@ -5090,6 +5275,7 @@
       applyAdminTabPermissions();
       applyOwnerEmergencyControls();
       if (state.staffSubtab === 'perms' && canManagePermissions()) loadPermissions({ silent: true });
+      if (state.staffSubtab === 'qr-cards' && isCurrentUserOwner()) loadStaffBadges({ silent: true });
       if (state.activeTab === 'staff') loadStaff({ silent: true });
     });
     ws.on('payment:claimed', (p) => {
@@ -5327,26 +5513,545 @@
         custom_permissions: clean,
       });
       closeDialog($('dlg-staff-perms'));
-      HV.toast(`Đã lưu phân quyền riêng cho ${state.spermTarget.name}`, 'success');
-      await Promise.all([loadStaff({ silent: true }), loadPermissions({ silent: true })]);
+      HV.toast(
+        `Đã lưu phân quyền riêng cho ${state.spermTarget.name} — có hiệu lực ngay, không cần cấp lại thẻ QR`,
+        'success'
+      );
+      await Promise.all([
+        loadStaff({ silent: true }),
+        loadPermissions({ silent: true }),
+        isCurrentUserOwner() ? loadStaffBadges({ silent: true }) : Promise.resolve(),
+      ]);
     } catch (err) {
       HV.toast(err.message || 'Không thể lưu phân quyền riêng', 'error');
     }
   }
 
+  /* ========================================================================
+     16. M5: OWNER-ONLY EMPLOYEE QR CARD STUDIO, SYSTEM LANGUAGE, LOCAL AI & RSA
+     ======================================================================== */
+  async function loadStaffBadges(opts = {}) {
+    if (!isCurrentUserOwner()) return;
+    try {
+      const res = await HV.get('/api/admin/staff-badges');
+      state.staffBadges = Array.isArray(res?.items)
+        ? res.items
+        : Array.isArray(res?.badges)
+        ? res.badges
+        : [];
+      if (res?.qr_status) {
+        state.qrStatus = Object.assign({}, state.qrStatus, res.qr_status);
+        renderQrStatus();
+      }
+      renderStaffBadges();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải danh sách thẻ QR nhân viên', 'error');
+    }
+  }
+
+  function renderStaffBadges() {
+    const grid = $('staff-badges-grid');
+    if (!grid) return;
+    if (!isCurrentUserOwner()) {
+      grid.innerHTML = '';
+      return;
+    }
+    const all = Array.isArray(state.staffBadges) ? state.staffBadges : [];
+    const activeCount = all.filter((b) => b.has_badge && !b.badge_revoked_at).length;
+    const missingCount = Math.max(0, all.length - activeCount);
+    if ($('badges-kpi-total')) $('badges-kpi-total').textContent = String(all.length);
+    if ($('badges-kpi-active')) $('badges-kpi-active').textContent = String(activeCount);
+    if ($('badges-kpi-revoked')) $('badges-kpi-revoked').textContent = String(missingCount);
+
+    const qFold = HV.fold(state.staffBadgesSearch || '');
+    const filtered = all.filter((b) => {
+      const isAct = Boolean(b.has_badge && !b.badge_revoked_at);
+      if (state.staffBadgesFilter === 'active' && !isAct) return false;
+      if (state.staffBadgesFilter === 'missing' && isAct) return false;
+      if (qFold && !HV.fold(`${b.staff_code || ''} ${b.name || ''} ${b.role || ''}`).includes(qFold)) return false;
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      grid.innerHTML = '<div class="hv-card hv-empty" style="grid-column:1/-1;padding:28px;text-align:center;">Không có nhân viên phù hợp bộ lọc thẻ QR.</div>';
+      return;
+    }
+
+    grid.innerHTML = filtered
+      .map((b) => {
+        const isAct = Boolean(b.has_badge && !b.badge_revoked_at);
+        const isRevoked = Boolean(b.badge_revoked_at && !b.has_badge);
+        const statusCls = isAct ? 'st-ok' : isRevoked ? 'st-danger' : 'st-empty';
+        const statusLabel = isAct ? 'Đang hoạt động' : isRevoked ? 'Đã thu hồi' : 'Chưa cấp thẻ';
+        const serial = b.badge_id ? String(b.badge_id).slice(0, 8).toUpperCase() : '—';
+        const ver = Math.max(1, num(b.badge_version, 1));
+        const permCount = num(b.permissions_count, Array.isArray(b.permissions) ? b.permissions.length : 0);
+        const isRowOwner = b.role === 'owner' || Boolean(b.is_owner);
+        const roleHtml = isRowOwner
+          ? '<span class="adm-owner-full-pill">Chủ quán</span>'
+          : `<span class="adm-role-badge role-${esc(b.role || 'hall')}">${esc(ROLE_LABELS[b.role] || b.role || 'Nhân viên')}</span>`;
+        const bToken = b.base45Token || b.base45_token || b.badge?.base45Token || '';
+        const svgHtml = isAct
+          ? (b.qr_svg || b.svg || b.badge?.qr_svg || (bToken ? safeQrToSvg(bToken, { ecc: 'M', size: 192, margin: 4 }) : ''))
+          : '';
+        const qrContent = svgHtml || `
+          <div class="adm-badge-placeholder">
+            <strong>Chưa có thẻ QR hoạt động</strong>
+            <span>Nhấn “Cấp thẻ QR” để tạo mã RSA-2048 + AES-256 riêng cho nhân viên này.</span>
+          </div>`;
+        const footMeta = isAct
+          ? `Cấp lúc: ${esc(b.badge_issued_at ? HV.formatDateTime(b.badge_issued_at) : '—')}${b.badge_issued_by ? ` · Bởi ${esc(b.badge_issued_by)}` : ''}`
+          : isRevoked
+          ? `Thu hồi lúc: ${esc(HV.formatDateTime(b.badge_revoked_at))}`
+          : 'Chưa cấp thẻ QR nhân viên';
+        return `
+          <article class="adm-badge-card hv-card${isRevoked ? ' is-revoked' : ''}" data-staff-id="${b.id}" data-staff-code="${esc(b.staff_code || '')}">
+            <div class="adm-badge-card-head">
+              <div class="adm-badge-identity">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <span class="adm-staff-code-pill">${esc(b.staff_code || '')}</span>
+                  ${roleHtml}
+                </div>
+                <strong style="font-size:0.95rem;color:var(--hv-ink)">${esc(b.name || '')}</strong>
+              </div>
+              <span class="adm-status-pill ${statusCls}">${esc(statusLabel)}</span>
+            </div>
+            <div class="adm-badge-meta-strip">
+              <span class="hv-num">Serial: <strong>#${esc(serial)}</strong> · v${ver}</span>
+              <span class="hv-num"><strong>${permCount}/32 quyền</strong> · tức thì</span>
+            </div>
+            <div class="adm-badge-svg-box">${qrContent}</div>
+            <div class="adm-badge-foot-meta">${footMeta}</div>
+            <div class="adm-badge-actions">
+              ${
+                !isAct
+                  ? `<button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-bact="issue" data-id="${b.id}">Cấp thẻ QR</button>`
+                  : `<button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-bact="reissue" data-id="${b.id}">Cấp lại / Xoay</button>
+                     <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-bact="download-png" data-id="${b.id}">Tải PNG</button>
+                     <button type="button" class="hv-btn hv-btn-sm hv-btn-outline" data-bact="print-one" data-id="${b.id}">In thẻ</button>
+                     <button type="button" class="hv-btn hv-btn-sm hv-btn-danger" data-bact="revoke" data-id="${b.id}">Thu hồi</button>`
+              }
+              ${!isRowOwner ? `<button type="button" class="hv-btn hv-btn-sm hv-btn-gold" data-bact="edit-perms" data-id="${b.id}">Sửa quyền ngay</button>` : ''}
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  async function issueStaffBadge(staffId, rotate = false) {
+    if (!isCurrentUserOwner()) return;
+    try {
+      const res = await HV.post(`/api/admin/staff/${encodeURIComponent(staffId)}/badge/issue`, { rotate: Boolean(rotate) });
+      HV.toast(
+        rotate
+          ? `Đã cấp lại thẻ QR mới cho ${res?.staff?.staff_code || 'NV'} (thẻ cũ đã vô hiệu)`
+          : `Đã cấp thẻ QR RSA+AES-256 cho ${res?.staff?.staff_code || 'NV'}`,
+        'success'
+      );
+      await loadStaffBadges({ silent: true });
+    } catch (err) {
+      HV.toast(err.message || 'Không thể cấp thẻ QR nhân viên', 'error');
+    }
+  }
+
+  async function issueMissingStaffBadges() {
+    if (!isCurrentUserOwner()) return;
+    const missing = state.staffBadges.filter((b) => !b.has_badge || b.badge_revoked_at);
+    if (!missing.length) {
+      HV.toast('Tất cả nhân viên đã có thẻ QR đang hoạt động.', 'info');
+      return;
+    }
+    const btn = $('btn-badges-issue-missing');
+    const run = async () => {
+      let okCount = 0;
+      for (const b of missing) {
+        try {
+          await HV.post(`/api/admin/staff/${encodeURIComponent(b.id)}/badge/issue`, { rotate: false });
+          okCount++;
+        } catch (_) {}
+      }
+      HV.toast(`Đã cấp mới ${okCount}/${missing.length} thẻ QR nhân viên.`, 'success');
+      await loadStaffBadges({ silent: true });
+    };
+    return HV.withButtonLock ? HV.withButtonLock(btn, run, 'Đang cấp…') : run();
+  }
+
+  function downloadStaffBadgePng(b) {
+    const token = b.base45Token || b.base45_token || b.badge?.base45Token || '';
+    if (!token) {
+      HV.toast('Nhân viên chưa có thẻ QR hoạt động', 'warn');
+      return;
+    }
+    const matrixObj = safeQrEncode(token, 'M');
+    if (!matrixObj) {
+      HV.toast('Không thể tạo ảnh PNG cho thẻ QR này', 'error');
+      return;
+    }
+    const restName = (state.storeSettings?.store_name || state.settings?.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT').toUpperCase();
+    const quiet = 4;
+    const totalMods = matrixObj.size + quiet * 2;
+    const W = 640;
+    const modPx = Math.max(4, Math.floor(420 / totalMods));
+    const qrBoxPx = modPx * totalMods;
+    const ox = Math.floor((W - qrBoxPx) / 2);
+    const oy = 250;
+    const footerY = oy + qrBoxPx + 44;
+    const H = Math.max(900, footerY + 76);
+
+    const cv = document.createElement('canvas');
+    cv.width = W;
+    cv.height = H;
+    const ctx = cv.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+
+    // Header band
+    ctx.fillStyle = '#0f766e';
+    ctx.fillRect(0, 0, W, 128);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.font = '800 24px "Be Vietnam Pro", system-ui, sans-serif';
+    ctx.fillText(restName, W / 2, 56);
+    ctx.font = '600 16px "Be Vietnam Pro", system-ui, sans-serif';
+    ctx.fillText('THẺ QR NHÂN VIÊN · RSA-2048 + AES-256', W / 2, 94);
+
+    // Staff identity
+    ctx.fillStyle = '#0f172a';
+    ctx.font = '800 32px "Be Vietnam Pro", system-ui, sans-serif';
+    ctx.fillText(`${b.staff_code || ''} · ${b.name || ''}`, W / 2, 182);
+    ctx.fillStyle = '#475569';
+    ctx.font = '600 20px "Be Vietnam Pro", system-ui, sans-serif';
+    ctx.fillText(ROLE_LABELS[b.role] || b.role || 'Nhân viên', W / 2, 218);
+
+    // QR Code
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(ox, oy, qrBoxPx, qrBoxPx);
+    ctx.fillStyle = '#000000';
+    for (let r = 0; r < matrixObj.size; r++) {
+      for (let c = 0; c < matrixObj.size; c++) {
+        if (matrixObj.modules[r][c]) {
+          ctx.fillRect(ox + (c + quiet) * modPx, oy + (r + quiet) * modPx, modPx, modPx);
+        }
+      }
+    }
+
+    // Footer
+    const serial = b.badge_id ? String(b.badge_id).slice(0, 8).toUpperCase() : '—';
+    const ver = Math.max(1, num(b.badge_version, 1));
+    ctx.fillStyle = '#0f172a';
+    ctx.font = '700 18px monospace';
+    ctx.fillText(`v${ver} · #${serial}`, W / 2, footerY);
+    ctx.fillStyle = '#475569';
+    ctx.font = '500 16px "Be Vietnam Pro", system-ui, sans-serif';
+    ctx.fillText('Quét tại Kiosk Chấm công / POS / Bếp / Hall / Quản trị', W / 2, footerY + 32);
+
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(12, 12, W - 24, H - 24);
+
+    cv.toBlob((blob) => {
+      if (!blob) return;
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = `The-QR-${String(b.staff_code || b.id).replace(/[^a-zA-Z0-9_-]+/g, '-')}-v${ver}.png`;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    }, 'image/png');
+  }
+
+  function populatePrintStaffBadgesSheet(list, isSingle) {
+    const printArea = $('admin-print-area');
+    if (!printArea) return;
+    const restName = state.storeSettings?.store_name || state.settings?.restaurant_name || 'NHÀ HÀNG HƯƠNG VIỆT';
+    const cardsHtml = list
+      .map((b) => {
+        const bToken = b.base45Token || b.base45_token || b.badge?.base45Token || '';
+        const svgMarkup = b.qr_svg || b.svg || b.badge?.qr_svg || (bToken ? safeQrToSvg(bToken, { ecc: 'M', size: 190, margin: 4 }) : '');
+        const serial = b.badge_id ? String(b.badge_id).slice(0, 8).toUpperCase() : '—';
+        const ver = Math.max(1, num(b.badge_version, 1));
+        return `
+          <article class="print-badge-card">
+            <div class="print-badge-brand">${esc(restName)} · THẺ NHÂN VIÊN</div>
+            <div class="print-badge-name">${esc(b.staff_code || '')} · ${esc(b.name || '')}</div>
+            <div class="print-badge-role">${esc(ROLE_LABELS[b.role] || b.role || 'Nhân viên')}</div>
+            <div class="print-badge-svg">${svgMarkup}</div>
+            <div class="print-badge-serial">RSA+AES-256 · v${ver} · #${esc(serial)}</div>
+          </article>
+        `;
+      })
+      .join('');
+    printArea.innerHTML = `
+      <div class="print-sheet-header">
+        <h1>${esc(restName)} — THẺ QR NHÂN VIÊN (RSA + AES-256)</h1>
+        <p>Tổng cộng: ${list.length} thẻ · Quyền cập nhật trực tiếp trên hệ thống không cần in lại thẻ</p>
+      </div>
+      <div class="print-badge-grid ${isSingle ? 'is-single' : ''}">${cardsHtml}</div>
+    `;
+  }
+
+  function handleStaffBadgeGridClick(e) {
+    if (!isCurrentUserOwner()) return;
+    const btn = e.target.closest('button[data-bact]');
+    if (!btn) return;
+    const id = btn.dataset.id;
+    const b = state.staffBadges.find((x) => String(x.id) === String(id));
+    if (!b) return;
+    const act = btn.dataset.bact;
+    if (act === 'issue') {
+      issueStaffBadge(b.id, false);
+    } else if (act === 'reissue') {
+      openConfirmDialog({
+        title: 'Cấp lại / Xoay thẻ QR nhân viên?',
+        entityName: `${b.staff_code} · ${b.name}`,
+        message: 'Thẻ QR cũ và các phiên đăng nhập đang hoạt động của nhân viên này sẽ bị vô hiệu ngay lập tức.',
+        onConfirm: () => issueStaffBadge(b.id, true),
+      });
+    } else if (act === 'revoke') {
+      openConfirmDialog({
+        title: 'Thu hồi thẻ QR nhân viên?',
+        entityName: `${b.staff_code} · ${b.name}`,
+        message: 'Thẻ QR nhân viên và toàn bộ phiên đăng nhập / WebSocket của tài khoản này sẽ bị thu hồi ngay lập tức.',
+        onConfirm: async () => {
+          try {
+            await HV.post(`/api/admin/staff/${encodeURIComponent(b.id)}/badge/revoke`, {});
+            HV.toast(`Đã thu hồi thẻ QR của ${b.staff_code} · ${b.name}`, 'warn');
+            await loadStaffBadges({ silent: true });
+          } catch (err) {
+            HV.toast(err.message || 'Không thể thu hồi thẻ QR', 'error');
+          }
+        },
+      });
+    } else if (act === 'download-png') {
+      downloadStaffBadgePng(b);
+    } else if (act === 'print-one') {
+      state.lastPrintJob = 'staff_badges';
+      populatePrintStaffBadgesSheet([b], true);
+      window.print();
+    } else if (act === 'edit-perms') {
+      const staffObj = state.staff.find((s) => String(s.id) === String(b.id)) || b;
+      openStaffPermsDialog(staffObj);
+    }
+  }
+
+  /* ---------------- System Language & Local AI Translation ---------------- */
+  const LANG_SCREENS = ['storefront', 'order', 'clock', 'kitchen', 'hall', 'pos', 'admin'];
+
+  async function loadLanguageConfig(opts = {}) {
+    try {
+      const res = await HV.get('/api/i18n/config');
+      state.langConfig = res || null;
+      fillLanguageForm(res || {});
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải cấu hình ngôn ngữ', 'error');
+    }
+  }
+
+  function fillLanguageForm(cfg = {}) {
+    const g = cfg.global_lang || cfg.lang_global || 'vi';
+    if ($('set-lang-global')) $('set-lang-global').value = g;
+    const screens = cfg.screens || {};
+    for (const sc of LANG_SCREENS) {
+      const el = $(`set-lang-${sc}`);
+      if (el) {
+        el.value = screens[sc] || cfg[`lang_screen_${sc}`] || 'inherit';
+      }
+    }
+  }
+
+  async function saveLanguageSettings() {
+    const btn = $('btn-save-language');
+    const langGlobal = $('set-lang-global')?.value || 'vi';
+    const screens = {};
+    for (const sc of LANG_SCREENS) {
+      screens[sc] = $(`set-lang-${sc}`)?.value || 'inherit';
+    }
+    const payload = {
+      lang_global: langGlobal,
+      global_lang: langGlobal,
+      screens,
+    };
+    const run = async () => {
+      try {
+        const res = await HV.put('/api/admin/settings/language', payload);
+        state.langConfig = res;
+        fillLanguageForm(res);
+        if (window.HVI18n && typeof window.HVI18n.applyRemoteConfig === 'function') {
+          await window.HVI18n.applyRemoteConfig(res).catch(() => {});
+        }
+        HV.toast('Đã lưu cài đặt ngôn ngữ hệ thống và đồng bộ các màn hình', 'success');
+      } catch (err) {
+        HV.toast(err.message || 'Không thể lưu cài đặt ngôn ngữ', 'error');
+      }
+    };
+    return HV.withButtonLock ? HV.withButtonLock(btn, run, 'Đang lưu…') : run();
+  }
+
+  async function loadAiStatus(opts = {}) {
+    try {
+      const params = opts.probe ? { probe: 1 } : undefined;
+      const res = await HV.get('/api/admin/i18n/status', params);
+      state.aiStatus = res || null;
+      renderAiStatus();
+      if (opts.probe && !opts.silent) {
+        HV.toast(
+          res?.localLlmReachable
+            ? `Local LLM đang hoạt động (${res.localLlmModel || 'local-llm'})`
+            : 'Local LLM chưa bật — đang chạy chế độ từ điển ẩm thực nội bộ (<5ms, 0 Cloud)',
+          'info'
+        );
+      }
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể kiểm tra trạng thái AI nội bộ', 'error');
+    }
+  }
+
+  function renderAiStatus() {
+    const st = state.aiStatus || {};
+    const badge = $('ai-engine-badge');
+    const llmOn = Boolean(st.localLlmReachable);
+    if (badge) {
+      badge.className = `adm-status-pill ${llmOn ? 'st-ok' : 'st-info'}`;
+      badge.textContent = llmOn ? 'Local LLM Online' : 'Local Lexicon Ready';
+    }
+    if ($('ai-stat-engine')) $('ai-stat-engine').textContent = st.activeEngine || 'local-lexicon';
+    if ($('ai-stat-llm')) {
+      $('ai-stat-llm').textContent = llmOn
+        ? `Đang kết nối (${st.localLlmModel || st.localLlmUrl || '127.0.0.1'})`
+        : `Dự phòng từ điển nội bộ (${st.localLlmUrl || '127.0.0.1:8090'})`;
+    }
+    const cacheNum = num(st.cacheCount ?? st.stats?.total, 0);
+    if ($('ai-stat-cache')) $('ai-stat-cache').textContent = `${cacheNum} bản dịch`;
+    if ($('ai-stat-privacy')) {
+      $('ai-stat-privacy').textContent = st.zeroExternalApi !== false ? '100% Nội bộ · 0 Cloud/Google' : 'Nội bộ';
+    }
+  }
+
+  async function runTranslateAllMenu() {
+    const btn = $('btn-i18n-translate-all');
+    const out = $('i18n-translate-all-result');
+    const run = async () => {
+      try {
+        const res = await HV.post('/api/admin/i18n/translate-all', {
+          langs: ['en', 'zh', 'ja', 'ko'],
+        });
+        const msg = `Đã dịch ${num(res?.translatedCount)} mục mới / ${num(res?.cachedCount)} từ cache (${res?.engine || 'local-lexicon'})`;
+        if (out) out.textContent = msg;
+        HV.toast(msg, 'success');
+        await loadAiStatus({ silent: true });
+      } catch (err) {
+        HV.toast(err.message || 'Không thể dịch tự động toàn bộ thực đơn', 'error');
+      }
+    };
+    return HV.withButtonLock ? HV.withButtonLock(btn, run, 'Đang dịch…') : run();
+  }
+
+  async function runTestTranslate() {
+    const text = ($('i18n-test-text')?.value || '').trim();
+    const tgt = $('i18n-test-tgt')?.value || 'en';
+    const out = $('i18n-test-result');
+    if (!text) {
+      HV.toast('Vui lòng nhập cụm từ cần dịch thử', 'warn');
+      return;
+    }
+    const btn = $('btn-i18n-test-run');
+    const run = async () => {
+      try {
+        const res = await HV.post('/api/i18n/translate', {
+          text,
+          src: 'vi',
+          tgt,
+          context: 'menu',
+        });
+        if (out) {
+          out.hidden = false;
+          out.textContent = `${res.translated || ''} [${res.engine || 'local-lexicon'} · ${num(res.latencyMs)}ms${res.cached ? ' · cache' : ''}]`;
+        }
+      } catch (err) {
+        HV.toast(err.message || 'Không thể dịch thử', 'error');
+      }
+    };
+    return HV.withButtonLock ? HV.withButtonLock(btn, run, 'Đang dịch…') : run();
+  }
+
+  /* ---------------- RSA+AES-256 Table QR Status & Manual Rotation ---------------- */
+  async function loadQrStatus(opts = {}) {
+    try {
+      const res = await HV.get('/api/qr/status');
+      state.qrStatus = res || null;
+      renderQrStatus();
+    } catch (err) {
+      if (!opts.silent) HV.toast(err.message || 'Không thể tải trạng thái khóa RSA bàn', 'error');
+    }
+  }
+
+  function renderQrStatus() {
+    const st = state.qrStatus || {};
+    const activeKid = st.tableActiveKid != null ? `#${st.tableActiveKid}` : '—';
+    const graceKids = Array.isArray(st.tableGraceKids) && st.tableGraceKids.length
+      ? st.tableGraceKids.map((k) => `#${k}`).join(', ')
+      : 'Không có';
+    const revokedCount = num(st.tableRevokedCount, 0);
+    const lastStr = st.lastRotatedAt ? HV.formatTime(st.lastRotatedAt) : '—';
+    const nextStr = st.nextRotationAt ? HV.formatTime(st.nextRotationAt) : '—';
+
+    if ($('qr-stat-active-kid')) $('qr-stat-active-kid').textContent = activeKid;
+    if ($('qr-stat-grace-kids')) $('qr-stat-grace-kids').textContent = graceKids;
+    if ($('qr-stat-revoked-count')) $('qr-stat-revoked-count').textContent = String(revokedCount);
+    if ($('qr-stat-rot-times')) $('qr-stat-rot-times').textContent = `${lastStr} / ${nextStr}`;
+
+    const pill = $('tables-rsa-status-pill');
+    if (pill) {
+      const mode = st.mode || state.storeSettings?.qr_security_mode || 'rsa_aes256';
+      pill.textContent = mode === 'rsa_aes256'
+        ? `RSA+AES-256 · KID ${activeKid}`
+        : `Chế độ QR: ${mode}`;
+    }
+  }
+
+  async function rotateRsaKeysNow({ revokeGrace = false, triggerBtn = null } = {}) {
+    const btn = triggerBtn || $('btn-rotate-rsa-keys') || $('btn-tables-rotate-rsa');
+    const run = async () => {
+      try {
+        const res = await HV.post('/api/admin/qr-keys/rotate', { revoke_grace: Boolean(revokeGrace) });
+        if (res?.status) state.qrStatus = Object.assign({}, state.qrStatus, res.status);
+        renderQrStatus();
+        await refreshTables().catch(() => {});
+        HV.toast(
+          `Đã xoay khóa RSA bàn sang KID #${res?.activeKid || '?'} — khách đang ngồi không bị gián đoạn`,
+          'success'
+        );
+      } catch (err) {
+        HV.toast(err.message || 'Không thể xoay khóa RSA bàn', 'error');
+      }
+    };
+    return HV.withButtonLock ? HV.withButtonLock(btn, run, 'Đang xoay…') : run();
+  }
+
   async function init() {
     bindEvents();
+    if (window.HVI18n && typeof window.HVI18n.init === 'function') {
+      window.HVI18n.init({ screen: 'admin' }).catch(() => {});
+    }
     window.addEventListener('hv:permissions-updated', () => {
       applyAdminTabPermissions();
       applyOwnerEmergencyControls();
-      if (state.activeTab === 'staff') renderStaff();
+      if (state.activeTab === 'staff') {
+        renderStaff();
+        if (state.staffSubtab === 'qr-cards' && isCurrentUserOwner()) loadStaffBadges({ silent: true });
+      }
     });
     let qTab = null;
     try {
       qTab = new URLSearchParams(window.location.search).get('tab');
     } catch (_) {}
 
-    // Enforce RBAC Owner / Manager / view:admin PIN gate BEFORE fetching /api/admin/*
+    // Enforce RBAC Owner / Manager / view:admin QR + PIN gate BEFORE fetching /api/admin/*
     if (HV.auth && typeof HV.auth.requireRole === 'function') {
       try {
         const staff = await HV.auth.requireRole(['owner', 'manager'], { permission: 'view:admin' });
@@ -5374,6 +6079,10 @@
       state.network = boot.network || state.network;
       state.tables = Array.isArray(boot.tables) ? boot.tables : [];
       state.menu = Array.isArray(boot.menu) ? boot.menu : [];
+      if (boot.i18n) {
+        state.langConfig = boot.i18n;
+        fillLanguageForm(boot.i18n);
+      }
 
       initRevenuePickers(boot.businessDate);
       renderNetworkConfig();
@@ -5390,6 +6099,9 @@
         userHasPerm('admin:settings') || userHasPerm('admin:features') ? loadStoreSettings({ silent: true }) : Promise.resolve(),
         userHasPerm('admin:menu') ? loadRecipes({ silent: true }) : Promise.resolve(),
         userHasPerm('admin:settings') ? loadHealth({ silent: true }) : Promise.resolve(),
+        userHasPerm('admin:settings') ? loadLanguageConfig({ silent: true }) : Promise.resolve(),
+        userHasPerm('admin:settings') || userHasPerm('view:admin') ? loadAiStatus({ silent: true }) : Promise.resolve(),
+        userHasPerm('admin:tables') || userHasPerm('admin:settings') ? loadQrStatus({ silent: true }) : Promise.resolve(),
         userHasPerm('admin:audit') ? loadAnomalies({ silent: true }) : Promise.resolve(),
       ];
       await Promise.allSettled(tasks);

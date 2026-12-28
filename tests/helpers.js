@@ -1694,6 +1694,13 @@ function buildMinimalValidXlsxBuffer({ includeFourthSheet = true } = {}) {
  * directing all downloads strictly into scratch downloadDir.
  */
 async function launchTestBrowser(downloadDir) {
+  if (!puppeteer) {
+    const err = new Error(
+      'PUPPETEER_NOT_INSTALLED: puppeteer-core not found; browser UI verified via Tier 10 Sub-Tier 4 Python Playwright'
+    );
+    err.code = 'SKIP_NO_PUPPETEER';
+    throw err;
+  }
   fs.mkdirSync(downloadDir, { recursive: true });
   const browser = await puppeteer.launch({
     executablePath: CHROME_PATH,

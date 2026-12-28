@@ -1050,17 +1050,35 @@ async function runLiveSuite({ selectedTiers, filter }) {
           }
         } catch (err) {
           const elapsed = Math.round(performance.now() - testStart);
-          const msg = err && err.stack ? err.stack : String(err);
-          console.error(`  [FAIL] ${t.id} (${t.feature}) ${title} [${elapsed}ms]\n    ${msg.split('\n').join('\n    ')}`);
-          results.push({
-            id: t.id,
-            tier: tm.tier,
-            feature: t.feature,
-            ok: false,
-            elapsed,
-            error: err && err.message ? err.message : String(err),
-          });
-          serverDirty = true;
+          if (err && err.code === 'SKIP_NO_PUPPETEER') {
+            const reason = err.message || 'puppeteer-core not installed';
+            console.log(`  [SKIP] ${t.id} (${t.feature}) ${title} [${elapsed}ms] — ${reason}`);
+            results.push({
+              id: t.id,
+              tier: tm.tier,
+              feature: t.feature,
+              ok: false,
+              skipped: true,
+              elapsed,
+              reason,
+            });
+            if (!t.readOnly) {
+              serverDirty = true;
+            }
+          } else {
+            const msg = err && err.stack ? err.stack : String(err);
+            console.error(`  [FAIL] ${t.id} (${t.feature}) ${title} [${elapsed}ms]\n    ${msg.split('\n').join('\n    ')}`);
+            results.push({
+              id: t.id,
+              tier: tm.tier,
+              feature: t.feature,
+              ok: false,
+              skipped: false,
+              elapsed,
+              error: err && err.message ? err.message : String(err),
+            });
+            serverDirty = true;
+          }
         } finally {
           for (const ws of openedWs) {
             await ws.close().catch(() => {});
@@ -1085,18 +1103,25 @@ async function runLiveSuite({ selectedTiers, filter }) {
     fs.rmSync(scratchDir, { recursive: true, force: true });
   }
 
-  const passed = results.filter((r) => r.ok).length;
-  const failed = results.filter((r) => !r.ok).length;
+  const passed = results.filter((r) => r.ok && !r.skipped).length;
+  const skipped = results.filter((r) => r.skipped).length;
+  const failed = results.filter((r) => !r.ok && !r.skipped).length;
   const totalMs = Math.round(performance.now() - suiteStarted);
 
   console.log('\n============================================================');
   console.log(
-    `E2E SUMMARY: ${passed}/${results.length} PASSED, ${failed} FAILED (${totalMs}ms)`
+    `E2E SUMMARY: ${passed}/${results.length} PASSED, ${failed} FAILED, ${skipped} SKIPPED (${totalMs}ms)`
   );
   if (failed > 0) {
     console.error('Failed tests:');
-    for (const f of results.filter((r) => !r.ok)) {
+    for (const f of results.filter((r) => !r.ok && !r.skipped)) {
       console.error(`  - ${f.id}: ${f.error}`);
+    }
+  }
+  if (skipped > 0) {
+    console.log(`Skipped tests (${skipped}, missing puppeteer-core):`);
+    for (const s of results.filter((r) => r.skipped)) {
+      console.log(`  - ${s.id}: ${s.reason}`);
     }
   }
   console.log('============================================================');

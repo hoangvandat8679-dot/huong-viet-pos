@@ -448,7 +448,8 @@
   }
 
   async function handleServeItem(itemId) {
-    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:hall_serve')) {
+    const curStaff = HV.auth && typeof HV.auth.getStaff === 'function' ? HV.auth.getStaff() : null;
+    if (curStaff && typeof HV.auth.can === 'function' && !HV.auth.can('action:hall_serve')) {
       HV.toast('Tài khoản của bạn chưa được cấp quyền xác nhận đáp món Hall.', 'warn');
       return;
     }
@@ -478,7 +479,8 @@
   }
 
   async function handleServeTray(orderId, tableCode) {
-    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:hall_serve')) {
+    const curStaff = HV.auth && typeof HV.auth.getStaff === 'function' ? HV.auth.getStaff() : null;
+    if (curStaff && typeof HV.auth.can === 'function' && !HV.auth.can('action:hall_serve')) {
       HV.toast('Tài khoản của bạn chưa được cấp quyền xác nhận đáp món Hall.', 'warn');
       return;
     }
@@ -622,14 +624,22 @@
     }
   });
 
-  async function handleQrApproval(orderId, action) {
-    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:qr_approve')) {
-      HV.toast('Tài khoản của bạn chưa được cấp quyền duyệt/từ chối đơn QR.', 'warn');
-      return;
+  async function handleQrApproval(orderId, action, _retried = false) {
+    if (HV.auth && typeof HV.auth.requireStepUp === 'function') {
+      const staff = await HV.auth.requireStepUp({
+        title: action === 'approve' ? 'Xác thực duyệt đơn QR' : 'Xác thực từ chối đơn QR',
+        reason:
+          action === 'approve'
+            ? 'Duyệt đơn QR từ bàn chuyển vào Bếp yêu cầu quét thẻ QR nhân viên có quyền duyệt (action:qr_approve).'
+            : 'Từ chối/huỷ đơn QR yêu cầu quét thẻ QR nhân viên có quyền duyệt (action:qr_approve).',
+        permission: 'action:qr_approve',
+      });
+      if (!staff) return;
     }
     const key = `qr-${action}:${orderId}`;
     if (state.busyKeys.has(key)) return;
     state.busyKeys.add(key);
+    let retryAfterStepUp = false;
     try {
       const endpoint = action === 'approve'
         ? `/api/orders/${encodeURIComponent(orderId)}/approve-qr`
@@ -644,10 +654,21 @@
         action === 'approve' ? 'success' : 'info'
       );
     } catch (err) {
-      HV.toast(err.message || 'Không thể xử lý duyệt đơn QR', 'error');
-      await loadHallState();
+      if (!_retried && err && err.status === 401 && err.code === 'AUTH_REQUIRED' && HV.auth && typeof HV.auth.requireStepUp === 'function') {
+        const staff = await HV.auth.requireStepUp({
+          permission: 'action:qr_approve',
+          reason: err.message || 'Cần quét thẻ QR nhân viên có quyền duyệt đơn QR.',
+        });
+        if (staff) retryAfterStepUp = true;
+      } else {
+        HV.toast(err.message || 'Không thể xử lý duyệt đơn QR', 'error');
+        await loadHallState();
+      }
     } finally {
       state.busyKeys.delete(key);
+    }
+    if (retryAfterStepUp) {
+      return handleQrApproval(orderId, action, true);
     }
   }
 
@@ -659,7 +680,7 @@
     }
   }
 
-  /* ---------------- Real-Time WebSocket Sync (Auth-Gated) ---------------- */
+  /* ---------------- Real-Time WebSocket Sync (Deferred Auth) ---------------- */
   syncSoundButton();
   if (HV.notifications && typeof HV.notifications.mountAudioControls === 'function') {
     HV.notifications.mountAudioControls(dom.soundBtn, { sampleKind: 'ready' });
@@ -673,14 +694,17 @@
     window.__HV_REGISTER_DISPOSE__(() => window.removeEventListener('hv:permissions-updated', onHallPermUpdated));
   }
   (async function bootHall() {
-    if (HV.auth && typeof HV.auth.requireRole === 'function') {
-      await HV.auth.requireRole(['hall', 'cashier', 'manager'], { permission: 'view:hall' });
+    if (HV.auth && typeof HV.auth.initDeferredOps === 'function') {
+      await HV.auth.initDeferredOps({ screen: 'hall' }).catch(() => null);
+    } else if (HV.auth && typeof HV.auth.me === 'function') {
+      await HV.auth.me(true).catch(() => null);
       if (typeof HV.auth.applyNavVisibility === 'function') HV.auth.applyNavVisibility();
     }
     loadHallState();
     HV.startTicker(updateLiveWaitTimers, 1000);
 
     HV.connectWS({
+      screen: 'hall',
       onReconnect() {
         loadHallState();
       },

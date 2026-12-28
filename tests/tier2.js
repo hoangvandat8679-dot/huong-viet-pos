@@ -1741,15 +1741,27 @@ const tests = [
     tier: 2,
     feature: 'F11',
     features: ['F11'],
-    name: 'GET /api/qr Rejects Missing/Empty text & Oversized >250-Byte Payload With 400',
+    name: 'GET /api/qr Rejects Missing/Empty text & Oversized >1200-Byte Payload With 400 (Allows RSA-QR 480B V1–V20)',
     readOnly: true,
     async fn(ctx) {
-      assertError(await ctx.request('GET', '/api/qr'), 400);
-      assertError(await ctx.request('GET', '/api/qr?text='), 400);
-      const huge = 'https://huongviet.vn/' + 'x'.repeat(260);
+      assertError(await ctx.request('GET', '/api/qr'), 400, 'QR_EMPTY_TEXT');
+      assertError(await ctx.request('GET', '/api/qr?text='), 400, 'QR_EMPTY_TEXT');
+      // F7: QR encoder upgraded to V1–V20 (1200B cap) to accommodate 320B RSA+AES-256 HVQR1 URLs & badges
+      const rsaSized = 'https://huongviet.vn/order?ban=01&e=' + 'A'.repeat(427);
+      const okRes = await ctx.request('GET', `/api/qr?text=${encodeURIComponent(rsaSized)}`);
+      assert.strictEqual(okRes.status, 200, `Expected 200 for 463B RSA-QR payload, got ${okRes.status}`);
+      assert.ok(String(okRes.text || '').includes('<svg'), 'Expected SVG QR output for RSA-QR payload');
+      const huge = 'https://huongviet.vn/' + 'x'.repeat(1200);
       assertError(
         await ctx.request('GET', `/api/qr?text=${encodeURIComponent(huge)}`),
-        400
+        400,
+        'QR_PAYLOAD_TOO_LARGE'
+      );
+      const v20mOverflow = 'x'.repeat(700);
+      assertError(
+        await ctx.request('GET', `/api/qr?text=${encodeURIComponent(v20mOverflow)}&ecc=M`),
+        400,
+        'QR_PAYLOAD_TOO_LARGE'
       );
     },
   },

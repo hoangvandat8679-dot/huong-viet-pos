@@ -52,11 +52,15 @@ const INTERNAL_API_PREFIXES = [
   '/api/drawer',
   '/api/stations',
   '/api/kitchen',
+  '/api/hall',
+  '/api/clock',
   '/api/pos',
 ];
 
 const INTERNAL_ORDER_QR_ACTION_RE = /^\/api\/orders\/[^/]+\/(?:approve-qr|reject-qr)$/i;
 const PUBLIC_TABLE_SESSION_RE = /^\/api\/tables\/[^/]+\/session$/i;
+const PUBLIC_I18N_BUNDLE_RE = /^\/api\/i18n\/bundle\/[^/]+$/i;
+const PUBLIC_ORDER_ITEMS_RE = /^\/api\/orders\/[^/]+\/items$/i;
 
 const PUBLIC_EXACT_ASSETS = new Set([
   '/',
@@ -68,6 +72,10 @@ const PUBLIC_EXACT_ASSETS = new Set([
   '/shared/voice.js',
   '/shared/ops.css',
   '/shared/client.js',
+  '/shared/i18n-pack.js',
+  '/shared/i18n.js',
+  '/shared/qr-scanner.js',
+  '/shared/jsqr.js',
   '/favicon.ico',
   '/robots.txt',
   '/ws',
@@ -81,6 +89,11 @@ const PUBLIC_READ_APIS = new Set([
   '/api/tables/public',
   '/api/settings/public',
   '/api/qr',
+  '/api/qr/status',
+  '/api/qr/my-session',
+  '/api/qr/session',
+  '/api/qr/bill',
+  '/api/i18n/config',
 ]);
 
 const PUBLIC_POST_APIS = new Set([
@@ -88,6 +101,12 @@ const PUBLIC_POST_APIS = new Set([
   '/api/orders',
   '/api/alerts',
   '/api/webhooks/vietqr',
+  '/api/qr/verify',
+  '/api/qr/enter',
+  '/api/qr/session/join',
+  '/api/qr/session/update-qty',
+  '/api/qr/pay-claim',
+  '/api/i18n/translate',
 ]);
 
 /**
@@ -308,19 +327,22 @@ function classifyPath(pathname, method = 'GET') {
   if (PUBLIC_EXACT_ASSETS.has(lower)) return 'public';
   if (lower.startsWith('/images/')) return 'public';
 
-  // Public read-only APIs
+  // Public read-only APIs (GET/HEAD/OPTIONS only)
   if (PUBLIC_READ_APIS.has(lower)) {
-    return isRead ? 'public' : 'internal';
+    return isRead || verb === 'OPTIONS' ? 'public' : 'internal';
   }
-  if (lower.startsWith('/api/qr/')) {
-    return isRead || verb === 'POST' || verb === 'OPTIONS' ? 'public' : 'internal';
+  if (PUBLIC_I18N_BUNDLE_RE.test(lower)) {
+    return isRead || verb === 'OPTIONS' ? 'public' : 'internal';
   }
   if (PUBLIC_TABLE_SESSION_RE.test(lower)) {
-    return isRead ? 'public' : 'internal';
+    return isRead || verb === 'OPTIONS' ? 'public' : 'internal';
   }
 
-  // Public QR / reservation / alert submission endpoints (POST only; GET/PATCH/DELETE are internal)
+  // Public POST submission APIs (POST/OPTIONS only; GET/PATCH/DELETE are internal)
   if (PUBLIC_POST_APIS.has(lower)) {
+    return verb === 'POST' || verb === 'OPTIONS' ? 'public' : 'internal';
+  }
+  if (PUBLIC_ORDER_ITEMS_RE.test(lower)) {
     return verb === 'POST' || verb === 'OPTIONS' ? 'public' : 'internal';
   }
 

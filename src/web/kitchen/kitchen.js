@@ -743,10 +743,25 @@
     }
   }
 
-  async function handleSingleItemAction(itemId, act) {
-    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:kitchen_bump')) {
-      HV.toast('Tài khoản của bạn chưa được cấp quyền thao tác ra món Bếp.', 'warn');
-      return;
+  async function handleSingleItemAction(itemId, act, _retried = false) {
+    if (act === 'undo' || act === 'cancel') {
+      if (HV.auth && typeof HV.auth.requireStepUp === 'function') {
+        const staff = await HV.auth.requireStepUp({
+          title: act === 'undo' ? 'Xác thực hoàn tác món Bếp' : 'Xác thực huỷ món',
+          reason:
+            act === 'undo'
+              ? 'Hoàn tác món đã chuyển sang Hall yêu cầu quét thẻ QR nhân viên bếp để ghi nhật ký.'
+              : 'Huỷ món yêu cầu quét thẻ QR nhân viên có quyền.',
+          permission: act === 'undo' ? 'action:kitchen_bump' : 'action:pos_void_cancel',
+        });
+        if (!staff) return;
+      }
+    } else {
+      const curStaff = HV.auth && typeof HV.auth.getStaff === 'function' ? HV.auth.getStaff() : null;
+      if (curStaff && typeof HV.auth.can === 'function' && !HV.auth.can('action:kitchen_bump')) {
+        HV.toast('Tài khoản của bạn chưa được cấp quyền thao tác ra món Bếp.', 'warn');
+        return;
+      }
     }
     const key = `item:${itemId}`;
     if (state.busyKeys.has(key)) return;
@@ -756,11 +771,13 @@
         ? document.querySelector(`.kds-item [data-item-id="${String(itemId).replace(/"/g, '')}"]`)?.closest('.kds-item')
         : null;
     if (liEl) liEl.classList.add('is-completing');
+    let retryAfterStepUp = false;
     try {
       let body;
       if (act === 'cook') body = { status: 'cooking' };
       else if (act === 'ready') body = { status: 'ready_for_hall' };
       else if (act === 'undo') body = { undo: true };
+      else if (act === 'cancel') body = { status: 'cancelled' };
       else return;
 
       const res = await HV.patch(`/api/order-items/${encodeURIComponent(itemId)}`, body);
@@ -774,18 +791,34 @@
         HV.toast('Đã chuyển món qua màn hình Hall', 'success');
       } else if (act === 'undo') {
         HV.toast('Đã hoàn tác món về trạng thái Đang nấu', 'info');
+      } else if (act === 'cancel') {
+        HV.toast('Đã huỷ món', 'info');
       }
     } catch (err) {
       if (liEl) liEl.classList.remove('is-completing');
-      HV.toast(err.message || 'Không thể cập nhật trạng thái món', 'error');
-      await loadOpenOrders();
+      if (!_retried && err && err.status === 401 && err.code === 'AUTH_REQUIRED' && HV.auth && typeof HV.auth.requireStepUp === 'function') {
+        const staff = await HV.auth.requireStepUp({
+          permission: act === 'cancel' ? 'action:pos_void_cancel' : 'action:kitchen_bump',
+          reason: err.message || 'Thao tác này yêu cầu quét thẻ QR nhân viên bếp.',
+        });
+        if (staff) {
+          retryAfterStepUp = true;
+        }
+      } else {
+        HV.toast(err.message || 'Không thể cập nhật trạng thái món', 'error');
+        await loadOpenOrders();
+      }
     } finally {
       state.busyKeys.delete(key);
+    }
+    if (retryAfterStepUp) {
+      return handleSingleItemAction(itemId, act, true);
     }
   }
 
   async function handleBatchAction(action, payload) {
-    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:kitchen_bump')) {
+    const curStaff = HV.auth && typeof HV.auth.getStaff === 'function' ? HV.auth.getStaff() : null;
+    if (curStaff && typeof HV.auth.can === 'function' && !HV.auth.can('action:kitchen_bump')) {
       HV.toast('Tài khoản của bạn chưa được cấp quyền thao tác ra món Bếp.', 'warn');
       return;
     }
@@ -1042,9 +1075,16 @@
   }
 
   async function processVoiceTranscript(transcript, confidence = 1) {
-    if (HV.auth && typeof HV.auth.can === 'function' && !HV.auth.can('action:kitchen_bump')) {
-      setVoiceStatus('⚠ Tài khoản chưa có quyền thao tác ra món Bếp (action:kitchen_bump).', false);
-      return;
+    if (HV.auth && typeof HV.auth.requireStepUp === 'function') {
+      const staff = await HV.auth.requireStepUp({
+        title: 'Xác thực Voice Bump Bếp',
+        reason: 'Ra món bằng giọng nói được ghi nhật ký kiểm toán — vui lòng quét thẻ QR nhân viên bếp.',
+        permission: 'action:kitchen_bump',
+      });
+      if (!staff) {
+        setVoiceStatus('⚠ Cần quét thẻ nhân viên bếp (action:kitchen_bump) để gửi lệnh giọng nói.', false);
+        return;
+      }
     }
     const raw = String(transcript || '').trim();
     if (!raw) return;
@@ -1247,14 +1287,17 @@
     window.__HV_REGISTER_DISPOSE__(() => window.removeEventListener('hv:permissions-updated', onKdsPermUpdated));
   }
   (async function bootKitchen() {
-    if (HV.auth && typeof HV.auth.requireRole === 'function') {
-      await HV.auth.requireRole(['kitchen', 'chef', 'manager'], { permission: 'view:kitchen' });
+    if (HV.auth && typeof HV.auth.initDeferredOps === 'function') {
+      await HV.auth.initDeferredOps({ screen: 'kitchen' }).catch(() => null);
+    } else if (HV.auth && typeof HV.auth.me === 'function') {
+      await HV.auth.me(true).catch(() => null);
       if (typeof HV.auth.applyNavVisibility === 'function') HV.auth.applyNavVisibility();
     }
     loadOpenOrders();
     HV.startTicker(updateLiveSlaTimers, 1000);
 
     HV.connectWS({
+      screen: 'kitchen',
       onReconnect() {
         loadOpenOrders();
       },

@@ -16,8 +16,8 @@
 
 <!-- ============ HEADER ============ -->
 <header class="site-header" id="header">
-  <a href="#top" class="logo" id="logo">HƯƠNG VIỆT</a>
-  <div class="clock-chip" aria-label="Giờ trong câu chuyện">
+  <a href="#top" class="logo" id="logo" data-i18n="sf.brand">HƯƠNG VIỆT</a>
+  <div class="clock-chip" data-i18n-aria="sf.nav.clock_aria" aria-label="Giờ trong câu chuyện">
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
       <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.6"/>
       <line id="mini-hour" x1="12" y1="12" x2="12" y2="7.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
@@ -25,15 +25,26 @@
     </svg>
     <span id="story-time">10:00</span>
   </div>
-  <nav class="main-nav" aria-label="Điều hướng chính">
-    <a href="#menu" id="nav-menu">Thực đơn</a>
-    <a href="#dishes" id="nav-story">Món nổi tiếng</a>
-    <a href="#space" id="nav-space">Không gian</a>
-    <a href="#evening" id="nav-evening">Buổi tối</a>
-    <a href="#footer" id="nav-find">Tìm chúng tôi</a>
-    <a href="#goi-mon" id="nav-order" class="nav-order">Gọi món tại bàn</a>
+  <nav class="main-nav" data-i18n-aria="sf.nav.aria" aria-label="Điều hướng chính">
+    <a href="#menu" id="nav-menu" data-i18n="sf.nav.menu">Thực đơn</a>
+    <a href="#dishes" id="nav-story" data-i18n="sf.nav.story">Món nổi tiếng</a>
+    <a href="#space" id="nav-space" data-i18n="sf.nav.space">Không gian</a>
+    <a href="#evening" id="nav-evening" data-i18n="sf.nav.evening">Buổi tối</a>
+    <a href="#footer" id="nav-find" data-i18n="sf.nav.find">Tìm chúng tôi</a>
+    <a href="#goi-mon" id="nav-order" class="nav-order" data-i18n="sf.nav.order">Gọi món tại bàn</a>
   </nav>
-  <a href="#booking" class="btn btn-book" id="header-book">Đặt bàn<span class="count" id="header-count"></span></a>
+  <div class="sf-lang-slot" id="sf-lang-switcher" role="group" aria-label="Language">
+    <div class="hv-lang-sw">
+      <div class="hv-lang-sw-pills" role="group" aria-label="Language switcher">
+        <button type="button" class="hv-lang-btn is-active" data-lang="vi" data-hv-lang-opt="vi" aria-pressed="true">VI</button>
+        <button type="button" class="hv-lang-btn" data-lang="en" data-hv-lang-opt="en" aria-pressed="false">EN</button>
+        <button type="button" class="hv-lang-btn" data-lang="zh" data-hv-lang-opt="zh" aria-pressed="false">中文</button>
+        <button type="button" class="hv-lang-btn" data-lang="ja" data-hv-lang-opt="ja" aria-pressed="false">日本語</button>
+        <button type="button" class="hv-lang-btn" data-lang="ko" data-hv-lang-opt="ko" aria-pressed="false">한국어</button>
+      </div>
+    </div>
+  </div>
+  <a href="#booking" class="btn btn-book" id="header-book"><span data-i18n="sf.nav.book">Đặt bàn</span><span class="count" id="header-count"></span></a>
 </header>
 
 <div class="scroll-bar" aria-hidden="true"><i id="scroll-bar"></i></div>
@@ -43,7 +54,7 @@
   <!-- ============ 1. HERO ============ -->
   <section class="hero" id="hero" data-theme="day">
     <div class="sticky">
-      <div class="hero-word" id="hero-word" aria-hidden="true">HƯƠNG VIỆT</div>
+      <div class="hero-word" id="hero-word" aria-hidden="true" data-i18n="sf.brand">HƯƠNG VIỆT</div>
       <!-- the tray is built from the very same dish photos used in the plates, menu, sheet and order page -->
       <div class="hero-tray" id="hero-tray" role="img" aria-label="Mâm món Việt: phở bò, bún chả, bánh mì, gỏi cuốn, cơm tấm">
         <img class="ht-goi" data-img="goi_cuon" alt="" draggable="false">
@@ -54,19 +65,19 @@
       </div>
       <div class="hero-copy">
         <div class="stage show" id="hero-a">
-          <h1>Món Việt, từ sáng<br>đến tận khuya.</h1>
-          <p>Bếp ba miền giữa lòng phố cổ. Mở cửa mỗi ngày từ 10:00 đến 23:00.</p>
+          <h1 data-i18n-html="sf.hero.a_title_html">Món Việt, từ sáng<br>đến tận khuya.</h1>
+          <p data-i18n="sf.hero.a_desc">Bếp ba miền giữa lòng phố cổ. Mở cửa mỗi ngày từ 10:00 đến 23:00.</p>
           <div class="row">
-            <a href="#booking" class="btn btn-dark" id="hero-book">Đặt bàn</a>
-            <a href="#menu" class="link-under" id="hero-menu">Xem thực đơn</a>
+            <a href="#booking" class="btn btn-dark" id="hero-book" data-i18n="sf.hero.book_cta">Đặt bàn</a>
+            <a href="#menu" class="link-under" id="hero-menu" data-i18n="sf.hero.menu_cta">Xem thực đơn</a>
           </div>
         </div>
         <div class="stage" id="hero-b">
-          <h2>Phở, bún, nước chấm.<br>Bạn chọn.</h2>
-          <p>Nước mắm chua ngọt, tương đậu phộng, sa tế và xì dầu — thêm rổ rau thơm hái mỗi sáng.</p>
+          <h2 data-i18n-html="sf.hero.b_title_html">Phở, bún, nước chấm.<br>Bạn chọn.</h2>
+          <p data-i18n="sf.hero.b_desc">Nước mắm chua ngọt, tương đậu phộng, sa tế và xì dầu — thêm rổ rau thơm hái mỗi sáng.</p>
         </div>
       </div>
-      <a href="#dishes" class="scroll-pill" id="scroll-pill"><span></span>Cuộn xuống</a>
+      <a href="#dishes" class="scroll-pill" id="scroll-pill"><span></span><em data-i18n="sf.hero.scroll_down" style="font-style:normal">Cuộn xuống</em></a>
     </div>
   </section>
 
@@ -78,7 +89,7 @@
         <h2 id="dish-name">Phở Bò</h2>
         <p class="dish-meta"><span id="dish-portion">1 tô lớn</span><strong id="dish-price">65.000đ</strong></p>
         <p class="dish-desc" id="dish-desc"></p>
-        <button class="add-btn" id="dish-add"><span class="plus">+</span><span class="label">Thêm vào đặt bàn</span></button>
+        <button type="button" class="add-btn" id="dish-add"><span class="plus">+</span><span class="label" data-i18n="sf.spotlight.add_to_book">Thêm vào đặt bàn</span></button>
       </div>
       <div class="plates" id="plates"></div>
       <div class="dish-index" id="dish-index"></div>
@@ -93,14 +104,14 @@
       </div>
       <div class="evening-copy">
         <div class="stage" id="eve-a">
-          <h2>Chiều buông,<br>đèn lồng thắp sáng.</h2>
-          <p>Sinh nhật, bữa cơm gia đình, hẹn hò cho hai người. Hãy cho chúng tôi biết khi đặt bàn.</p>
+          <h2 data-i18n-html="sf.evening.a_title_html">Chiều buông,<br>đèn lồng thắp sáng.</h2>
+          <p data-i18n="sf.evening.a_desc">Sinh nhật, bữa cơm gia đình, hẹn hò cho hai người. Hãy cho chúng tôi biết khi đặt bàn.</p>
         </div>
         <div class="stage" id="eve-b">
-          <h2>Mở cửa đến<br>11 giờ đêm.</h2>
+          <h2 data-i18n-html="sf.evening.b_title_html">Mở cửa đến<br>11 giờ đêm.</h2>
           <div class="row">
-            <a href="#booking" class="btn btn-gold" id="eve-book">Đặt bàn</a>
-            <a href="#" class="link-under" id="eve-grab">Giao qua GrabFood</a>
+            <a href="#booking" class="btn btn-gold" id="eve-book" data-i18n="sf.evening.book_cta">Đặt bàn</a>
+            <a href="#" class="link-under" id="eve-grab" data-i18n="sf.evening.grab_cta">Giao qua GrabFood</a>
           </div>
         </div>
       </div>
@@ -110,8 +121,8 @@
   <!-- ============ 4. MENU ============ -->
   <section class="menu" id="menu" data-theme="night">
     <div class="wrap">
-      <h2 class="section-title">Thực đơn</h2>
-      <p class="section-sub">Chạm vào món để xem ảnh, chọn số suất và thêm vào đặt bàn.</p>
+      <h2 class="section-title" data-i18n="sf.menu.title">Thực đơn</h2>
+      <p class="section-sub" data-i18n="sf.menu.sub">Chạm vào món để xem ảnh, chọn số suất và thêm vào đặt bàn.</p>
       <div class="tabs" role="tablist" id="menu-tabs"></div>
       <div class="menu-grid" id="menu-grid"></div>
     </div>
@@ -122,18 +133,18 @@
   <section class="space" id="space" data-theme="night">
     <div class="wrap space-inner">
       <div class="space-copy">
-        <p class="eyebrow">Không gian</p>
-        <h2 id="space-title">Hay ngồi dưới<br>gốc đa.</h2>
-        <p id="space-desc">Sân vườn lát gạch đỏ, mái ngói rêu phong và cây đa trăm tuổi treo đầy đèn lồng. Nhận nhóm đến 40 khách.</p>
-        <div class="seg" role="radiogroup" aria-label="Chọn chỗ ngồi" id="space-seg">
-          <button role="radio" aria-checked="true" data-where="garden" id="space-garden">Sân vườn</button>
-          <button role="radio" aria-checked="false" data-where="indoor" id="space-indoor">Trong nhà</button>
+        <p class="eyebrow" data-i18n="sf.space.eyebrow">Không gian</p>
+        <h2 id="space-title" data-i18n-html="sf.space.garden_title_html">Hay ngồi dưới<br>gốc đa.</h2>
+        <p id="space-desc" data-i18n="sf.space.garden_desc">Sân vườn lát gạch đỏ, mái ngói rêu phong và cây đa trăm tuổi treo đầy đèn lồng. Nhận nhóm đến 40 khách.</p>
+        <div class="seg" role="radiogroup" data-i18n-aria="sf.space.choose_aria" aria-label="Chọn chỗ ngồi" id="space-seg">
+          <button type="button" role="radio" aria-checked="true" data-where="garden" id="space-garden" data-i18n="sf.space.garden">Sân vườn</button>
+          <button type="button" role="radio" aria-checked="false" data-where="indoor" id="space-indoor" data-i18n="sf.space.indoor">Trong nhà</button>
         </div>
       </div>
       <div class="space-media">
         <img data-img="garden_seating" alt="Sân vườn nhà hàng với cây đa và đèn lồng" class="on" data-where="garden" loading="lazy">
         <img data-img="indoor_seating" alt="Phòng ăn trong nhà phong cách Đông Dương" data-where="indoor" loading="lazy">
-        <span class="media-caption" id="space-caption">Sân vườn · 40 chỗ</span>
+        <span class="media-caption" id="space-caption" data-i18n="sf.space.garden_cap">Sân vườn · 40 chỗ</span>
       </div>
     </div>
   </section>
@@ -145,7 +156,7 @@
         <div class="clock-panel">
           <div class="clock-sticky">
           <div class="dial-wrap">
-            <svg class="dial" id="dial" viewBox="0 0 400 400" role="slider" tabindex="0" aria-label="Kéo kim để chọn giờ" aria-valuemin="600" aria-valuemax="1350" aria-valuenow="1140" aria-valuetext="19:00">
+            <svg class="dial" id="dial" viewBox="0 0 400 400" role="slider" tabindex="0" data-i18n-aria="sf.book.dial_aria" aria-label="Kéo kim để chọn giờ" aria-valuemin="600" aria-valuemax="1350" aria-valuenow="1140" aria-valuetext="19:00">
               <defs>
                 <radialGradient id="wood" cx="50%" cy="40%" r="60%">
                   <stop offset="0" stop-color="#6b3d22"/><stop offset=".7" stop-color="#4a2814"/><stop offset="1" stop-color="#2e180b"/>
@@ -175,67 +186,67 @@
               <circle cx="196" cy="195" r="4" fill="rgba(255,255,255,.35)"/>
             </svg>
           </div>
-          <p class="dial-hint">Xoay kim để chọn giờ</p>
+          <p class="dial-hint" data-i18n="sf.book.dial_hint">Xoay kim để chọn giờ</p>
           </div>
         </div>
 
         <form class="booking-form" id="booking-form" novalidate>
-          <h2>Giữ cho bạn một bàn</h2>
+          <h2 data-i18n="sf.book.title">Giữ cho bạn một bàn</h2>
           <div class="time-row">
-            <button type="button" class="round" id="time-minus" aria-label="Lùi 15 phút">−</button>
+            <button type="button" class="round" id="time-minus" data-i18n-aria="sf.book.time_minus_aria" aria-label="Lùi 15 phút">−</button>
             <output id="time-out">19:00</output>
-            <button type="button" class="round" id="time-plus" aria-label="Thêm 15 phút">+</button>
-            <p class="time-note">Xoay kim đồng hồ,<br>hoặc dùng nút.</p>
+            <button type="button" class="round" id="time-plus" data-i18n-aria="sf.book.time_plus_aria" aria-label="Thêm 15 phút">+</button>
+            <p class="time-note" data-i18n-html="sf.book.time_note_html">Xoay kim đồng hồ,<br>hoặc dùng nút.</p>
           </div>
 
           <fieldset>
-            <legend>Ngày</legend>
+            <legend data-i18n="sf.book.day">Ngày</legend>
             <div class="chips" id="day-chips"></div>
           </fieldset>
 
           <div class="two">
             <fieldset>
-              <legend>Số khách</legend>
+              <legend data-i18n="sf.book.guests">Số khách</legend>
               <div class="stepper">
-                <button type="button" class="round" id="guest-minus" aria-label="Bớt khách">−</button>
+                <button type="button" class="round" id="guest-minus" data-i18n-aria="sf.book.guest_minus_aria" aria-label="Bớt khách">−</button>
                 <output id="guest-out">2</output>
-                <button type="button" class="round" id="guest-plus" aria-label="Thêm khách">+</button>
+                <button type="button" class="round" id="guest-plus" data-i18n-aria="sf.book.guest_plus_aria" aria-label="Thêm khách">+</button>
               </div>
             </fieldset>
             <fieldset>
-              <legend>Chỗ ngồi</legend>
+              <legend data-i18n="sf.book.seating">Chỗ ngồi</legend>
               <div class="chips" id="where-chips">
-                <button type="button" class="chip on" data-where="garden" id="where-garden">Sân vườn</button>
-                <button type="button" class="chip" data-where="indoor" id="where-indoor">Trong nhà</button>
+                <button type="button" class="chip on" data-where="garden" id="where-garden" data-i18n="sf.space.garden">Sân vườn</button>
+                <button type="button" class="chip" data-where="indoor" id="where-indoor" data-i18n="sf.space.indoor">Trong nhà</button>
               </div>
             </fieldset>
           </div>
 
           <div class="two">
-            <label class="field">Tên của bạn<input id="f-name" name="name" autocomplete="name" required></label>
-            <label class="field">Số điện thoại<input id="f-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" pattern="[0-9 +]{9,13}" required></label>
+            <label class="field"><span data-i18n="sf.book.name">Tên của bạn</span><input id="f-name" name="name" autocomplete="name" required></label>
+            <label class="field"><span data-i18n="sf.book.phone">Số điện thoại</span><input id="f-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" pattern="[0-9 +]{9,13}" required></label>
           </div>
 
           <fieldset>
-            <legend>Dịp đặc biệt (nếu có)</legend>
+            <legend data-i18n="sf.book.occasion">Dịp đặc biệt (nếu có)</legend>
             <div class="chips" id="occasion-chips">
-              <button type="button" class="chip" id="occ-birthday">Sinh nhật</button>
-              <button type="button" class="chip" id="occ-family">Gia đình</button>
-              <button type="button" class="chip" id="occ-date">Hẹn hò</button>
-              <button type="button" class="chip" id="occ-office">Công ty</button>
+              <button type="button" class="chip" id="occ-birthday" data-i18n="sf.book.occ_birthday">Sinh nhật</button>
+              <button type="button" class="chip" id="occ-family" data-i18n="sf.book.occ_family">Gia đình</button>
+              <button type="button" class="chip" id="occ-date" data-i18n="sf.book.occ_date">Hẹn hò</button>
+              <button type="button" class="chip" id="occ-office" data-i18n="sf.book.occ_office">Công ty</button>
             </div>
           </fieldset>
 
-          <label class="field">Bạn muốn dặn gì thêm?<textarea id="f-note" rows="2" placeholder="Ví dụ: không hành, có ghế trẻ em…"></textarea></label>
+          <label class="field"><span data-i18n="sf.book.note">Bạn muốn dặn gì thêm?</span><textarea id="f-note" rows="2" data-i18n-placeholder="sf.book.note_ph" placeholder="Ví dụ: không hành, có ghế trẻ em…"></textarea></label>
 
           <div class="picked">
-            <p class="legend">Món đã chọn</p>
+            <p class="legend" data-i18n="sf.book.picked_title">Món đã chọn</p>
             <ul id="picked-list"></ul>
-            <p class="picked-empty" id="picked-empty">Chưa có món nào — chạm vào món ở thực đơn để thêm.</p>
+            <p class="picked-empty" id="picked-empty" data-i18n="sf.book.picked_empty">Chưa có món nào — chạm vào món ở thực đơn để thêm.</p>
           </div>
 
           <div class="form-foot">
-            <p class="total">Tạm tính <strong id="total">0đ</strong></p>
+            <p class="total"><span data-i18n="sf.book.subtotal">Tạm tính</span> <strong id="total">0đ</strong></p>
             <button class="btn btn-gold" type="button" id="submit-book">Đặt bàn lúc <span id="submit-time">19:00</span> →</button>
           </div>
         </form>
@@ -248,42 +259,43 @@
 <footer class="site-footer" id="footer">
   <div class="wrap foot-grid">
     <div>
-      <p class="logo">HƯƠNG VIỆT</p>
-      <p>Món Việt ba miền, nấu mỗi ngày.</p>
+      <p class="logo" data-i18n="sf.brand">HƯƠNG VIỆT</p>
+      <p data-i18n="sf.footer.tagline">Món Việt ba miền, nấu mỗi ngày.</p>
     </div>
-    <div><p class="legend">Địa chỉ</p><p>Phố cổ, Hoàn Kiếm, Hà Nội</p></div>
-    <div><p class="legend">Giờ mở cửa</p><p>10:00 – 23:00, cả tuần</p></div>
-    <div><p class="legend">Liên hệ</p><p>0900 000 000 · xin-chao@huongviet.vn</p><p><a href="#goi-mon" id="foot-order" class="link-under">Gọi món tại bàn →</a></p></div>
+    <div><p class="legend" data-i18n="sf.footer.address_lbl">Địa chỉ</p><p data-i18n="sf.footer.address_val">Phố cổ, Hoàn Kiếm, Hà Nội</p></div>
+    <div><p class="legend" data-i18n="sf.footer.hours_lbl">Giờ mở cửa</p><p data-i18n="sf.footer.hours_val">10:00 – 23:00, cả tuần</p></div>
+    <div><p class="legend" data-i18n="sf.footer.contact_lbl">Liên hệ</p><p>0900 000 000 · xin-chao@huongviet.vn</p><p><a href="#goi-mon" id="foot-order" class="link-under" data-i18n="sf.footer.order_link">Gọi món tại bàn →</a></p></div>
   </div>
   <div class="wrap foot-ops" aria-label="Phân hệ vận hành nhà hàng">
-    <span>Vận hành nội bộ:</span>
-    <a href="/kitchen">Bếp (KDS)</a>
-    <a href="/hall">Phục vụ (Hall)</a>
-    <a href="/pos">Thu ngân (POS)</a>
-    <a href="/admin">Quản trị (Admin)</a>
+    <span data-i18n="sf.footer.ops_label">Vận hành nội bộ:</span>
+    <a href="/clock" data-i18n="nav.clock">Chấm công</a>
+    <a href="/kitchen" data-i18n="nav.kitchen">Bếp (KDS)</a>
+    <a href="/hall" data-i18n="nav.hall">Phục vụ (Hall)</a>
+    <a href="/pos" data-i18n="nav.pos">Thu ngân (POS)</a>
+    <a href="/admin" data-i18n="nav.admin">Quản trị (Admin)</a>
   </div>
-  <p class="wrap copy">© 2026 Hương Việt. Hệ thống đặt bàn &amp; vận hành nhà hàng thời gian thực.</p>
+  <p class="wrap copy" data-i18n="sf.footer.copy">© 2026 Hương Việt. Hệ thống đặt bàn &amp; vận hành nhà hàng thời gian thực.</p>
 </footer>
 
 <!-- mobile bottom bar -->
 <nav class="mobile-bar" aria-label="Tác vụ nhanh">
-  <a href="#menu" id="mb-menu">Thực đơn</a>
-  <a href="#booking" class="btn btn-gold" id="mb-book">Đặt bàn<span class="count" id="mb-count"></span></a>
-  <a href="#goi-mon" id="mb-order">Gọi món</a>
+  <a href="#menu" id="mb-menu" data-i18n="sf.mob.menu">Thực đơn</a>
+  <a href="#booking" class="btn btn-gold" id="mb-book"><span data-i18n="sf.mob.book">Đặt bàn</span><span class="count" id="mb-count"></span></a>
+  <a href="#goi-mon" id="mb-order" data-i18n="sf.mob.order">Gọi món</a>
 </nav>
 
 <dialog id="confirm" class="confirm" closedby="any" aria-labelledby="confirm-title">
-  <p class="eyebrow">Đã giữ bàn</p>
-  <h3 id="confirm-title">Hẹn gặp bạn!</h3>
+  <p class="eyebrow" data-i18n="sf.book.confirm_eyebrow">Đã giữ bàn</p>
+  <h3 id="confirm-title" data-i18n="sf.book.confirm_title">Hẹn gặp bạn!</h3>
   <p id="confirm-body"></p>
-  <form method="dialog" class="confirm-actions"><button type="button" class="btn btn-gold" id="confirm-close">Tuyệt vời</button><a href="#goi-mon" class="link-under" id="confirm-order">Đã đến quán? Gọi món tại bàn</a></form>
+  <form method="dialog" class="confirm-actions"><button type="button" class="btn btn-gold" id="confirm-close" data-i18n="sf.book.confirm_ok">Tuyệt vời</button><a href="#goi-mon" class="link-under" id="confirm-order" data-i18n="sf.book.confirm_order">Đã đến quán? Gọi món tại bàn</a></form>
 </dialog>
 
 
 <!-- ============ DISH DETAIL & CUSTOMIZATION SHEET ============ -->
 <dialog id="dish-sheet" class="sheet" closedby="any" aria-labelledby="ds-name">
   <span class="ds-grabber" aria-hidden="true"></span>
-  <button type="button" class="sheet-close" id="ds-close" aria-label="Đóng">
+  <button type="button" class="sheet-close" id="ds-close" data-i18n-aria="common.close" aria-label="Đóng">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
   </button>
 
@@ -306,45 +318,45 @@
     <nav class="ds-jump" id="ds-jump" aria-label="Nhảy nhanh tới mục tùy chọn">
       <span class="ds-jump-pill" id="ds-jump-pill" aria-hidden="true"></span>
       <button type="button" class="ds-jump-btn on" data-jump="prefs" id="ds-jump-prefs">
-        <span>Khẩu vị</span><em class="ds-jump-cnt" id="ds-cnt-prefs" hidden>0</em>
+        <span data-i18n="dish.jump.prefs">Khẩu vị</span><em class="ds-jump-cnt" id="ds-cnt-prefs" hidden>0</em>
       </button>
       <button type="button" class="ds-jump-btn" data-jump="toppings" id="ds-jump-toppings">
-        <span>Topping</span><em class="ds-jump-cnt" id="ds-cnt-toppings" hidden>0</em>
+        <span data-i18n="dish.jump.toppings">Topping</span><em class="ds-jump-cnt" id="ds-cnt-toppings" hidden>0</em>
       </button>
       <button type="button" class="ds-jump-btn" data-jump="note" id="ds-jump-note">
-        <span>Ghi chú</span><em class="ds-jump-cnt" id="ds-cnt-note" hidden>1</em>
+        <span data-i18n="dish.jump.note">Ghi chú</span><em class="ds-jump-cnt" id="ds-cnt-note" hidden>1</em>
       </button>
     </nav>
 
     <div class="ds-custom" id="ds-custom">
       <div class="ds-opt-section" id="ds-prefs-sec">
         <div class="ds-opt-head">
-          <span class="ds-opt-title" id="ds-prefs-title">Tùy chọn khẩu vị</span>
-          <small class="ds-opt-tag is-free">Miễn phí</small>
+          <span class="ds-opt-title" id="ds-prefs-title" data-i18n="dish.prefs_title">Tùy chọn khẩu vị</span>
+          <small class="ds-opt-tag is-free" data-i18n="dish.tag.free">Miễn phí</small>
         </div>
         <div class="ds-pref-chips" id="ds-prefs" role="group" aria-labelledby="ds-prefs-title"></div>
       </div>
 
       <div class="ds-opt-section" id="ds-toppings-sec">
         <div class="ds-opt-head">
-          <span class="ds-opt-title" id="ds-toppings-title">Topping &amp; Ăn kèm</span>
-          <small class="ds-opt-tag">Chọn nhiều</small>
+          <span class="ds-opt-title" id="ds-toppings-title" data-i18n="dish.toppings_title">Topping &amp; Ăn kèm</span>
+          <small class="ds-opt-tag" data-i18n="dish.tag.multi">Chọn nhiều</small>
         </div>
         <div class="ds-topping-list" id="ds-toppings" role="group" aria-labelledby="ds-toppings-title"></div>
       </div>
 
       <div class="ds-opt-section ds-note-sec" id="ds-note-sec">
         <div class="ds-opt-head">
-          <label class="ds-opt-title" for="ds-item-note">Ghi chú riêng cho bếp</label>
-          <small class="ds-opt-tag is-muted">Không bắt buộc</small>
+          <label class="ds-opt-title" for="ds-item-note" data-i18n="dish.note_title">Ghi chú riêng cho bếp</label>
+          <small class="ds-opt-tag is-muted" data-i18n="dish.tag.optional">Không bắt buộc</small>
         </div>
         <div class="ds-quick-notes" id="ds-quick-notes" aria-label="Gợi ý ghi chú nhanh"></div>
         <div class="ds-note-box">
           <span class="ds-note-icon" aria-hidden="true">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
           </span>
-          <input type="text" id="ds-item-note" maxlength="140" placeholder="VD: cắt nhỏ cho bé, nước dùng thật nóng…">
-          <button type="button" class="ds-note-clear" id="ds-note-clear" aria-label="Xóa ghi chú" hidden>
+          <input type="text" id="ds-item-note" maxlength="140" data-i18n-placeholder="dish.note_ph" placeholder="VD: cắt nhỏ cho bé, nước dùng thật nóng…">
+          <button type="button" class="ds-note-clear" id="ds-note-clear" data-i18n-aria="common.clear" aria-label="Xóa ghi chú" hidden>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
           </button>
         </div>
@@ -354,14 +366,14 @@
     <div class="ds-dock" id="ds-dock">
       <div class="ds-summary-bar" id="ds-summary-bar" hidden aria-live="polite">
         <span class="ds-summary-text" id="ds-summary-text"></span>
-        <button type="button" class="ds-summary-reset" id="ds-summary-reset">Bỏ chọn</button>
+        <button type="button" class="ds-summary-reset" id="ds-summary-reset" data-i18n="dish.reset">Bỏ chọn</button>
       </div>
       <div class="ds-remove-row" id="ds-remove-row" hidden>
-        <button type="button" class="link-under ds-remove" id="ds-remove" hidden>Bỏ món này khỏi giỏ</button>
+        <button type="button" class="link-under ds-remove" id="ds-remove" data-i18n="dish.remove" hidden>Bỏ món này khỏi giỏ</button>
       </div>
       <div class="ds-dock-row">
-        <div class="ds-qty" aria-label="Số suất">
-          <span class="legend ds-qty-label">Số suất</span>
+        <div class="ds-qty" data-i18n-aria="dish.qty_label" aria-label="Số suất">
+          <span class="legend ds-qty-label" data-i18n="dish.qty_label">Số suất</span>
           <div class="stepper big">
             <button type="button" class="round" id="ds-minus" aria-label="Bớt một suất">−</button>
             <output id="ds-qty">1</output>
@@ -378,7 +390,7 @@
 
 <!-- ============ QUICK WAITER & TABLE SERVICE DIALOG ============ -->
 <dialog id="service-sheet" class="confirm service-dialog" closedby="any" aria-labelledby="sv-title">
-  <button type="button" class="sheet-close" id="sv-close" aria-label="Đóng">
+  <button type="button" class="sheet-close" id="sv-close" data-i18n-aria="common.close" aria-label="Đóng">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
   </button>
   <div class="sv-head">
@@ -386,95 +398,115 @@
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
     </span>
     <div>
-      <p class="eyebrow">Hỗ trợ tại bàn <span id="sv-table-label"></span></p>
-      <h3 id="sv-title">Gọi nhân viên hỗ trợ</h3>
+      <p class="eyebrow" id="sv-eyebrow">Hỗ trợ tại bàn <span id="sv-table-label"></span></p>
+      <h3 id="sv-title" data-i18n="service.title">Gọi nhân viên hỗ trợ</h3>
     </div>
   </div>
-  <p class="sv-sub">Chọn nhanh yêu cầu để nhân viên mang ngay tới bàn của bạn:</p>
+  <p class="sv-sub" data-i18n="service.sub">Chọn nhanh yêu cầu để nhân viên mang ngay tới bàn của bạn:</p>
   <div class="sv-presets" id="sv-presets">
     <button type="button" class="sv-preset-btn" data-sv-type="call_waiter" data-sv-msg="Khách gọi nhân viên hỗ trợ tại bàn">
       <span class="sv-ic" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span>
-      <span class="sv-lbl"><b>Gọi nhân viên tới bàn</b><small>Tư vấn món hoặc hỗ trợ trực tiếp</small></span>
+      <span class="sv-lbl"><b data-i18n="service.preset1_title">Gọi nhân viên tới bàn</b><small data-i18n="service.preset1_sub">Tư vấn món hoặc hỗ trợ trực tiếp</small></span>
       <svg class="sv-arr" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
     </button>
     <button type="button" class="sv-preset-btn" data-sv-type="call_waiter" data-sv-msg="Xin thêm bát, đũa, thìa">
       <span class="sv-ic" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20 19 4"/><path d="M8 20 21 7"/><path d="M12 12a4 4 0 0 1-5.6-5.6"/></svg></span>
-      <span class="sv-lbl"><b>Xin thêm bát, đũa, thìa</b><small>Bộ dụng cụ ăn uống sạch</small></span>
+      <span class="sv-lbl"><b data-i18n="service.preset2_title">Xin thêm bát, đũa, thìa</b><small data-i18n="service.preset2_sub">Bộ dụng cụ ăn uống sạch</small></span>
       <svg class="sv-arr" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
     </button>
     <button type="button" class="sv-preset-btn" data-sv-type="call_waiter" data-sv-msg="Xin thêm khăn giấy / trà đá">
       <span class="sv-ic" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg></span>
-      <span class="sv-lbl"><b>Xin thêm khăn giấy &amp; trà đá</b><small>Tiếp nước miễn phí tại bàn</small></span>
+      <span class="sv-lbl"><b data-i18n="service.preset3_title">Xin thêm khăn giấy &amp; trà đá</b><small data-i18n="service.preset3_sub">Tiếp nước miễn phí tại bàn</small></span>
       <svg class="sv-arr" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
     </button>
     <button type="button" class="sv-preset-btn" data-sv-type="call_waiter" data-sv-msg="Xin thêm chanh, ớt tươi &amp; nước chấm">
       <span class="sv-ic" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg></span>
-      <span class="sv-lbl"><b>Xin thêm chanh, ớt &amp; nước chấm</b><small>Gia vị ăn kèm nóng sốt</small></span>
+      <span class="sv-lbl"><b data-i18n="service.preset4_title">Xin thêm chanh, ớt &amp; nước chấm</b><small data-i18n="service.preset4_sub">Gia vị ăn kèm nóng sốt</small></span>
       <svg class="sv-arr" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
     </button>
     <button type="button" class="sv-preset-btn is-pay" data-sv-type="request_bill" data-sv-msg="Khách yêu cầu kiểm tra &amp; thanh toán hóa đơn tại bàn">
       <span class="sv-ic" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg></span>
-      <span class="sv-lbl"><b>Yêu cầu mang hóa đơn thanh toán</b><small>Kiểm tra món &amp; thanh toán tại bàn</small></span>
+      <span class="sv-lbl"><b data-i18n="service.preset5_title">Yêu cầu mang hóa đơn thanh toán</b><small data-i18n="service.preset5_sub">Kiểm tra món &amp; thanh toán tại bàn</small></span>
       <svg class="sv-arr" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
     </button>
   </div>
   <form id="sv-custom-form" class="sv-custom-form">
-    <input type="text" id="sv-custom-input" maxlength="140" placeholder="Yêu cầu khác (VD: ghế em bé)…">
-    <button type="button" class="btn btn-gold" id="sv-custom-send">Gửi</button>
+    <input type="text" id="sv-custom-input" maxlength="140" data-i18n-placeholder="service.custom_ph" placeholder="Yêu cầu khác (VD: ghế em bé)…">
+    <button type="button" class="btn btn-gold" id="sv-custom-send" data-i18n="service.send">Gửi</button>
   </form>
 </dialog>
 
 <!-- ============ IN-RESTAURANT ORDERING ============ -->
-<section class="order-view" id="order-view" hidden aria-label="Gọi món tại bàn">
+<section class="order-view" id="order-view" hidden data-i18n-aria="order.title" aria-label="Gọi món tại bàn">
   <header class="ov-top">
     <div class="ov-top-row">
-      <button class="ov-back" id="ov-back" aria-label="Về trang chủ">
+      <button type="button" class="ov-back" id="ov-back" data-i18n-aria="order.back_home" aria-label="Về trang chủ">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-        <span>Trang chủ</span>
+        <span data-i18n="order.back_home">Trang chủ</span>
       </button>
-      <div class="ov-title"><p class="eyebrow">Hương Việt</p><h2>Gọi món tại bàn</h2></div>
-      <button class="table-chip" id="ov-table" aria-label="Đổi số bàn">Bàn <b id="ov-table-no">—</b>
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-      </button>
+      <div class="ov-title"><p class="eyebrow" data-i18n="sf.brand">Hương Việt</p><h2 data-i18n="order.title">Gọi món tại bàn</h2></div>
+      <div class="ov-top-meta">
+        <button type="button" class="table-chip" id="ov-table" aria-label="Thông tin bàn">
+          <span class="ov-table-label"><span id="ov-table-prefix">Bàn </span><b id="ov-table-no">—</b><span id="ov-table-suffix" hidden></span></span>
+          <span class="ov-party-pill" id="ov-party-badge" hidden>· <b id="ov-party-count">0</b></span>
+        </button>
+      </div>
+    </div>
+    <div class="ov-meta-strip">
+      <div class="ov-session-chip" id="ov-session-timer" role="status" aria-live="polite" hidden>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span id="ov-session-countdown">Phiên bàn: còn 03:00</span>
+      </div>
+      <div class="ov-lang-slot" id="ov-lang-switcher" role="group" aria-label="Language">
+        <div class="hv-lang-sw is-dark">
+          <div class="hv-lang-sw-pills" role="group" aria-label="Language switcher">
+            <button type="button" class="hv-lang-btn is-active" data-lang="vi" data-hv-lang-opt="vi" aria-pressed="true">VI</button>
+            <button type="button" class="hv-lang-btn" data-lang="en" data-hv-lang-opt="en" aria-pressed="false">EN</button>
+            <button type="button" class="hv-lang-btn" data-lang="zh" data-hv-lang-opt="zh" aria-pressed="false">中文</button>
+            <button type="button" class="hv-lang-btn" data-lang="ja" data-hv-lang-opt="ja" aria-pressed="false">日本語</button>
+            <button type="button" class="hv-lang-btn" data-lang="ko" data-hv-lang-opt="ko" aria-pressed="false">한국어</button>
+          </div>
+        </div>
+      </div>
     </div>
     <div class="ov-quick-strip" role="toolbar" aria-label="Tác vụ bàn ăn">
       <button type="button" class="ov-qbtn" id="ov-quick-call">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
-        <span>Gọi phục vụ</span>
+        <span data-i18n="order.quick.call">Gọi phục vụ</span>
       </button>
       <button type="button" class="ov-qbtn" id="ov-quick-history">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h6"/></svg>
-        <span>Đã gọi</span>
+        <span data-i18n="order.quick.history">Đã gọi</span>
         <em class="ov-qbadge" id="ov-hist-badge">0</em>
       </button>
       <button type="button" class="ov-qbtn is-cart" id="ov-quick-cart">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
-        <span>Giỏ món</span>
+        <span data-i18n="order.quick.cart">Giỏ món</span>
         <em class="ov-qbadge" id="ov-cart-badge">0</em>
       </button>
     </div>
     <div id="ov-net-banner" class="ov-net-banner" role="status" aria-live="polite" hidden>
       <span class="ov-net-dot" aria-hidden="true"></span>
-      <span id="ov-net-text">Đang kết nối lại máy chủ…</span>
+      <span id="ov-net-text" data-i18n="order.net.reconnecting">Đang kết nối lại máy chủ…</span>
       <span id="ov-net-outbox" class="ov-net-outbox" hidden>0 chờ gửi lại</span>
-      <button type="button" id="ov-net-retry" class="ov-net-retry">Thử lại</button>
+      <button type="button" id="ov-net-retry" class="ov-net-retry" data-i18n="order.net.retry">Thử lại</button>
     </div>
   </header>
   <div id="ov-lockdown-banner" class="ov-lockdown-banner" role="alert" hidden>
     <div class="ov-lockdown-body">
-      <strong>Tạm ngưng nhận đơn QR trực tuyến</strong>
-      <p id="ov-lockdown-msg">Nhà hàng tạm ngưng nhận đơn QR trực tuyến. Quý khách vui lòng gọi nhân viên tại bàn để được hỗ trợ ngay.</p>
+      <strong data-i18n="order.lockdown.title">Tạm ngưng nhận đơn QR trực tuyến</strong>
+      <p id="ov-lockdown-msg" data-i18n="order.lockdown.msg">Nhà hàng tạm ngưng nhận đơn QR trực tuyến. Quý khách vui lòng gọi nhân viên tại bàn để được hỗ trợ ngay.</p>
     </div>
-    <button type="button" class="ov-lockdown-call" id="ov-lockdown-call">Gọi phục vụ</button>
+    <button type="button" class="ov-lockdown-call" id="ov-lockdown-call" data-i18n="order.quick.call">Gọi phục vụ</button>
   </div>
   <div class="ov-body">
     <div class="ov-main">
       <div class="ov-tools">
-        <label class="ov-search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" id="ov-search" placeholder="Tìm món: phở, bún, cà phê…" aria-label="Tìm món"></label>
+        <label class="ov-search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" id="ov-search" data-i18n-placeholder="order.search_ph" placeholder="Tìm món: phở, bún, cà phê…" aria-label="Tìm món"></label>
         <div class="ov-cats" id="ov-cats" role="tablist"></div>
       </div>
       <div class="ov-grid" id="ov-grid"></div>
-      <p class="ov-none" id="ov-none" hidden>Không tìm thấy món nào phù hợp.</p>
+      <p class="ov-none" id="ov-none" data-i18n="order.no_results" hidden>Không tìm thấy món nào phù hợp.</p>
     </div>
     <aside class="ov-cart" id="ov-cart" aria-label="Giỏ món &amp; lịch sử gọi món của bàn">
       <span class="ov-cart-grabber" aria-hidden="true"></span>
@@ -483,54 +515,54 @@
           <span class="ov-ctab-pill" aria-hidden="true"></span>
           <button type="button" class="ov-ctab on" id="ov-tab-cart" data-cart-tab="cart" role="tab" aria-selected="true">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/></svg>
-            <span>Giỏ chọn (<span id="ov-tab-cart-cnt">0</span>)</span>
+            <span id="ov-tab-cart-lbl">Giỏ chọn (<span id="ov-tab-cart-cnt">0</span>)</span>
           </button>
           <button type="button" class="ov-ctab" id="ov-tab-hist" data-cart-tab="history" role="tab" aria-selected="false">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h6"/></svg>
-            <span>Đã gọi (<span id="ov-tab-hist-cnt">0</span>)</span>
+            <span id="ov-tab-hist-lbl">Đã gọi (<span id="ov-tab-hist-cnt">0</span>)</span>
           </button>
         </div>
-        <button class="sheet-close ov-cart-close" id="ov-cart-close" aria-label="Thu gọn">
+        <button type="button" class="sheet-close ov-cart-close" id="ov-cart-close" data-i18n-aria="common.close" aria-label="Thu gọn">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
 
       <div class="ov-pane" id="ov-pane-cart">
         <ul class="ov-lines" id="ov-lines"></ul>
-        <p class="picked-empty" id="ov-empty">Chưa chọn món nào. Chạm vào món để chọn khẩu vị &amp; topping, hoặc bấm “+” để thêm nhanh.</p>
-        <label class="field ov-note">Ghi chú chung cho lượt gọi này<textarea id="ov-note" rows="2" placeholder="Ví dụ: lên món khai vị trước, cho thêm 2 bát nhỏ…"></textarea></label>
-        <div class="ov-sum"><span>Tạm tính giỏ này</span><strong id="ov-total">0đ</strong></div>
-        <button class="btn btn-gold ov-send" id="ov-send" disabled>Gửi bếp</button>
+        <p class="picked-empty" id="ov-empty" data-i18n="order.cart.empty">Chưa chọn món nào. Chạm vào món để chọn khẩu vị &amp; topping, hoặc bấm “+” để thêm nhanh.</p>
+        <label class="field ov-note"><span data-i18n="order.cart.note_lbl">Ghi chú chung cho lượt gọi này</span><textarea id="ov-note" rows="2" data-i18n-placeholder="order.cart.note_ph" placeholder="Ví dụ: lên món khai vị trước, cho thêm 2 bát nhỏ…"></textarea></label>
+        <div class="ov-sum"><span data-i18n="order.cart.subtotal">Tạm tính giỏ này</span><strong id="ov-total">0đ</strong></div>
+        <button type="button" class="btn btn-gold ov-send" id="ov-send" data-i18n="order.cart.send_kitchen" disabled>Gửi bếp</button>
       </div>
 
       <div class="ov-group-strip" id="ov-group-strip" hidden>
         <div class="ov-gs-top">
           <strong id="ov-gs-title">Nhóm bàn —</strong>
-          <button type="button" class="ov-gs-join" id="ov-gs-join-btn">Tham gia</button>
+          <button type="button" class="ov-gs-join" id="ov-gs-join-btn" data-i18n="order.group.join_btn">Tham gia</button>
         </div>
         <div class="ov-gs-members" id="ov-gs-members"></div>
       </div>
 
       <div class="ov-rounds" id="ov-rounds">
         <div class="ov-rounds-head">
-          <h3>Lịch sử đã gửi bếp</h3>
-          <span class="ov-rounds-sub" id="ov-rounds-sub">Theo dõi trực tiếp</span>
+          <h3 data-i18n="order.rounds.title">Lịch sử đã gửi bếp</h3>
+          <span class="ov-rounds-sub" id="ov-rounds-sub" data-i18n="order.rounds.sub">Theo dõi trực tiếp</span>
         </div>
-        <p class="picked-empty" id="ov-rounds-empty">Bàn chưa gửi lượt món nào xuống bếp. Sau khi bấm “Gửi bếp”, tiến độ từng món sẽ cập nhật trực tiếp tại đây.</p>
+        <p class="picked-empty" id="ov-rounds-empty" data-i18n="order.rounds.empty">Bàn chưa gửi lượt món nào xuống bếp. Sau khi bấm “Gửi bếp”, tiến độ từng món sẽ cập nhật trực tiếp tại đây.</p>
         <div id="ov-round-list"></div>
-        <div class="ov-bill"><span>Tổng tạm tính của bàn</span><strong id="ov-bill">0đ</strong></div>
+        <div class="ov-bill"><span data-i18n="order.rounds.table_total">Tổng tạm tính của bàn</span><strong id="ov-bill">0đ</strong></div>
         <div class="ov-service">
           <button type="button" class="chip" id="ov-call">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
-            Gọi nhân viên
+            <span data-i18n="order.rounds.call_staff">Gọi nhân viên</span>
           </button>
           <button type="button" class="chip is-pay" id="ov-pay">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/></svg>
-            Yêu cầu thanh toán
+            <span data-i18n="order.rounds.request_bill">Yêu cầu thanh toán</span>
           </button>
           <button type="button" class="chip is-qrpay" id="ov-pay-qr-open" hidden>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v1M14 20h1M17 17h4v4h-4z"/></svg>
-            Thanh toán QR
+            <span data-i18n="order.rounds.pay_qr">Thanh toán QR</span>
           </button>
         </div>
       </div>
@@ -539,48 +571,89 @@
   <div class="ov-bar show" id="ov-bar">
     <span><b id="ov-bar-count">0 món</b> · <span id="ov-bar-total">0đ</span></span>
     <div class="ov-bar-btns">
-      <button type="button" class="ov-bar-hist" id="ov-bar-pay" hidden>Thanh toán QR</button>
-      <button type="button" class="ov-bar-hist" id="ov-bar-hist" aria-label="Xem lịch sử và tổng tiền">Đã gọi</button>
-      <button type="button" class="btn btn-gold" id="ov-bar-open">Xem giỏ</button>
+      <button type="button" class="ov-bar-hist" id="ov-bar-pay" data-i18n="order.rounds.pay_qr" hidden>Thanh toán QR</button>
+      <button type="button" class="ov-bar-hist" id="ov-bar-hist" data-i18n="order.quick.history" aria-label="Xem lịch sử và tổng tiền">Đã gọi</button>
+      <button type="button" class="btn btn-gold" id="ov-bar-open" data-i18n="order.bar.view_cart">Xem giỏ</button>
     </div>
   </div>
-  <div class="ov-picker" id="ov-picker" hidden>
-    <div class="ov-picker-card">
-      <p class="eyebrow">Chào mừng đến Hương Việt</p>
-      <h3>Bạn đang ngồi bàn số mấy?</h3>
-      <p class="ov-picker-hint">Số bàn in trên mã QR đặt ở giữa bàn.</p>
-      <div class="ov-tables" id="ov-tables"></div>
+  <!-- Mandatory RSA+AES-256 Table QR Scan Gate (replaces 24-table free picker bypass) -->
+  <div class="ov-picker ov-qr-gate" id="ov-picker" hidden>
+    <div class="ov-picker-card ov-qr-gate-card">
+      <div class="ov-gate-lang" id="qr-gate-lang-switcher" role="group" aria-label="Language"></div>
+      <div class="ov-gate-emblem" aria-hidden="true">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v1M14 20h1M17 17h4v4h-4z"/></svg>
+      </div>
+      <p class="eyebrow" data-i18n="order.qr_gate.eyebrow">Xác thực mã QR tại bàn · RSA + AES-256</p>
+      <h3 id="ov-qr-gate-title" data-i18n="order.qr_gate.title">Quét mã QR trên bàn để gọi món</h3>
+      <p class="ov-picker-hint" id="ov-qr-gate-desc" data-i18n="order.qr_gate.desc">Vì lý do bảo mật, Quý khách vui lòng quét đúng mã QR đặt trên bàn ăn của mình để mở thực đơn.</p>
+      <div class="ov-gate-err" id="ov-qr-gate-err" role="alert" hidden></div>
+      <div class="ov-gate-actions">
+        <button type="button" class="btn btn-gold ov-gate-scan-btn" id="ov-qr-scan-btn" data-action="scan-table-qr">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+          <span data-i18n="order.qr_gate.scan_btn">Mở camera quét mã QR bàn</span>
+        </button>
+        <button type="button" class="ov-gate-back-btn" id="ov-qr-back-home" data-i18n="order.qr_gate.back_home">Quay về trang chủ</button>
+      </div>
+      <!-- Strictly hidden & empty in RSA+AES-256 mode (zero 24-table bypass); only used if server explicitly runs legacy open_demo mode -->
+      <div class="ov-tables" id="ov-tables" hidden></div>
     </div>
   </div>
 
-  <!-- Wave-7: Group QR Onboarding Sheet -->
-  <dialog id="group-join-sheet" class="confirm ov-w7-dialog" closedby="any" aria-labelledby="gj-title">
+  <!-- Mandatory Non-Dismissible Guest-Count-First Onboarding Modal -->
+  <dialog id="group-join-sheet" class="confirm ov-w7-dialog ov-party-dialog" closedby="none" aria-labelledby="gj-title" aria-modal="true">
     <div class="ov-w7-box">
-      <div class="ov-w7-head">
-        <h3 id="gj-title">Bàn bạn có mấy người?</h3>
-        <button type="button" class="sheet-close" id="gj-close" aria-label="Đóng">✕</button>
+      <div class="ov-party-top">
+        <span class="ov-party-table-tag" id="gj-table-tag">Bàn —</span>
+        <div class="ov-party-lang" id="gj-lang-switcher" role="group" aria-label="Language"></div>
       </div>
-      <p id="gj-sub" class="ov-w7-sub">Cùng gọi món chung trên một giỏ bàn theo thời gian thực.</p>
+      <div class="ov-w7-head">
+        <h3 id="gj-title" data-i18n="order.party.title">Bàn bạn có mấy người?</h3>
+      </div>
+      <p id="gj-sub" class="ov-w7-sub" data-i18n="order.party.sub">Vui lòng chọn số lượng khách tại bàn trước khi vào thực đơn gọi món.</p>
       <div id="gj-full-notice" class="ov-w7-warn" hidden></div>
       <div id="gj-form-fields">
         <div id="gj-party-wrap" class="ov-w7-field">
-          <span class="ov-w7-lbl">Số người tại bàn</span>
+          <span class="ov-w7-lbl" data-i18n="order.party.label">Số người tại bàn (bắt buộc)</span>
+          <div class="ov-party-chips" id="gj-party-chips" role="group" aria-label="Chọn nhanh số người">
+            <button type="button" class="ov-pchip" data-party-size="1">1</button>
+            <button type="button" class="ov-pchip on" data-party-size="2">2</button>
+            <button type="button" class="ov-pchip" data-party-size="3">3</button>
+            <button type="button" class="ov-pchip" data-party-size="4">4</button>
+            <button type="button" class="ov-pchip" data-party-size="5">5</button>
+            <button type="button" class="ov-pchip" data-party-size="6">6</button>
+            <button type="button" class="ov-pchip" data-party-size="7">7</button>
+            <button type="button" class="ov-pchip" data-party-size="8">8</button>
+          </div>
           <div class="ov-w7-stepper">
             <button type="button" id="gj-party-minus" aria-label="Giảm số người">−</button>
-            <input type="number" id="gj-party-input" min="1" max="20" step="1" value="2" inputmode="numeric" aria-label="Số người tại bàn">
+            <input type="number" id="gj-party-input" min="1" max="30" step="1" value="2" inputmode="numeric" aria-label="Số người tại bàn">
             <button type="button" id="gj-party-plus" aria-label="Tăng số người">+</button>
           </div>
           <small id="gj-party-err" class="ov-w7-err" hidden></small>
         </div>
         <label class="ov-w7-field" for="gj-name-input">
-          <span class="ov-w7-lbl">Tên của bạn (để phân biệt món gọi chung)</span>
-          <input type="text" id="gj-name-input" maxlength="32" placeholder="Ví dụ: Minh, Lan, Anh Tuấn…" autocomplete="off">
+          <span class="ov-w7-lbl" data-i18n="order.party.name_label">Tên của bạn (tuỳ chọn, để phân biệt món gọi chung)</span>
+          <input type="text" id="gj-name-input" maxlength="32" data-i18n-placeholder="order.party.name_ph" placeholder="Ví dụ: Minh, Lan, Anh Tuấn…" autocomplete="off">
         </label>
-        <p class="ov-w7-privacy">Hệ thống không lưu tên sau khi thanh toán — tự động xoá sạch ngay khi đóng hoá đơn bàn.</p>
-        <div class="ov-w7-actions">
-          <button type="button" class="chip" id="gj-skip">Để sau</button>
-          <button type="button" class="btn btn-gold" id="gj-submit">Vào bàn gọi món</button>
+        <p class="ov-w7-privacy" data-i18n="order.party.privacy">Hệ thống không lưu tên sau khi thanh toán — tự động xoá sạch ngay khi đóng hoá đơn bàn.</p>
+        <div class="ov-w7-actions ov-party-actions">
+          <button type="button" class="btn btn-gold ov-party-confirm" id="btn-confirm-party" data-action="confirm-party-size" data-i18n="order.party.submit">Vào bàn gọi món</button>
         </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Seated Table Session Info Dialog (never a 24-table bypass) -->
+  <dialog id="table-info-sheet" class="confirm ov-w7-dialog" closedby="any" aria-labelledby="ti-title">
+    <div class="ov-w7-box">
+      <div class="ov-w7-head">
+        <h3 id="ti-title">Bàn —</h3>
+        <button type="button" class="sheet-close" id="ti-close" data-i18n-aria="common.close" aria-label="Đóng">✕</button>
+      </div>
+      <p id="ti-meta" class="ov-w7-sub"></p>
+      <div class="ov-w7-actions">
+        <button type="button" class="chip" id="ti-rescan" data-action="rescan-table-qr" data-i18n="order.session.rescan_btn">Quét lại mã QR bàn</button>
+        <button type="button" class="btn btn-gold" id="ti-ok" data-i18n="common.close">Đóng</button>
       </div>
     </div>
   </dialog>
@@ -589,19 +662,19 @@
   <dialog id="pay-sheet" class="confirm ov-w7-dialog ov-pay-dialog" closedby="any" aria-labelledby="ps-title">
     <div class="ov-w7-box">
       <div class="ov-w7-head">
-        <h3 id="ps-title">Thanh toán VietQR tại bàn</h3>
-        <button type="button" class="sheet-close" id="ps-close" aria-label="Đóng">✕</button>
+        <h3 id="ps-title" data-i18n="pay.title">Thanh toán VietQR tại bàn</h3>
+        <button type="button" class="sheet-close" id="ps-close" data-i18n-aria="common.close" aria-label="Đóng">✕</button>
       </div>
       <div id="ps-status-strip" class="ov-pay-strip"></div>
 
       <div class="ov-pay-modes" id="ps-modes" role="tablist" aria-label="Chọn cách thanh toán">
-        <button type="button" class="ov-pm-btn on" data-pay-mode="full" role="tab" aria-selected="true">Toàn bộ</button>
-        <button type="button" class="ov-pm-btn" data-pay-mode="equal" role="tab" aria-selected="false">Chia đều</button>
-        <button type="button" class="ov-pm-btn" data-pay-mode="by_item" role="tab" aria-selected="false">Theo món</button>
+        <button type="button" class="ov-pm-btn on" data-pay-mode="full" role="tab" aria-selected="true" data-i18n="pay.mode.full">Toàn bộ</button>
+        <button type="button" class="ov-pm-btn" data-pay-mode="equal" role="tab" aria-selected="false" data-i18n="pay.mode.equal">Chia đều</button>
+        <button type="button" class="ov-pm-btn" data-pay-mode="by_item" role="tab" aria-selected="false" data-i18n="pay.mode.by_item">Theo món</button>
       </div>
 
       <div id="ps-equal-wrap" class="ov-w7-field" hidden>
-        <span class="ov-w7-lbl">Chia đều cho mấy người?</span>
+        <span class="ov-w7-lbl" data-i18n="pay.equal_label">Chia đều cho mấy người?</span>
         <div class="ov-w7-stepper">
           <button type="button" id="ps-eq-minus" aria-label="Giảm">−</button>
           <input type="number" id="ps-eq-input" min="2" max="20" value="2" inputmode="numeric" aria-label="Số người chia đều">
@@ -614,35 +687,52 @@
       <div class="ov-pay-qr-card">
         <div id="ps-qr-svg" class="ov-pay-svg"></div>
         <div class="ov-pay-meta">
-          <div><span>Số tiền thanh toán</span><strong id="ps-amount">0đ</strong></div>
-          <div><span>Ngân hàng</span><strong id="ps-bank">—</strong></div>
-          <div><span>Số tài khoản</span><strong id="ps-acct">—</strong></div>
-          <div><span>Nội dung CK</span><strong id="ps-ref">—</strong></div>
+          <div><span data-i18n="pay.meta.amount">Số tiền thanh toán</span><strong id="ps-amount">0đ</strong></div>
+          <div><span data-i18n="pay.meta.bank">Ngân hàng</span><strong id="ps-bank">—</strong></div>
+          <div><span data-i18n="pay.meta.account">Số tài khoản</span><strong id="ps-acct">—</strong></div>
+          <div><span data-i18n="pay.meta.ref">Nội dung CK</span><strong id="ps-ref">—</strong></div>
         </div>
       </div>
 
       <div id="ps-pending-box" class="ov-w7-pending" hidden></div>
 
       <div class="ov-w7-actions">
-        <button type="button" class="chip" id="ps-refresh">Kiểm tra lại</button>
-        <button type="button" class="btn btn-gold" id="ps-claim-btn">Tôi đã chuyển khoản</button>
+        <button type="button" class="chip" id="ps-refresh" data-i18n="pay.refresh">Kiểm tra lại</button>
+        <button type="button" class="btn btn-gold" id="ps-claim-btn" data-i18n="pay.claim_btn">Tôi đã chuyển khoản</button>
       </div>
     </div>
   </dialog>
 
-  <!-- Wave-7: Thank-You Screen (Admin-Configurable Template) -->
-  <dialog id="thank-you-sheet" class="confirm ov-w7-dialog ov-ty-dialog" closedby="any" aria-labelledby="ty-modal-title">
-    <div id="ty-modal-card" class="ov-ty-card tpl-truyen_thong">
-      <div class="ov-ty-brand">HƯƠNG VIỆT</div>
-      <div class="ov-ty-check" aria-hidden="true">✓</div>
-      <h3 id="ty-modal-title">Cảm ơn Quý khách đã dùng bữa!</h3>
-      <p id="ty-modal-msg">Hương Việt rất hân hạnh được phục vụ Quý khách.</p>
-      <div id="ty-modal-voucher" class="ov-ty-voucher" hidden></div>
-      <small id="ty-modal-note">Hẹn gặp lại Quý khách!</small>
-      <button type="button" class="btn btn-gold" id="ty-modal-close" style="margin-top:12px">Về trang chủ</button>
+  <!-- 3-Hour Hard Guest Session Expired Lock Screen -->
+  <div class="ov-expired-lock" id="ov-session-expired" role="alertdialog" aria-modal="true" aria-labelledby="ov-exp-title" aria-describedby="ov-exp-desc" hidden>
+    <div class="ov-expired-card">
+      <div class="ov-gate-lang" id="ov-exp-lang-switcher" role="group" aria-label="Language"></div>
+      <div class="ov-expired-emblem" aria-hidden="true">
+        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/><path d="m16.5 3.5 4 4"/></svg>
+      </div>
+      <p class="eyebrow" id="ov-exp-badge">3:00:00</p>
+      <h3 id="ov-exp-title" data-i18n="order.session.expired_title">Phiên gọi món 3 giờ đã kết thúc</h3>
+      <p class="ov-picker-hint" id="ov-exp-desc" data-i18n="order.session.expired_desc">Để đảm bảo an toàn và bảo mật cho bàn ăn, kết nối đã tự động ngắt sau 3 tiếng. Vui lòng quét lại mã QR trên bàn nếu Quý khách muốn tiếp tục gọi món.</p>
+      <div class="ov-gate-actions">
+        <button type="button" class="btn btn-gold ov-gate-scan-btn" id="ov-expired-rescan" data-action="rescan-table-qr" data-i18n="order.session.rescan_btn">Quét lại mã QR bàn</button>
+        <button type="button" class="ov-gate-back-btn" id="ov-expired-back-home" data-i18n="order.qr_gate.back_home">Quay về trang chủ</button>
+      </div>
     </div>
-  </dialog>
+  </div>
 </section>
+
+<!-- Wave-7: Thank-You Screen (Admin-Configurable Template — direct child of body so off-route checkout renders visibly on /) -->
+<dialog id="thank-you-sheet" class="confirm ov-w7-dialog ov-ty-dialog" closedby="any" aria-labelledby="ty-modal-title">
+  <div id="ty-modal-card" class="ov-ty-card tpl-truyen_thong">
+    <div class="ov-ty-brand" data-i18n="sf.brand">HƯƠNG VIỆT</div>
+    <div class="ov-ty-check" aria-hidden="true">✓</div>
+    <h3 id="ty-modal-title" data-i18n="ty.title_default">Cảm ơn Quý khách đã dùng bữa!</h3>
+    <p id="ty-modal-msg" data-i18n="ty.msg_default">Hương Việt rất hân hạnh được phục vụ Quý khách.</p>
+    <div id="ty-modal-voucher" class="ov-ty-voucher" hidden></div>
+    <small id="ty-modal-note" data-i18n="ty.note_default">Hẹn gặp lại Quý khách!</small>
+    <button type="button" class="btn btn-gold" id="ty-modal-close" data-i18n="ty.back_home" style="margin-top:12px">Về trang chủ</button>
+  </div>
+</dialog>
 
 <div class="toast" id="toast" role="status"></div>
 

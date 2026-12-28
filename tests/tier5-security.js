@@ -494,7 +494,16 @@ const tests = [
       assert.strictEqual(adminPageRes.headers['x-content-type-options'], 'nosniff');
       assert.strictEqual(adminPageRes.headers['x-frame-options'], 'SAMEORIGIN');
       assert.ok(String(adminPageRes.headers['referrer-policy'] || '').includes('strict-origin-when-cross-origin'));
-      assert.ok(String(adminPageRes.headers['permissions-policy'] || '').includes('camera=()'));
+      // F10/F12: /admin enables same-origin camera for Employee QR Badge scanner while keeping mic/geo & API routes locked
+      const adminPp = String(adminPageRes.headers['permissions-policy'] || '');
+      assert.ok(adminPp.includes('camera=(self)'), `Expected camera=(self) on /admin, got '${adminPp}'`);
+      assert.ok(adminPp.includes('microphone=()'), `Expected microphone=() on /admin, got '${adminPp}'`);
+      assert.ok(adminPp.includes('geolocation=()'), `Expected geolocation=() on /admin, got '${adminPp}'`);
+      const apiHealthRes = await ctx.request('GET', '/api/health');
+      assert.ok(
+        String(apiHealthRes.headers['permissions-policy'] || '').includes('camera=()'),
+        'Expected camera=() on non-scanner API routes'
+      );
       assert.ok(String(adminPageRes.headers['content-security-policy'] || '').includes("default-src 'self'"));
       assert.ok(String(adminPageRes.headers['x-robots-tag'] || '').includes('noindex'));
 

@@ -12,8 +12,8 @@
   --gold-ink: #2a1a06;
   --red: #e2522b;
   --ease: cubic-bezier(.65, 0, .2, 1);
-  --slab: "Alfa Slab One", "Rockwell", Georgia, serif;
-  --sans: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --slab: "Alfa Slab One", "Rockwell", Georgia, "PingFang SC", "Hiragino Sans", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans CJK JP", "Malgun Gothic", "Apple SD Gothic Neo", serif;
+  --sans: "Be Vietnam Pro", "PingFang SC", "Hiragino Sans", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans CJK JP", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, -apple-system, "Segoe UI", sans-serif;
   /* side padding; beyond ~116rem the content column is centred so every section shares one left edge */
   --pad: max(clamp(20px, 6vw, 96px), calc((100vw - 116rem) / 2));
   --hh: 76px; /* header height (kept in sync by app.js) */
@@ -303,7 +303,7 @@ legend { margin-bottom: 10px; }
 .confirm[open] { animation: fadeUp .5s var(--ease); }
 .confirm h3 { font-size: 2rem; margin: 10px 0 14px; }
 .confirm p:not(.eyebrow) { color: rgba(246,237,224,.72); line-height: 1.65; margin-bottom: 26px; }
-.toast { position: fixed; z-index: 80; left: 0; right: 0; margin-inline: auto; width: max-content; max-width: calc(100vw - 32px); bottom: 28px; opacity: 0; pointer-events: none; visibility: hidden; padding: 12px 20px; border-radius: 22px; background: #1f1a16; color: #f6ede0; font-size: .88rem; font-weight: 500; line-height: 1.4; text-align: center; box-shadow: 0 18px 36px -16px rgba(0,0,0,.6); transition: opacity .18s ease, visibility 0s .18s; white-space: normal; }
+.toast { position: fixed; z-index: 100; left: 0; right: 0; margin-inline: auto; width: max-content; max-width: calc(100vw - 32px); bottom: 28px; opacity: 0; pointer-events: none; visibility: hidden; padding: 12px 20px; border-radius: 22px; background: #1f1a16; color: #f6ede0; font-size: .88rem; font-weight: 500; line-height: 1.4; text-align: center; box-shadow: 0 18px 36px -16px rgba(0,0,0,.6); transition: opacity .18s ease, visibility 0s .18s; white-space: normal; }
 body.night .toast { background: var(--gold); color: var(--gold-ink); }
 .toast.show { opacity: 1; visibility: visible; transition: opacity .18s ease, visibility 0s; }
 
@@ -405,7 +405,7 @@ body.night .toast { background: var(--gold); color: var(--gold-ink); }
 body:not(.night) .nav-order { color: #b4561f !important; }
 
 /* Scoped dark lacquerware tokens (Sơn mài phố cổ) */
-.sheet, .order-view, .service-dialog {
+.sheet, .order-view, .service-dialog, .ov-w7-dialog, #thank-you-sheet {
   --lacquer-0: #110c0a;
   --lacquer-1: #16100e;
   --lacquer-2: #1e1613;
@@ -426,7 +426,7 @@ body:not(.night) .nav-order { color: #b4561f !important; }
   font-variant-numeric: tabular-nums;
 }
 @supports (transition-timing-function: linear(0, 1)) {
-  .sheet, .order-view, .service-dialog {
+  .sheet, .order-view, .service-dialog, .ov-w7-dialog, #thank-you-sheet {
     --spring: linear(0, .009, .035 2.1%, .141, .281 6.7%, .723 12.9%, .938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, .991, .977 51%, .974 53.8%, .975 57.1%, .997 69.8%, 1.003 76.9%, 1);
   }
 }
@@ -1666,3 +1666,360 @@ dialog.ov-ty-dialog {
   cursor: pointer;
   white-space: nowrap;
 }
+
+/* ==========================================================================
+   M4 Upgrade: 5-Language Switcher, RSA+AES-256 QR Gate, Guest-Count-First & 3h Lock
+   ========================================================================== */
+.sf-lang-slot {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+.sf-lang-slot .hv-lang-sw,
+.ov-lang-slot .hv-lang-sw,
+.ov-gate-lang .hv-lang-sw,
+.ov-party-lang .hv-lang-sw {
+  display: inline-flex;
+  align-items: center;
+}
+.sf-lang-slot .hv-lang-sw-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(31, 26, 22, 0.07);
+  border: 1px solid var(--line);
+}
+body.night .sf-lang-slot .hv-lang-sw-pills {
+  background: rgba(246, 237, 224, 0.08);
+  border-color: rgba(246, 237, 224, 0.18);
+}
+.sf-lang-slot .hv-lang-btn {
+  padding: 5px 8px;
+  min-height: 30px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ink);
+  opacity: 0.78;
+  transition: background-color 0.2s ease, color 0.2s ease, opacity 0.2s ease;
+  white-space: nowrap;
+}
+.sf-lang-slot .hv-lang-btn:hover { opacity: 1; }
+.sf-lang-slot .hv-lang-btn.is-active {
+  background: #1f1a16;
+  color: #f6ede0;
+  opacity: 1;
+}
+body.night .sf-lang-slot .hv-lang-btn.is-active {
+  background: var(--gold);
+  color: var(--gold-ink);
+}
+
+@media (max-width: 1220px) {
+  .site-header { gap: 12px; }
+  .main-nav { gap: clamp(10px, 1.3vw, 18px); }
+  .sf-lang-slot .hv-lang-btn { padding: 4px 6px; font-size: 0.7rem; }
+}
+@media (max-width: 1080px) {
+  .sf-lang-slot { margin-left: auto; }
+}
+@media (max-width: 820px) {
+  .site-header { gap: 8px; }
+  .clock-chip { margin-left: 0; margin-right: 0; font-size: 0.76rem; gap: 5px; }
+  .sf-lang-slot { margin-left: auto; }
+  .sf-lang-slot .hv-lang-btn { padding: 5px 6px; font-size: 0.68rem; min-height: 28px; }
+}
+@media (max-width: 480px) {
+  .clock-chip { display: none; }
+  .logo { font-size: 1.04rem; }
+  .sf-lang-slot .hv-lang-btn { padding: 4px 5px; font-size: 0.66rem; min-height: 28px; }
+}
+
+/* Order view top meta, party pill & 3-hour countdown strip */
+.ov-top-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.ov-party-pill {
+  font-weight: 600;
+  opacity: 0.9;
+  font-size: 0.78rem;
+  margin-left: 2px;
+}
+.ov-meta-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-width: 44rem;
+  width: 100%;
+  margin: 0 auto;
+}
+.ov-session-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--jade-soft);
+  color: #8ce5b6;
+  box-shadow: inset 0 0 0 1px rgba(80, 198, 140, 0.34);
+  white-space: nowrap;
+}
+.ov-session-chip[hidden] { display: none !important; }
+.ov-session-chip.is-warning {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+  box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.5);
+}
+.ov-session-chip.is-urgent {
+  background: rgba(232, 90, 58, 0.22);
+  color: #fecaca;
+  box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.65);
+  animation: hvUrgentPulse 1.4s ease-in-out infinite;
+}
+@keyframes hvUrgentPulse {
+  0%, 100% { box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.65); }
+  50% { box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 1), 0 0 12px rgba(232, 90, 58, 0.45); }
+}
+
+.ov-lang-slot {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+}
+.ov-lang-slot .hv-lang-sw-pills,
+.ov-gate-lang .hv-lang-sw-pills,
+.ov-party-lang .hv-lang-sw-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(245, 236, 222, 0.08);
+  border: 1px solid rgba(245, 236, 222, 0.16);
+}
+.ov-lang-slot .hv-lang-btn,
+.ov-gate-lang .hv-lang-btn,
+.ov-party-lang .hv-lang-btn {
+  padding: 4px 7px;
+  min-height: 26px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--rice);
+  opacity: 0.78;
+  white-space: nowrap;
+}
+.ov-lang-slot .hv-lang-btn.is-active,
+.ov-gate-lang .hv-lang-btn.is-active,
+.ov-party-lang .hv-lang-btn.is-active {
+  background: var(--gold);
+  color: var(--gold-ink);
+  opacity: 1;
+}
+
+/* Mandatory RSA+AES-256 Table QR Gate */
+.ov-qr-gate {
+  background: rgba(9, 5, 4, 0.86);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+.ov-qr-gate-card {
+  width: min(440px, 100%);
+  padding: 26px 22px;
+  border-radius: 24px;
+  background: var(--lacquer-2);
+  border: 1px solid rgba(239, 180, 68, 0.24);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+.ov-qr-gate-card h3 { margin: 2px 0 0; }
+.ov-qr-gate-card .ov-picker-hint { margin-bottom: 4px; }
+.ov-gate-lang {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+.ov-gate-emblem {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  background: var(--gold-soft);
+  color: var(--gold);
+  box-shadow: inset 0 0 0 1px rgba(239, 180, 68, 0.38);
+}
+.ov-gate-err {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(232, 90, 58, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.48);
+  color: #fecaca;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  text-align: left;
+}
+.ov-gate-err[hidden] { display: none !important; }
+.ov-gate-actions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+.ov-gate-scan-btn {
+  width: 100%;
+  min-height: 48px;
+  font-size: 0.94rem;
+}
+.ov-gate-back-btn {
+  width: 100%;
+  min-height: 40px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 500;
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+.ov-gate-back-btn:hover {
+  color: var(--rice);
+  background: rgba(245, 236, 222, 0.06);
+}
+.ov-tables[hidden] { display: none !important; }
+
+/* Mandatory Non-Dismissible Guest-Count-First Modal */
+dialog.ov-party-dialog::backdrop {
+  background: rgba(9, 5, 4, 0.84);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+.ov-party-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ov-party-table-tag {
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--gold-soft);
+  border: 1px solid rgba(239, 180, 68, 0.42);
+  color: #ffe3a8;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+.ov-party-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  margin-bottom: 8px;
+}
+.ov-pchip {
+  min-height: 44px;
+  border-radius: 11px;
+  background: var(--lacquer-3);
+  border: 1px solid rgba(245, 236, 222, 0.14);
+  color: var(--rice);
+  font-weight: 700;
+  font-size: 0.96rem;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.16s var(--spring);
+}
+.ov-pchip:hover { border-color: rgba(239, 180, 68, 0.48); }
+.ov-pchip.on {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: var(--gold-ink);
+  box-shadow: 0 8px 18px -10px rgba(239, 180, 68, 0.65);
+}
+.ov-party-actions { width: 100%; }
+.ov-party-confirm {
+  width: 100%;
+  min-height: 48px;
+  font-size: 0.96rem;
+}
+
+/* 3-Hour Hard Guest Session Expired Lock Screen */
+.ov-expired-lock {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(11, 7, 6, 0.92);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+.ov-expired-lock[hidden] { display: none !important; }
+.ov-expired-card {
+  width: min(440px, 100%);
+  padding: 28px 24px;
+  border-radius: 24px;
+  background: var(--lacquer-2);
+  border: 1px solid rgba(232, 90, 58, 0.45);
+  box-shadow: 0 40px 90px -28px rgba(0, 0, 0, 0.94);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.ov-expired-card h3 {
+  font-size: 1.52rem;
+  font-weight: 600;
+  margin: 0;
+}
+.ov-expired-card .ov-picker-hint { margin-bottom: 4px; }
+.ov-expired-emblem {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(232, 90, 58, 0.18);
+  color: #ff9c87;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+}
+.order-view.is-locked .ov-body,
+.order-view.is-locked .ov-bar {
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.32;
+}
+
+/* Dark Lacquerware Override for HVQrScanner inside /order */
+body.ov-open dialog.hv-qrs-dlg {
+  background: #1e1613;
+  color: #f5ecde;
+  border: 1px solid rgba(239, 180, 68, 0.25);
+}
+body.ov-open dialog.hv-qrs-dlg .hv-qrs-sub,
+body.ov-open dialog.hv-qrs-dlg .hv-qrs-hint {
+  color: rgba(245, 236, 222, 0.72);
+}
+body.ov-open dialog.hv-qrs-dlg .hv-qrs-input,
+body.ov-open dialog.hv-qrs-dlg .hv-qrs-file-btn,
+body.ov-open dialog.hv-qrs-dlg .hv-qrs-close {
+  background: #271d19;
+  color: #f5ecde;
+  border-color: rgba(245, 236, 222, 0.18);
+}
+
